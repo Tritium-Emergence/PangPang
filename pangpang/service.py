@@ -1027,7 +1027,11 @@ class Service:
         return any(b.get("name") == name and b.get("lifecycle") == "active" and b["id"] != exclude_id
                    for b in self.store.find("bot", limit=1000))
 
-    def create_bot(self, body):
+    def create_bot(self, body, *, turn=None):
+        # A model turn only proposes. The operator session (turn is None: HTTP /
+        # panel) still writes immediately. Same split as create_routine.
+        if turn is not None:
+            return self._propose_bot("create", None, body)
         profile = body.get("model_profile_id", global_profile(self.config)["id"])
         if profile not in self.profiles:
             raise Fault("model_profile_not_configured")
@@ -1043,9 +1047,13 @@ class Service:
                                        "instructions": text(body.get("instructions", body.get("role")), 8000),
                                        "model_profile_id": profile, "lifecycle": "active"})
             self.store.put("state", {"id": bot["id"], "facts": [], "decisions": [], "open_items": []})
+            # The operator already created this name. A model proposal for it is stale.
+            self._withdraw_pending_bot_proposals(action="create", name=name)
             return bot
 
-    def update_bot(self, bot_id, body):
+    def update_bot(self, bot_id, body, *, turn=None):
+        if turn is not None:
+            return self._propose_bot("update", bot_id, body)
         with self.store.atomic():
             bot = self.bot(bot_id)
             before = {k: bot.get(k) for k in ("name", "role", "instructions", "model_profile_id")}
@@ -1066,7 +1074,9 @@ class Service:
                     self.store.put("routine", routine)
             return saved
 
-    def archive(self, bot_id):
+    def archive(self, bot_id, *, turn=None):
+        if turn is not None:
+            return self._propose_bot("archive", bot_id, None)
         with self.store.atomic():
             bot = self.bot(bot_id)
             if bot["kind"] == "main":
@@ -1079,7 +1089,145 @@ class Service:
                     or self._all("work", owner_bot_id=bot_id, status="waiting")):
                 raise Fault("bot_has_active_work")
             bot["lifecycle"] = "archived"
-            return self.store.put("bot", bot)
+            saved = self.store.put("bot", bot)
+            self._withdraw_pending_bot_proposals(bot_id=bot_id)
+            return saved
+
+    @staticmethod
+    def _bot_persona(source):
+        return {"name": source.get("name") or "", "role": source.get("role") or "",
+                "instructions": source.get("instructions") or "",
+                "model_profile_id": source.get("model_profile_id") or ""}
+
+    def _bot_proposal_version(self, proposal):
+        """Exact version an approval must name.
+
+        The digest covers name / role / instructions / model_profile. action and
+        bot_id bind which write that persona is, so an archive cannot reuse an
+        identity-edit digest. Archive reads the live Bot: the version is who
+        would be archived now, and an operator rename changes it.
+        """
+        persona = self._bot_persona(proposal)
+        if proposal.get("action") == "archive" and proposal.get("bot_id"):
+            persona = self._bot_persona(self.bot(proposal["bot_id"]))
+        return {"action": proposal.get("action"), "bot_id": proposal.get("bot_id") or "",
+                "name": persona["name"], "role": persona["role"],
+                "instructions": persona["instructions"],
+                "model_profile": persona["model_profile_id"]}
+
+    def _bot_approval_digest(self, proposal):
+        return digest(self._bot_proposal_version(proposal))
+
+    def _persona_from_create(self, body):
+        profile = body.get("model_profile_id", global_profile(self.config)["id"])
+        if profile not in self.profiles:
+            raise Fault("model_profile_not_configured")
+        role = text(body.get("role"), 1000)
+        return {"name": text(body.get("name"), 160), "role": role,
+                "instructions": text(body.get("instructions", body.get("role")), 8000),
+                "model_profile_id": profile}
+
+    def _persona_from_update(self, bot, body):
+        if "revision" not in body or body.get("revision") != bot.get("revision"):
+            raise Fault("state_conflict")
+        persona = self._bot_persona(bot)
+        if "name" in body:
+            new_name = text(body["name"], 160)
+            if new_name != bot.get("name") and self._active_name_taken(new_name, exclude_id=bot["id"]):
+                raise Fault("bot_name_exists", 409)
+            persona["name"] = new_name
+        for field in ("role", "instructions", "model_profile_id"):
+            if field in body:
+                persona[field] = text(body[field], 8000)
+        if persona["model_profile_id"] not in self.profiles:
+            raise Fault("model_profile_not_configured")
+        return persona
+
+    def _withdraw_pending_bot_proposals(self, **where):
+        for proposal in self._all("bot_proposal", approval_state="pending", **where):
+            proposal["approval_state"] = "withdrawn"
+            self.store.put("bot_proposal", proposal)
+
+    def bot_proposal_review(self, proposal):
+        """Operator projection of one proposal. The digest is recomputed, never stored."""
+        with self.store.lock:
+            proposal = self.store.get("bot_proposal", proposal["id"])
+            version = self._bot_proposal_version(proposal)
+            return dict(proposal, name=version["name"], role=version["role"],
+                        instructions=version["instructions"],
+                        model_profile_id=version["model_profile"],
+                        approval_digest=digest(version))
+
+    def _propose_bot(self, action, bot_id, body):
+        """Store one pending persona version. Does not write the Bot."""
+        body = body or {}
+        with self.store.atomic():
+            if action == "create":
+                persona = self._persona_from_create(body)
+                if self._active_name_taken(persona["name"]):
+                    raise Fault("bot_name_exists", 409)
+                rows = self.store.find("bot_proposal", approval_state="pending",
+                                       action="create", name=persona["name"], limit=1)
+                target = None
+            else:
+                bot = self.active_bot(bot_id)
+                if action == "archive":
+                    if bot["kind"] == "main":
+                        raise Fault("cannot_archive_main")
+                    persona = self._bot_persona(bot)
+                else:
+                    persona = self._persona_from_update(bot, body)
+                    if persona == self._bot_persona(bot):
+                        return dict(persona, approval_state="unchanged", applied=False, bot_id=bot_id)
+                # One current proposal per Bot. A later edit or archive replaces it,
+                # so the digest the operator holds is this version or it is stale.
+                rows = self.store.find("bot_proposal", approval_state="pending",
+                                       bot_id=bot_id, limit=1)
+                target = bot_id
+            if rows:
+                proposal = rows[0]
+                proposal.update(action=action, bot_id=target, approval_state="pending", **persona)
+            else:
+                proposal = {"id": uid("botprop"), "action": action, "bot_id": target,
+                            "approval_state": "pending", "created": time.time(), **persona}
+            saved = self.store.put("bot_proposal", proposal)
+            view = self.bot_proposal_review(saved)
+            view["applied"] = False
+            return view
+
+    def approve_bot_proposal(self, proposal_id, *, expected_digest=None):
+        """Write the proposal only when expected_digest is its current version."""
+        with self.store.atomic():
+            proposal = self.store.get("bot_proposal", proposal_id)
+            if proposal.get("approval_state") != "pending":
+                raise Fault("bot_proposal_not_pending", 409)
+            current = self._bot_approval_digest(proposal)
+            if not expected_digest or expected_digest != current:
+                raise Fault("bot_proposal_changed_since_review", 409)
+            action = proposal.get("action")
+            if action == "create":
+                saved = self.create_bot({"name": proposal["name"], "role": proposal["role"],
+                                         "instructions": proposal["instructions"],
+                                         "model_profile_id": proposal["model_profile_id"]})
+            elif action == "update":
+                bot = self.active_bot(proposal["bot_id"])
+                saved = self.update_bot(proposal["bot_id"], {
+                    "name": proposal["name"], "role": proposal["role"],
+                    "instructions": proposal["instructions"],
+                    "model_profile_id": proposal["model_profile_id"],
+                    "revision": bot["revision"]})
+            elif action == "archive":
+                saved = self.archive(proposal["bot_id"])
+            else:
+                raise Fault("bot_proposal_not_pending", 409)
+            # create/archive withdraw this row as a side effect of the operator
+            # write. Mark it applied so the panel drops it and a second click
+            # cannot write again.
+            proposal = self.store.get("bot_proposal", proposal_id)
+            proposal["approval_state"] = "applied"
+            proposal["applied_bot_id"] = saved.get("id")
+            self.store.put("bot_proposal", proposal)
+            return dict(saved, proposal_id=proposal_id, approval_state="applied")
 
     def state_patch(self, bot_id, body, work=None):
         state = self.store.get("state", bot_id)

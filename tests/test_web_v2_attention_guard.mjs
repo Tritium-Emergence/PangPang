@@ -42,6 +42,7 @@ test('AttentionBar is a server-driven 待办 inbox (counts stay server-owned)', 
   // summary (for the "更多" overflow) and per-item attention/notification facts.
   assert.match(bar, /attention_summary/, 'inbox must read attention_summary (overflow count)');
   assert.match(bar, /\.attention\b/, 'inbox must read work.attention (server projection)');
+  assert.match(bar, /bot_proposals/, 'inbox must list pending bot proposals from the snapshot');
   // It must not inspect raw turns/tasks to derive state (same red line).
   assert.doesNotMatch(bar, /\bturns\b|\btasks\b/, 'AttentionBar must not inspect turns/tasks');
   // Unread completed results and peer messages stay on the bot-list badge.

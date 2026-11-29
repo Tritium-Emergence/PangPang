@@ -31,9 +31,12 @@ class PiSafetyTests(unittest.TestCase):
             return original(kind, value, *args, **kw)
         with patch.object(self.app.store, "put", side_effect=fail_ack):
             with self.assertRaises(RuntimeError): self.runtime.durable_tool(t, c)
-        self.assertEqual(len(self.app.store.find("bot")), 2)
+        pending = lambda: [p for p in self.app.store.find("bot_proposal") if p.get("approval_state") == "pending"]
+        self.assertEqual(len(self.app.store.find("bot")), 1)
+        self.assertEqual(len(pending()), 1)
         self.runtime.durable_tool(t, c)
-        self.assertEqual(len(self.app.store.find("bot")), 2)
+        self.assertEqual(len(self.app.store.find("bot")), 1)
+        self.assertEqual(len(pending()), 1)
     def test_model_turn_acquires_no_executor_resource(self):
         # a model turn must NOT acquire any executor resource
         # lock — the model pool is independent of the executor pool, so a busy
@@ -105,7 +108,10 @@ class PiSafetyTests(unittest.TestCase):
             # second model call to act on the create_bot in the same batch.
             self.assertEqual(self.app.store.get("turn", t["id"])["status"], "done")
             self.assertEqual(len(endpoint.received), 1)
-            self.assertEqual(len(self.app.store.find("bot")), 2)
+            self.assertEqual(len(self.app.store.find("bot")), 1)
+            pending = [p for p in self.app.store.find("bot_proposal") if p.get("approval_state") == "pending"]
+            self.assertEqual(len(pending), 1)
+            self.assertEqual(pending[0]["name"], "批次岗位")
             self.assertEqual(len(self.app.store.find("command")), 1)
         finally: endpoint.close()
 

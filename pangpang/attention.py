@@ -73,7 +73,7 @@ def work_progress_phase(work, tasks):
     return best
 
 
-def project(work, turns, tasks, exchanges, routines, notifications, claims, *, bot_id=None, now=None, complete=True, notifications_complete=True):
+def project(work, turns, tasks, exchanges, routines, notifications, claims, *, bot_id=None, now=None, complete=True, notifications_complete=True, bot_proposals=None):
     """Project durable facts into attention states.
 
     Returns ``(states, summary)`` where ``states`` maps every work id to exactly
@@ -101,6 +101,7 @@ def project(work, turns, tasks, exchanges, routines, notifications, claims, *, b
     routines = list(routines or [])
     notifications = list(notifications or [])
     claims = list(claims or [])
+    bot_proposals = list(bot_proposals or [])
 
     tasks_by_work, turns_by_work = {}, {}
     for t in tasks:
@@ -213,6 +214,9 @@ def project(work, turns, tasks, exchanges, routines, notifications, claims, *, b
             pending_routines += 1
         elif r.get("active") and r.get("approval_state") == "approved" and (r.get("next_run_at") or 0) > now:
             scheduled += 1
+    # Pending Bot persona proposals are the same kind of operator wait as a
+    # pending routine: counted here, not turned into a Work state.
+    pending_bots = sum(1 for p in bot_proposals if p.get("approval_state") == "pending")
     # done_unread counts unread result/peer *items* (the bell badge), not Works.
     done_unread = sum(1 for n in notifications
                       if not n.get("read") and n.get("kind") in UNREAD_KINDS
@@ -223,7 +227,7 @@ def project(work, turns, tasks, exchanges, routines, notifications, claims, *, b
     orphan_unknown = sum(1 for t in tasks if t.get("status") == "unknown"
                          and work_by_id.get(t.get("work_id"), {}).get("status", "__absent__") in WORK_TERMINAL | {"__absent__"})
     summary = {
-        "needs_attention": counts["needs_attention"] + pending_routines,
+        "needs_attention": counts["needs_attention"] + pending_routines + pending_bots,
         "working": counts["working"],
         "done_unread": done_unread,
         "blocked": counts["blocked"] + orphan_unknown + sum(1 for c in claims if c.get("status") == "unknown"),

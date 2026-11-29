@@ -26,10 +26,10 @@ SCHEDULE = {"type": "object", "properties": {
 
 TOOLS = [
     tool("catalog", "List existing staff Bots, hosts, installations, routines and verification status. A Bot is not a CLI.", {}),
-    tool("create_bot", "Supervisor creates a long-running service Bot; use only when the user needs a new staff role.", {"name": S, "role": S, "instructions": S}, ["name", "role"]),
+    tool("create_bot", "Supervisor proposes a new long-running service Bot. It does not take effect until the operator approves this exact version in the UI. The returned id is the proposal, not a Bot id. Use only when the user needs a new staff role.", {"name": S, "role": S, "instructions": S}, ["name", "role"]),
     tool("inspect_bot", "View a staff Bot and your own status; does not read another Bot's private memory.", {"bot_id": S}, ["bot_id"]),
-    tool("update_bot", "Supervisor edits a child Bot's identity. Must use the revision returned by inspect/catalog.", {"bot_id": S, "revision": I, "name": S, "role": S, "instructions": S}, ["bot_id", "revision"]),
-    tool("archive_bot", "Supervisor archives a child Bot with no active work, without deleting the record.", {"bot_id": S}, ["bot_id"]),
+    tool("update_bot", "Supervisor proposes an edit to a Bot's name, role, or instructions. The standing persona does not change until the operator approves this exact version. Must use the revision returned by inspect/catalog. The returned id is the proposal, not a Bot id.", {"bot_id": S, "revision": I, "name": S, "role": S, "instructions": S}, ["bot_id", "revision"]),
+    tool("archive_bot", "Supervisor proposes archiving a child Bot. The Bot stays active until the operator approves this exact version. Does not delete the record. The returned id is the proposal, not a Bot id.", {"bot_id": S}, ["bot_id"]),
     tool("delegate", "Create/hand off a new Work to another long-running Bot. Do not re-delegate to append to another long-running Bot's existing Work — use send_bot_message; do not delegate to append to your own executor task. To send one line to a running task (an addition, or a correction of the not-yet-done part when target.interjection_tier is 1 or 2), use send_bot_message's dep_id; do not treat a task id as a Work. Submit asynchronously and end this round.",
          {"target_bot_id": S, "goal": S, "request": S, "mode": {"type": "string", "enum": ["return_to_sender", "deliver_to_user"]},
           "facts": {"type": "array", "items": {"type": "object", "properties": {"text": S, "evidence_ref": S}, "required": ["text", "evidence_ref"], "additionalProperties": False}},
@@ -882,6 +882,9 @@ class Runtime:
                     "routines": [{"id": r["id"], "owner_bot_id": r["owner_bot_id"], "instruction": r.get("instruction"),
                                   "schedule": r.get("schedule"), "active": r.get("active"), "next_run_at": r.get("next_run_at"), "last_run_at": r.get("last_run_at")}
                                  for r in self.store.find("routine") if r["owner_bot_id"] == bot_id or service.bot(bot_id)["kind"] == "main"],
+                    "bot_proposals": [{"id": p["id"], "action": p.get("action"), "bot_id": p.get("bot_id"),
+                                       "name": p.get("name"), "approval_state": "pending"}
+                                      for p in self.store.find("bot_proposal", approval_state="pending", limit=100)],
                     "recent_artifacts": [{"id": a["id"], "path": a.get("path"), "host_id": a.get("host_id"),
                                           "digest": a.get("digest"), "size": a.get("size"), "source": a.get("source")}
                                          for a in self.store.find("artifact", owner_bot_id=bot_id, newest=True, limit=10)],
@@ -891,10 +894,10 @@ class Runtime:
             if service.bot(bot_id)["kind"] != "main":
                 raise Fault("main_bot_required", 403)
             if name == "create_bot":
-                return service.create_bot(body)
+                return service.create_bot(body, turn=turn)
             if name == "update_bot":
-                return service.update_bot(body["bot_id"], body)
-            return service.archive(body["bot_id"])
+                return service.update_bot(body["bot_id"], body, turn=turn)
+            return service.archive(body["bot_id"], turn=turn)
         if name == "inspect_bot":
             target = service.bot(body["bot_id"])
             result = {"bot": self.bot_view(bot_id, target)}
