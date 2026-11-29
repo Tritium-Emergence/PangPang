@@ -531,6 +531,46 @@ class DreamingTests(unittest.TestCase):
         self.assertEqual(summary["done_unread"], 0)
         self.assertEqual((root / "CURRENT").read_text(encoding="utf-8").strip(), first_gen)
 
+    def test_rollback_keeps_published_generations_and_consumed_tokens(self):
+        self._enable()
+        alpha, work_id = self._project("Alpha", "ALPHA-SUMMARY", "alpha")
+        self._fire()
+        root = dreaming.memory_root(self.app, alpha["id"])
+        first_gen = (root / "CURRENT").read_text(encoding="utf-8").strip()
+        first_index = (root / "g" / first_gen / "MEMORY.md").read_bytes()
+        self.app.checkpoint_work("bot-main", work_id, {
+            "phase": "build", "summary": "NEW-SUMMARY", "completed": ["noted"],
+            "next_actions": ["continue"], "blocked_on": [],
+        })
+        self._fire()
+        second_gen = (root / "CURRENT").read_text(encoding="utf-8").strip()
+        second_index = (root / "g" / second_gen / "MEMORY.md").read_bytes()
+        self.assertNotEqual(second_gen, first_gen)
+        self.assertIn(b"NEW-SUMMARY", second_index)
+        watermark = dreaming.formal_watermark(self.app, alpha["id"])
+        self.assertIn("work:" + work_id, watermark)
+        dreaming.rollback_current(self.app, alpha["id"])
+        self.assertEqual((root / "CURRENT").read_text(encoding="utf-8").strip(), first_gen)
+        before = _memory_bytes(root)
+        tasks_before = [task["id"] for task in self.app.store.find("task", limit=20) if task.get("dreaming")]
+        self.assertEqual(len(tasks_before), 2)
+        for _ in range(20):
+            self.app.dream_step(time.time())
+        self.assertEqual(_memory_bytes(root), before)
+        self.assertEqual((root / "g" / first_gen / "MEMORY.md").read_bytes(), first_index)
+        self.assertEqual((root / "g" / second_gen / "MEMORY.md").read_bytes(), second_index)
+        self.assertEqual((root / "CURRENT").read_text(encoding="utf-8").strip(), first_gen)
+        self.assertEqual(dreaming.formal_watermark(self.app, alpha["id"]), watermark)
+        self._fire()
+        self.assertEqual(
+            [task["id"] for task in self.app.store.find("task", limit=20) if task.get("dreaming")],
+            tasks_before)
+        self.assertEqual((root / "CURRENT").read_text(encoding="utf-8").strip(), first_gen)
+        self.assertEqual(dreaming.formal_watermark(self.app, alpha["id"]), watermark)
+        self.assertEqual((root / "g" / first_gen / "MEMORY.md").read_bytes(), first_index)
+        self.assertEqual((root / "g" / second_gen / "MEMORY.md").read_bytes(), second_index)
+        self.assertEqual(_memory_bytes(root), before)
+
 
 def _memory_bytes(root):
     found = {}
@@ -1251,6 +1291,20 @@ class ReviewTests(unittest.TestCase):
             dreaming._fsync_ancestors = real
         dreaming.recover_marks(self.app)
         self.assertEqual(dreaming._chunk_watermark(root).get("work:alpha"), "token-alpha")
+
+    def test_a_watermark_behind_the_current_chain_is_still_recovered(self):
+        project = self.app.create_project("bot-main", {"title": "Behind", "goal": "hold"})
+        root, _gen = self._publish_chain(project, [
+            {"work:alpha": "token-a"},
+            {"work:alpha": "token-b"},
+        ])
+        (root / "mark").mkdir(parents=True)
+        (root / "mark" / "old.json").write_text(json.dumps({"work:alpha": "token-a"}), encoding="utf-8")
+        (root / "mark" / "order.json").write_text(json.dumps(["old.json"]), encoding="utf-8")
+        self.assertTrue(dreaming._mark_gap(root))
+        dreaming.recover_marks(self.app)
+        self.assertEqual(dreaming._chunk_watermark(root).get("work:alpha"), "token-b")
+        self.assertFalse(dreaming._mark_gap(root))
 
     def test_dream_does_not_set_a_boundary_and_publish_still_replaces_current(self):
         import subprocess

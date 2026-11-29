@@ -1346,14 +1346,21 @@ def _first_entry(path, budget):
 
 
 def _live_dream_sets(service):
-    """One store snapshot, so a task moving between statuses is still visible."""
+    """One store snapshot, so a task moving between statuses is still visible.
+
+    A generation named by ``dream_generation`` was published. Rollback can move
+    CURRENT off that generation while the task is already terminal, and the
+    directory stays. A draft that never published has no such name and is
+    still removed.
+    """
     stages, gens = set(), set()
     with service.store.atomic():
-        for status in ("queued", "starting", "running", "cancel_requested", "unknown", "awaiting_approval"):
+        open_status = ("queued", "starting", "running", "cancel_requested", "unknown", "awaiting_approval")
+        for status in open_status + ("succeeded", "failed", "cancelled"):
             for task in _pages(service.store, "task", status=status):
                 if not task.get("dreaming"):
                     continue
-                if task.get("dream_stage"):
+                if status in open_status and task.get("dream_stage"):
                     stages.add(str(task["dream_stage"]))
                 if task.get("dream_generation"):
                     gens.add((task.get("dreaming_project_id"), task["dream_generation"]))
@@ -1737,11 +1744,15 @@ def _sync_duties(service):
     return duties
 
 
-def _committed_tokens(root):
-    """Latest value of every key on the published chain.
+def _batch_of(record):
+    batch = record.get("batch") if isinstance(record, dict) else None
+    return batch if isinstance(batch, dict) else {}
 
-    None means a generation on that chain cannot be read, so recovery must
-    not pretend the history is already in the watermark.
+
+def _chain_records(root):
+    """Commit records from CURRENT back to the first generation.
+
+    None means a link on that chain cannot be read.
     """
     gen = _current_gen(root)
     seen = set()
@@ -1758,22 +1769,64 @@ def _committed_tokens(root):
         if nxt and not isinstance(nxt, str):
             return None
         gen = nxt
+    return records
+
+
+def _committed_tokens(root):
+    """Latest value of every key on the published chain.
+
+    None means a generation on that chain cannot be read, so recovery must
+    not pretend the history is already in the watermark.
+    """
+    records = _chain_records(root)
+    if records is None:
+        return None
     merged = {}
     for record in reversed(records):
-        batch = record.get("batch") if isinstance(record.get("batch"), dict) else {}
-        merged.update(batch)
+        merged.update(_batch_of(record))
     return merged
+
+
+def _unrecorded_tokens(root):
+    """Chain tokens the watermark does not yet hold.
+
+    None means the chain cannot be read. A key the watermark already stores
+    with a value from this chain, but not the latest one, is behind and is
+    recovered. A value that is not on this chain was consumed by a publish
+    CURRENT no longer names; that token stays and is not replaced by an
+    older chain value.
+    """
+    records = _chain_records(root)
+    if records is None:
+        return None
+    latest = {}
+    on_chain = {}
+    for record in reversed(records):
+        for key, value in _batch_of(record).items():
+            on_chain.setdefault(key, set()).add(value)
+            latest[key] = value
+    have = _chunk_watermark(root)
+    missing = {}
+    for key, value in latest.items():
+        if key not in have:
+            missing[key] = value
+            continue
+        current = have[key]
+        if current == value:
+            continue
+        if current in on_chain.get(key, ()):
+            missing[key] = value
+    return missing
 
 
 def _mark_gap(root):
     """True when the chunk watermark does not yet hold the published chain."""
     if not _current_gen(root):
         return False
-    committed = _committed_tokens(root)
-    if committed is None:
+    missing = _unrecorded_tokens(root)
+    if missing is None:
         return True
-    have = _chunk_watermark(root)
-    return any(have.get(key) != value for key, value in committed.items())
+    return bool(missing)
 
 
 def _sync_pending(service, project_id, root):
@@ -1815,6 +1868,8 @@ def recover_marks(service):
 
     The directory sync has to succeed first. A failed append leaves the gap,
     and a later publish of this project stays blocked until the gap is gone.
+    A token already stored from a publish CURRENT no longer names is left
+    as it is; recovery does not replace it with an older chain value.
     """
     memory = Path(service.data) / "memory"
     if not memory.is_dir():
@@ -1830,12 +1885,8 @@ def recover_marks(service):
             continue
         if not _directory_durable(root):
             continue
-        committed = _committed_tokens(root)
-        if not isinstance(committed, dict):
-            continue
-        have = _chunk_watermark(root)
-        missing = {key: value for key, value in committed.items() if have.get(key) != value}
-        if not missing:
+        missing = _unrecorded_tokens(root)
+        if not isinstance(missing, dict) or not missing:
             continue
         try:
             _append_mark(root, missing)
