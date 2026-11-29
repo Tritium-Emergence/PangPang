@@ -922,25 +922,52 @@ def _write_generation(folder, files, commit):
     _fsync_ancestors(folder)
 
 
-def _generation_published(root, gen):
-    """True when this generation itself records that it was published.
+def _ready_text(root, gen):
+    return _read_regular(root / "g" / gen / "READY", 32)
 
-    READY is written only after CURRENT names the generation. A draft that
-    never got that far has no READY, whatever the task row says.
+
+def _chain_ids(root):
+    """CURRENT and the generations it was published from, oldest last."""
+    gen = _current_gen(root)
+    seen = set()
+    chain = []
+    while isinstance(gen, str) and gen and gen not in seen and _GEN_ID.fullmatch(gen):
+        seen.add(gen)
+        chain.append(gen)
+        record = _commit_record(root, gen)
+        nxt = (record or {}).get("base_gen") or ""
+        if nxt and not isinstance(nxt, str):
+            break
+        gen = nxt
+    return chain
+
+
+def _generation_published(root, gen):
+    """True when this generation was selected by CURRENT.
+
+    A stamp written because CURRENT named it stays published after rollback.
+    A READY file left by an older writer counts only while the generation is
+    still on the chain CURRENT names. A leftover draft is not published.
     """
     if not isinstance(gen, str) or not _GEN_ID.fullmatch(gen):
         return False
     ready = root / "g" / gen / "READY"
-    return ready.is_file() and not ready.is_symlink()
+    if not ready.is_file() or ready.is_symlink():
+        return False
+    text = _ready_text(root, gen)
+    if text == "published\n":
+        return True
+    return text == "ok\n" and gen in _chain_ids(root)
 
 
 def _stamp_published(root, gen):
+    """Record that CURRENT names this generation. An existing file is not rewritten."""
     ready = root / "g" / gen / "READY"
     if ready.is_symlink():
         raise OSError("published marker is a symlink")
     if ready.is_file():
         return
-    _write_synced(ready, "ok\n")
+    _write_synced(ready, "published\n")
 
 
 def _publish(root, gen):
@@ -1250,9 +1277,13 @@ def rollback_current(service, project_id, idempotency_key=None):
                     "status": "requested", "created": time.time(),
                 })
         try:
+            if source:
+                _stamp_published(root, source)
             _publish(root, previous)
         except SyncPending:
             pass
+        except OSError:
+            raise Fault("dream_rollback_unavailable", 409) from None
         if _current_gen(root) != previous:
             raise Fault("dream_rollback_unavailable", 409)
         if receipt_id and receipt:
@@ -1765,12 +1796,64 @@ def _batch_of(record):
     return batch if isinstance(batch, dict) else {}
 
 
-def _applied_ids(root):
-    """Generation ids whose batches have already been written into the mark."""
-    data = _load_json_dict(root / "mark" / "applied.json")
-    if not isinstance(data, list):
-        return []
-    return [item for item in data if isinstance(item, str) and _GEN_ID.fullmatch(item)]
+def _applied_path(root):
+    return root / "mark" / "applied.json"
+
+
+def _read_applied(root):
+    """Ids already written into the mark.
+
+    None means the file is not there yet. A read error or a damaged file
+    raises, so the caller keeps the gap and does not replace the file.
+    """
+    path = _applied_path(root)
+    flags = os.O_RDONLY | os.O_NONBLOCK | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_CLOEXEC", 0)
+    try:
+        fd = os.open(path, flags)
+    except FileNotFoundError:
+        return None
+    except OSError as error:
+        raise OSError("applied unreadable") from error
+    try:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode):
+            raise OSError("applied unreadable")
+        parts = []
+        while True:
+            try:
+                block = os.read(fd, 1024 * 1024)
+            except OSError as error:
+                raise OSError("applied unreadable") from error
+            if not block:
+                break
+            parts.append(block)
+    finally:
+        os.close(fd)
+    try:
+        data = json.loads(b"".join(parts).decode("utf-8"))
+    except (UnicodeError, json.JSONDecodeError) as error:
+        raise OSError("applied corrupt") from error
+    if not isinstance(data, list) or any(
+            not isinstance(item, str) or not _GEN_ID.fullmatch(item) for item in data):
+        raise OSError("applied corrupt")
+    return data
+
+
+def _mark_was_written(root):
+    order = root / "mark" / "order.json"
+    return order.is_file() and not order.is_symlink()
+
+
+def _adopt_applied(root):
+    """Record the chain the existing mark already covers. Do not append it again."""
+    chosen = []
+    for gen in _chain_ids(root):
+        if _ready_text(root, gen) == "ok\n":
+            chosen.append(gen)
+    folder = root / "mark"
+    folder.mkdir(parents=True, exist_ok=True)
+    _write_synced(_applied_path(root), json.dumps(chosen))
+    return chosen
 
 
 def _published_ids(root):
@@ -1790,64 +1873,52 @@ def _published_ids(root):
     return found
 
 
+def _known_applied(root):
+    """The applied list, adopting an existing mark once when the file is absent."""
+    have = _read_applied(root)
+    if have is None and _mark_was_written(root):
+        have = _adopt_applied(root)
+    return have or []
+
+
 def _unapplied_order(root):
     """Published generations whose batches are not in the mark yet.
 
-    None means one of those generations cannot be read. Parents are ordered
-    before their children. Already-written generations are not included.
+    None means the list cannot be read. Order is the publish stamp time.
     """
     published = _published_ids(root)
     if published is None:
         return None
-    applied = set(_applied_ids(root))
+    try:
+        applied = set(_known_applied(root))
+    except OSError:
+        return None
     missing = [gen for gen in published if gen not in applied]
-    records = {}
-    for gen in missing:
-        record = _commit_record(root, gen)
-        if record is None:
-            return None
-        records[gen] = record
-
-    def depth(gen, seen):
-        if gen in seen:
-            return None
-        base = records[gen].get("base_gen") or ""
-        if not isinstance(base, str) or not base or base not in records:
-            return 0
-        parent = depth(base, seen | {gen})
-        if parent is None:
-            return None
-        return parent + 1
-
     ranked = []
     for gen in missing:
-        score = depth(gen, set())
-        if score is None:
-            return None
         try:
             stamp = (root / "g" / gen / "READY").stat().st_mtime_ns
         except OSError:
-            stamp = 0
-        ranked.append((score, stamp, gen))
+            return None
+        ranked.append((stamp, gen))
     ranked.sort()
-    return [gen for _score, _stamp, gen in ranked]
+    return [gen for _stamp, gen in ranked]
 
 
 def _note_mark(root, gen):
     """Append this generation's batch once. A recorded generation is not rewritten."""
     with _project_lock(root.name):
-        if gen in _applied_ids(root):
+        have = _known_applied(root)
+        if gen in have:
             return
         record = _commit_record(root, gen)
         if record is None:
             raise OSError("commit unreadable")
         _append_mark(root, _batch_of(record))
-        have = _applied_ids(root)
-        if gen not in have:
-            have.append(gen)
+        have.append(gen)
         folder = root / "mark"
         folder.mkdir(parents=True, exist_ok=True)
-        _write_synced(folder / "applied.json", json.dumps(have))
+        _write_synced(_applied_path(root), json.dumps(have))
 
 
 def _mark_gap(root):
@@ -2024,6 +2095,31 @@ def _dream_subjects(service):
     return subjects
 
 
+def recover_selected(service):
+    """Stamp the generation CURRENT already names.
+
+    The pointer can move before READY is written. The next pass records that
+    fact on the generation. It does not append a mark.
+    """
+    memory = Path(service.data) / "memory"
+    if not memory.is_dir():
+        return
+    for project_dir in memory.iterdir():
+        if not project_dir.is_dir() or project_dir.is_symlink():
+            continue
+        try:
+            root = memory_root(service, project_dir.name)
+        except Fault:
+            continue
+        gen = _current_gen(root)
+        if not gen:
+            continue
+        try:
+            _stamp_published(root, gen)
+        except OSError:
+            log.exception("dreaming could not record the selected generation")
+
+
 def step(service, now=None):
     """One schedule check. Offline or busy leaves the slot pending. No catch-up runs.
 
@@ -2034,6 +2130,7 @@ def step(service, now=None):
     now = time.time() if now is None else float(now)
     try:
         recover_sync(service)
+        recover_selected(service)
         recover_marks(service)
         account_published(service)
     except Exception:

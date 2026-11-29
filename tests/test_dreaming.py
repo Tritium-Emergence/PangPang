@@ -959,17 +959,18 @@ class ReviewTests(unittest.TestCase):
         self.assertEqual((root / "g" / third / "MEMORY.md").read_text(encoding="utf-8"), "A2\n")
 
     def test_recovery_appends_a_batch_the_mark_does_not_yet_record(self):
-        project, _work = self._project("Alpha", "TOKEN-A", "alpha")
+        project, work_id = self._project("Alpha", "TOKEN-A", "alpha")
+        token = dreaming._work_token(self.app.store.get("work", work_id))
         root = dreaming.memory_root(self.app, project["id"])
-        first = _publish_batch(root, "", {"work:alpha": "A"}, "A\n")
-        _publish_batch(root, first, {"work:alpha": "B"}, "B\n")
+        first = _publish_batch(root, "", {"work:alpha": "A", "work:" + work_id: token}, "A\n")
+        _publish_batch(root, first, {"work:alpha": "B", "work:" + work_id: token}, "B\n")
         dreaming.rollback_current(self.app, project["id"])
         before = _mark_files(root)
         self.assertEqual(dreaming.formal_watermark(self.app, project["id"]).get("work:alpha"), "B")
         third = uid("gen")
         dreaming._write_generation(root / "g" / third, {"MEMORY.md": "C\n"}, {
             "task_id": "task-c", "attempt_uuid": None, "base_gen": first,
-            "batch": {"work:alpha": "C"},
+            "batch": {"work:alpha": "C", "work:" + work_id: token},
         })
         dreaming._publish(root, third)
         real = dreaming._append_mark
@@ -1000,6 +1001,97 @@ class ReviewTests(unittest.TestCase):
         self.assertIn(first, applied)
         dreaming.recover_marks(self.app)
         self.assertEqual(json.loads((root / "mark" / "applied.json").read_text(encoding="utf-8")), applied)
+        self._enable()
+        self._fire()
+        self.assertFalse(any(row.get("dreaming") for row in self.app.store.find("task", limit=20)))
+        self.assertEqual((root / "CURRENT").read_text(encoding="utf-8").strip(), third)
+        self.assertEqual(dreaming.formal_watermark(self.app, project["id"]).get("work:alpha"), "C")
+
+    def test_selected_generation_is_stamped_after_a_crash_and_survives_rollback(self):
+        project = self.app.create_project("bot-main", {"title": "Crash", "goal": "hold"})
+        root = dreaming.memory_root(self.app, project["id"])
+        first = _publish_batch(root, "", {"work:alpha": "A"}, "A\n")
+        second = uid("gen")
+        dreaming._write_generation(root / "g" / second, {"MEMORY.md": "B\n"}, {
+            "task_id": "task-b", "attempt_uuid": None, "base_gen": first,
+            "batch": {"work:alpha": "B"},
+        })
+        pointer = root / "CURRENT"
+        tmp = root / "CURRENT.tmp"
+        tmp.write_text(second + "\n", encoding="utf-8")
+        os.replace(tmp, pointer)
+        self.assertFalse((root / "g" / second / "READY").exists())
+        self.assertTrue(dreaming._mark_gap(root))
+        self.assertTrue(dreaming._project_blocked(self.app, project["id"]))
+        self.app.dream_step(time.time())
+        self.assertEqual((root / "g" / second / "READY").read_text(encoding="utf-8"), "published\n")
+        self.assertFalse(dreaming._mark_gap(root))
+        self.assertFalse(dreaming._project_blocked(self.app, project["id"]))
+        self.assertEqual(dreaming.formal_watermark(self.app, project["id"]).get("work:alpha"), "B")
+        saved = _gen_files(root, second)
+        dreaming.rollback_current(self.app, project["id"])
+        self.assertEqual((root / "CURRENT").read_text(encoding="utf-8").strip(), first)
+        for _ in range(20):
+            self.app.dream_step(time.time())
+        self.assertEqual(_gen_files(root, second), saved)
+        self.assertEqual((root / "CURRENT").read_text(encoding="utf-8").strip(), first)
+
+    def test_damaged_applied_list_is_not_replaced(self):
+        project = self.app.create_project("bot-main", {"title": "Applied", "goal": "hold"})
+        root = dreaming.memory_root(self.app, project["id"])
+        _publish_batch(root, "", {"work:alpha": "A"}, "A\n")
+        applied = root / "mark" / "applied.json"
+        applied.write_text("{", encoding="utf-8")
+        damaged = applied.read_bytes()
+        fresh = uid("gen")
+        dreaming._write_generation(root / "g" / fresh, {"MEMORY.md": "B\n"}, {
+            "task_id": "task-b", "attempt_uuid": None, "base_gen": "",
+            "batch": {"work:alpha": "B"},
+        })
+        dreaming._publish(root, fresh)
+        with self.assertRaises(OSError):
+            dreaming._note_mark(root, fresh)
+        self.assertEqual(applied.read_bytes(), damaged)
+        self.assertTrue(dreaming._mark_gap(root))
+        self.assertTrue(dreaming._project_blocked(self.app, project["id"]))
+        applied.unlink()
+        applied.mkdir()
+        with self.assertRaises(OSError):
+            dreaming._note_mark(root, fresh)
+        self.assertTrue(applied.is_dir())
+        self.assertTrue(dreaming._project_blocked(self.app, project["id"]))
+
+    def test_existing_mark_is_adopted_without_replay_and_a_leftover_ready_is_a_draft(self):
+        project = self.app.create_project("bot-main", {"title": "Upgrade", "goal": "hold"})
+        root, current = self._publish_chain(project, [
+            {"work:alpha": "A"},
+            {"work:alpha": "B"},
+        ])
+        (root / "mark").mkdir(parents=True)
+        (root / "mark" / "kept.json").write_text(json.dumps({"work:alpha": "B"}), encoding="utf-8")
+        (root / "mark" / "order.json").write_text(json.dumps(["kept.json"]), encoding="utf-8")
+        kept = (root / "mark" / "kept.json").read_bytes()
+        order = (root / "mark" / "order.json").read_bytes()
+        leftover = root / "g" / ("gen-" + "ab" * 16)
+        leftover.mkdir()
+        (leftover / "READY").write_text("ok\n", encoding="utf-8")
+        (leftover / "commit.json").write_text(json.dumps({
+            "task_id": "task-draft", "attempt_uuid": None, "base_gen": "",
+            "batch": {"work:alpha": "DRAFT"},
+        }), encoding="utf-8")
+        (leftover / "MEMORY.md").write_text("draft\n", encoding="utf-8")
+        self.assertFalse(dreaming._generation_published(root, leftover.name))
+        dreaming.recover_marks(self.app)
+        self.assertEqual((root / "mark" / "kept.json").read_bytes(), kept)
+        self.assertEqual((root / "mark" / "order.json").read_bytes(), order)
+        self.assertEqual(dreaming.formal_watermark(self.app, project["id"]).get("work:alpha"), "B")
+        applied = json.loads((root / "mark" / "applied.json").read_text(encoding="utf-8"))
+        self.assertEqual(applied, [current, "gen-" + ("01" * 16)])
+        self.assertNotIn(leftover.name, applied)
+        for _ in range(20):
+            self.app.dream_step(time.time())
+        self.assertFalse(leftover.exists())
+        self.assertTrue((root / "g" / current).is_dir())
 
     def test_a_bookkeeping_change_is_not_new_material(self):
         project, work_id = self._project("Alpha", "SAME", "alpha")
@@ -1393,6 +1485,8 @@ class ReviewTests(unittest.TestCase):
         (root / "mark").mkdir(parents=True)
         (root / "mark" / "only-new.json").write_text(json.dumps({"work:later": newer}), encoding="utf-8")
         (root / "mark" / "order.json").write_text(json.dumps(["only-new.json"]), encoding="utf-8")
+        (root / "mark" / "applied.json").write_text(
+            json.dumps(["gen-" + ("02" * 16)]), encoding="utf-8")
         self.assertTrue(dreaming._has_new(dreaming.formal_watermark(self.app, project["id"]), [work], [], []))
         real = dreaming._append_mark
 
@@ -1452,6 +1546,8 @@ class ReviewTests(unittest.TestCase):
         (root / "mark").mkdir(parents=True)
         (root / "mark" / "old.json").write_text(json.dumps({"work:alpha": "token-a"}), encoding="utf-8")
         (root / "mark" / "order.json").write_text(json.dumps(["old.json"]), encoding="utf-8")
+        (root / "mark" / "applied.json").write_text(
+            json.dumps(["gen-" + ("01" * 16)]), encoding="utf-8")
         self.assertTrue(dreaming._mark_gap(root))
         dreaming.recover_marks(self.app)
         self.assertEqual(dreaming._chunk_watermark(root).get("work:alpha"), "token-b")
