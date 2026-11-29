@@ -3184,7 +3184,8 @@ class Service:
         and, when last, deliver the parent directly.
 
         A dreaming task records the outcome on the project and stops. It does
-        not wake the planner and it does not post a notification."""
+        not wake the planner. A successful publish leaves one unread result
+        notification; the memory stays an untrusted reference."""
         if work.get("kind") == "dreaming":
             dreaming.record_outcome(self, work, outcome)
             return
@@ -8079,6 +8080,9 @@ class Service:
 
     def set_dreaming(self, body):
         return dreaming.configure(self, body)
+
+    def rollback_dream_memory(self, project_id, idempotency_key=None):
+        return dreaming.rollback_current(self, project_id, idempotency_key=idempotency_key)
 
     def dream_step(self, now=None):
         try:

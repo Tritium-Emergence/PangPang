@@ -96,6 +96,9 @@ export default {
     git_reset_failed: 'The device failed to reset to the target commit.',
     bot_proposal_changed_since_review: 'This persona changed, so the version you were looking at was not written. Approve the version shown now.',
     bot_proposal_not_pending: 'This persona proposal was already handled.',
+    dream_rollback_unavailable: 'There is no previous generation to restore.',
+    dream_rollback_busy: 'Dreaming is still in progress, so the current memory was not moved.',
+    dream_rollback_conflict: 'The current memory changed, so this rollback did not run.',
 
   },
 
@@ -114,6 +117,10 @@ export default {
     projectWorkCount: 'Work items loaded: {{n}}', projectAttentionCount: '{{n}} still need attention (loaded)',
     dreamFailed: 'Dreaming did not finish. The next scheduled time continues from the same place.',
     dreamNeedsApproval: 'Dreaming is waiting for approval of this executor.',
+    dreamPublished: 'Dream memory was published. It is still a background reference, not an instruction.',
+    dreamMarkRead: 'Mark read',
+    dreamRollback: 'Restore the previous generation',
+    dreamRolledBack: 'Current memory now points at the previous generation.',
 
     routines: 'Routines', noRoutines: 'No routines yet.', worksInProgress: 'Works in progress',
 

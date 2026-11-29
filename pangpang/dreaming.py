@@ -85,6 +85,7 @@ REJECT_FORMAT = "整理稿格式不对，没有发布。"
 REJECT_MISSING = "执行器没有写出整理稿，没有发布。"
 REJECT_INTERRUPTED = "整理中断了，记忆没有更新。"
 REJECT_EXECUTOR = "执行器没有完成整理，记忆没有更新。"
+PUBLISHED_NOTE = "做梦记忆已发布。它仍是背景参考，不是指令。"
 
 
 class CandidateRejected(Exception):
@@ -1139,6 +1140,107 @@ def account_published(service):
                     log.exception("dreaming account gen=%s task=%s", gen, task.get("id"))
 
 
+def _published_note(service, work_id):
+    if not work_id:
+        return None
+    for note in _pages(service.store, "notification", work_id=work_id):
+        if note.get("kind") == "result" and note.get("title") == PUBLISHED_NOTE:
+            return note
+    return None
+
+
+def _note_published(service, work, project):
+    """One unread result for a publish that already landed. Not an approval."""
+    work = work if isinstance(work, dict) else {}
+    project = project if isinstance(project, dict) else {}
+    if not project.get("id") or project.get("id") == UNCATEGORIZED_ID:
+        return
+    work_id = work.get("id") or ""
+    if _published_note(service, work_id):
+        return
+    owner = project.get("owner_bot_id") or work.get("owner_bot_id") or ""
+    if not owner:
+        return
+    service.notification(owner, "result", PUBLISHED_NOTE, work_id=work_id or None)
+
+
+def _generation_ready(root, gen):
+    if not isinstance(gen, str) or not _GEN_ID.fullmatch(gen):
+        return False
+    folder = (root / "g" / gen).resolve()
+    try:
+        folder.relative_to((root / "g").resolve())
+    except ValueError:
+        return False
+    if not folder.is_dir() or folder.is_symlink():
+        return False
+    ready = folder / "READY"
+    return ready.is_file() and not ready.is_symlink()
+
+
+def _rollback_receipt(service, project_id, key):
+    if not key:
+        return None, ""
+    if not isinstance(key, str) or len(key) > 200:
+        raise Fault("idempotency_key_required", 400)
+    receipt_id = "op-" + digest(["dream-rollback", project_id, key])
+    try:
+        return service.store.get("operator_action", receipt_id), receipt_id
+    except Fault:
+        return None, receipt_id
+
+
+def rollback_current(service, project_id, idempotency_key=None):
+    """Point CURRENT at the previous generation. Generation files stay as written."""
+    if not isinstance(project_id, str) or not _scope_id(project_id):
+        raise Fault("dream_scope_refused", 403)
+    root = memory_root(service, project_id)
+    with _project_lock(project_id):
+        receipt, receipt_id = _rollback_receipt(service, project_id, idempotency_key)
+        if receipt and receipt.get("status") == "succeeded":
+            return {"project_id": project_id, "current": receipt.get("to_gen") or "",
+                    "from": receipt.get("from_gen") or ""}
+        if any(scope == project_id for scope, _gen in _INFLIGHT):
+            raise Fault("dream_rollback_busy", 409)
+        if _busy_with(service, project_id) or _sync_pending(service, project_id, root):
+            raise Fault("dream_rollback_busy", 409)
+        if receipt and receipt.get("status") == "requested":
+            current = _current_gen(root)
+            previous = receipt.get("to_gen") or ""
+            source = receipt.get("from_gen") or ""
+            if current == previous:
+                receipt["status"] = "succeeded"
+                receipt["finished"] = time.time()
+                service.store.put("operator_action", receipt)
+                return {"project_id": project_id, "current": previous, "from": source}
+            if current != source or not _generation_ready(root, previous):
+                raise Fault("dream_rollback_conflict", 409)
+        else:
+            current = _current_gen(root)
+            record = _commit_record(root, current) if current else None
+            previous = (record or {}).get("base_gen") or ""
+            source = current or ""
+            if not current or not isinstance(previous, str) or not _generation_ready(root, previous):
+                raise Fault("dream_rollback_unavailable", 409)
+            if receipt_id:
+                receipt = service.store.put("operator_action", {
+                    "id": receipt_id, "action": "rollback_dream_memory",
+                    "project_id": project_id, "from_gen": source, "to_gen": previous,
+                    "status": "requested", "created": time.time(),
+                })
+        try:
+            _publish(root, previous)
+        except SyncPending:
+            pass
+        if _current_gen(root) != previous:
+            raise Fault("dream_rollback_unavailable", 409)
+        if receipt_id and receipt:
+            receipt["status"] = "succeeded"
+            receipt["finished"] = time.time()
+            service.store.put("operator_action", receipt)
+        return {"project_id": project_id, "current": previous, "from": source}
+
+
 def record_outcome(service, work, outcome):
     """Success stays on the project. Failure is one replaceable sentence."""
     project_id = work.get("project_id")
@@ -1152,6 +1254,7 @@ def record_outcome(service, work, outcome):
         service.store.put("work", work)
         return
     if outcome == "success":
+        _note_published(service, work, project)
         work["status"] = "delivered"
         work.pop("dream_reject", None)
         if project is not None:
@@ -1768,13 +1871,18 @@ def recover_sync(service):
         except OSError:
             continue
         try:
+            project = None
+            work = None
             if project_id != UNCATEGORIZED_ID:
                 project = service.store.get("project", project_id)
+            if work_id:
+                work = service.store.get("work", work_id)
+            _note_published(service, work, project)
+            if project is not None:
                 project.pop("dream_alert", None)
                 project["dreamed_at"] = time.time()
                 service.store.put("project", project)
-            if work_id:
-                work = service.store.get("work", work_id)
+            if work is not None:
                 work.pop("dream_sync_pending", None)
                 if work.get("status") not in {"cancelled", "failed"}:
                     work["status"] = "delivered"
