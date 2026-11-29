@@ -922,10 +922,6 @@ def _write_generation(folder, files, commit):
     _fsync_ancestors(folder)
 
 
-def _ready_text(root, gen):
-    return _read_regular(root / "g" / gen / "READY", 32)
-
-
 def _chain_ids(root):
     """CURRENT and the generations it was published from, oldest last."""
     gen = _current_gen(root)
@@ -943,21 +939,11 @@ def _chain_ids(root):
 
 
 def _generation_published(root, gen):
-    """True when this generation was selected by CURRENT.
-
-    A stamp written because CURRENT named it stays published after rollback.
-    A READY file left by an older writer counts only while the generation is
-    still on the chain CURRENT names. A leftover draft is not published.
-    """
+    """True when the generation has a READY file. The bytes are not read."""
     if not isinstance(gen, str) or not _GEN_ID.fullmatch(gen):
         return False
     ready = root / "g" / gen / "READY"
-    if not ready.is_file() or ready.is_symlink():
-        return False
-    text = _ready_text(root, gen)
-    if text == "published\n":
-        return True
-    return text == "ok\n" and gen in _chain_ids(root)
+    return ready.is_file() and not ready.is_symlink()
 
 
 def _stamp_published(root, gen):
@@ -967,7 +953,7 @@ def _stamp_published(root, gen):
         raise OSError("published marker is a symlink")
     if ready.is_file():
         return
-    _write_synced(ready, "published\n")
+    _write_synced(ready, "ok\n")
 
 
 def _publish(root, gen):
@@ -1170,7 +1156,12 @@ def accept_candidate(service, task):
 
 
 def account_published(service):
-    """Record a generation CURRENT already names, including after a failed row."""
+    """Record the generation CURRENT names onto its task, including a terminal row.
+
+    ``_sync_duties`` builds a recovery duty with a work id only from
+    ``dream_generation``. Without that field the sync marker can be cleared
+    only as an anonymous duty.
+    """
     for status in ("queued", "starting", "running", "cancel_requested", "unknown",
                    "awaiting_approval", "succeeded", "failed", "cancelled"):
         for task in _pages(service.store, "task", status=status):
@@ -1844,16 +1835,53 @@ def _mark_was_written(root):
     return order.is_file() and not order.is_symlink()
 
 
-def _adopt_applied(root):
-    """Record the chain the existing mark already covers. Do not append it again."""
-    chosen = []
-    for gen in _chain_ids(root):
-        if _ready_text(root, gen) == "ok\n":
-            chosen.append(gen)
-    folder = root / "mark"
-    folder.mkdir(parents=True, exist_ok=True)
+def _seed_applied(root):
+    """First sight of an existing mark. Called under the project lock.
+
+    Drop READY on off-chain drafts left by the older writer, and record every
+    chain generation except CURRENT. That generation is appended once by the
+    normal path, which is harmless when its batch is already stored.
+    """
+    chain = set(_chain_ids(root))
+    folder = root / "g"
+    if folder.is_dir() and not folder.is_symlink():
+        try:
+            names = [entry.name for entry in os.scandir(folder) if not entry.is_symlink()]
+        except OSError as error:
+            raise OSError("generation list unreadable") from error
+        for name in names:
+            if name in chain or not _GEN_ID.fullmatch(name):
+                continue
+            ready = folder / name / "READY"
+            if not ready.is_file() or ready.is_symlink():
+                continue
+            if _read_regular(ready, 32) != "ok\n":
+                continue
+            try:
+                ready.unlink()
+            except OSError as error:
+                raise OSError("could not drop draft marker") from error
+    current = _current_gen(root)
+    chosen = [gen for gen in _chain_ids(root) if gen != current]
+    mark = root / "mark"
+    mark.mkdir(parents=True, exist_ok=True)
     _write_synced(_applied_path(root), json.dumps(chosen))
     return chosen
+
+
+def _logical_applied(root):
+    """Read-only view of generations whose batches are already stored.
+
+    A missing file beside an existing mark is the chain except CURRENT.
+    This does not write.
+    """
+    have = _read_applied(root)
+    if have is not None:
+        return have
+    if _mark_was_written(root):
+        current = _current_gen(root)
+        return [gen for gen in _chain_ids(root) if gen != current]
+    return []
 
 
 def _published_ids(root):
@@ -1873,24 +1901,17 @@ def _published_ids(root):
     return found
 
 
-def _known_applied(root):
-    """The applied list, adopting an existing mark once when the file is absent."""
-    have = _read_applied(root)
-    if have is None and _mark_was_written(root):
-        have = _adopt_applied(root)
-    return have or []
-
-
 def _unapplied_order(root):
     """Published generations whose batches are not in the mark yet.
 
     None means the list cannot be read. Order is the publish stamp time.
+    This does not write.
     """
     published = _published_ids(root)
     if published is None:
         return None
     try:
-        applied = set(_known_applied(root))
+        applied = set(_logical_applied(root))
     except OSError:
         return None
     missing = [gen for gen in published if gen not in applied]
@@ -1908,7 +1929,11 @@ def _unapplied_order(root):
 def _note_mark(root, gen):
     """Append this generation's batch once. A recorded generation is not rewritten."""
     with _project_lock(root.name):
-        have = _known_applied(root)
+        have = _read_applied(root)
+        if have is None and _mark_was_written(root):
+            have = _seed_applied(root)
+        elif have is None:
+            have = []
         if gen in have:
             return
         record = _commit_record(root, gen)
@@ -1990,15 +2015,22 @@ def recover_marks(service):
             continue
         if not _directory_durable(root):
             continue
-        missing = _unapplied_order(root)
-        if not missing:
-            continue
-        for gen in missing:
+        with _project_lock(project_dir.name):
             try:
-                _note_mark(root, gen)
+                if _read_applied(root) is None and _mark_was_written(root):
+                    _seed_applied(root)
             except OSError:
-                log.exception("dreaming watermark append still due project=%s", project_dir.name)
-                break
+                log.exception("dreaming could not record the existing mark project=%s", project_dir.name)
+                continue
+            missing = _unapplied_order(root)
+            if not missing:
+                continue
+            for gen in missing:
+                try:
+                    _note_mark(root, gen)
+                except OSError:
+                    log.exception("dreaming watermark append still due project=%s", project_dir.name)
+                    break
 
 
 def recover_sync(service):

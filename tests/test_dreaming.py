@@ -1024,7 +1024,7 @@ class ReviewTests(unittest.TestCase):
         self.assertTrue(dreaming._mark_gap(root))
         self.assertTrue(dreaming._project_blocked(self.app, project["id"]))
         self.app.dream_step(time.time())
-        self.assertEqual((root / "g" / second / "READY").read_text(encoding="utf-8"), "published\n")
+        self.assertEqual((root / "g" / second / "READY").read_text(encoding="utf-8"), "ok\n")
         self.assertFalse(dreaming._mark_gap(root))
         self.assertFalse(dreaming._project_blocked(self.app, project["id"]))
         self.assertEqual(dreaming.formal_watermark(self.app, project["id"]).get("work:alpha"), "B")
@@ -1080,18 +1080,41 @@ class ReviewTests(unittest.TestCase):
             "batch": {"work:alpha": "DRAFT"},
         }), encoding="utf-8")
         (leftover / "MEMORY.md").write_text("draft\n", encoding="utf-8")
-        self.assertFalse(dreaming._generation_published(root, leftover.name))
+        self.assertTrue(dreaming._generation_published(root, leftover.name))
+        parent = "gen-" + ("01" * 16)
+        saved = _gen_files(root, current)
         dreaming.recover_marks(self.app)
         self.assertEqual((root / "mark" / "kept.json").read_bytes(), kept)
-        self.assertEqual((root / "mark" / "order.json").read_bytes(), order)
+        self.assertNotEqual((root / "mark" / "order.json").read_bytes(), order)
         self.assertEqual(dreaming.formal_watermark(self.app, project["id"]).get("work:alpha"), "B")
         applied = json.loads((root / "mark" / "applied.json").read_text(encoding="utf-8"))
-        self.assertEqual(applied, [current, "gen-" + ("01" * 16)])
+        self.assertEqual(applied, [parent, current])
         self.assertNotIn(leftover.name, applied)
+        self.assertFalse((leftover / "READY").exists())
+        self.assertFalse(dreaming._generation_published(root, leftover.name))
+        dreaming.rollback_current(self.app, project["id"])
         for _ in range(20):
             self.app.dream_step(time.time())
+        self.assertEqual(_gen_files(root, current), saved)
+        self.assertEqual((root / "CURRENT").read_text(encoding="utf-8").strip(), parent)
         self.assertFalse(leftover.exists())
-        self.assertTrue((root / "g" / current).is_dir())
+        self.assertTrue((root / "g" / parent).is_dir())
+
+    def test_upgrade_appends_the_selected_batch_when_it_was_not_stored(self):
+        project = self.app.create_project("bot-main", {"title": "Gap", "goal": "hold"})
+        root, current = self._publish_chain(project, [
+            {"work:alpha": "A"},
+            {"work:alpha": "B"},
+        ])
+        (root / "mark").mkdir(parents=True)
+        (root / "mark" / "old.json").write_text(json.dumps({"work:alpha": "A"}), encoding="utf-8")
+        (root / "mark" / "order.json").write_text(json.dumps(["old.json"]), encoding="utf-8")
+        dreaming.recover_marks(self.app)
+        self.assertEqual(dreaming.formal_watermark(self.app, project["id"]).get("work:alpha"), "B")
+        applied = json.loads((root / "mark" / "applied.json").read_text(encoding="utf-8"))
+        self.assertIn(current, applied)
+        self.assertIn("gen-" + ("01" * 16), applied)
+        self.assertFalse(dreaming._mark_gap(root))
 
     def test_a_bookkeeping_change_is_not_new_material(self):
         project, work_id = self._project("Alpha", "SAME", "alpha")
