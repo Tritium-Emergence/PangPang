@@ -1268,6 +1268,7 @@ def rollback_current(service, project_id, idempotency_key=None):
                     "status": "requested", "created": time.time(),
                 })
         try:
+            _ensure_seed(root)
             if source:
                 _stamp_published(root, source)
             _publish(root, previous)
@@ -1830,17 +1831,12 @@ def _read_applied(root):
     return data
 
 
-def _mark_was_written(root):
-    order = root / "mark" / "order.json"
-    return order.is_file() and not order.is_symlink()
-
-
 def _seed_applied(root):
-    """First sight of an existing mark. Called under the project lock.
+    """applied.json is absent. Called under the project lock.
 
     Drop READY on off-chain drafts left by the older writer, and record every
-    chain generation except CURRENT. That generation is appended once by the
-    normal path, which is harmless when its batch is already stored.
+    chain generation except CURRENT. A project with no chain records an empty
+    list. CURRENT is appended once by the normal path.
     """
     chain = set(_chain_ids(root))
     folder = root / "g"
@@ -1869,19 +1865,21 @@ def _seed_applied(root):
     return chosen
 
 
+def _ensure_seed(root):
+    """Seed once when applied.json is absent. Caller holds the project lock."""
+    have = _read_applied(root)
+    if have is None:
+        return _seed_applied(root)
+    return have
+
+
 def _logical_applied(root):
     """Read-only view of generations whose batches are already stored.
 
-    A missing file beside an existing mark is the chain except CURRENT.
-    This does not write.
+    A missing file is an empty list. This does not write.
     """
     have = _read_applied(root)
-    if have is not None:
-        return have
-    if _mark_was_written(root):
-        current = _current_gen(root)
-        return [gen for gen in _chain_ids(root) if gen != current]
-    return []
+    return have if have is not None else []
 
 
 def _published_ids(root):
@@ -1929,11 +1927,7 @@ def _unapplied_order(root):
 def _note_mark(root, gen):
     """Append this generation's batch once. A recorded generation is not rewritten."""
     with _project_lock(root.name):
-        have = _read_applied(root)
-        if have is None and _mark_was_written(root):
-            have = _seed_applied(root)
-        elif have is None:
-            have = []
+        have = _ensure_seed(root)
         if gen in have:
             return
         record = _commit_record(root, gen)
@@ -2017,8 +2011,7 @@ def recover_marks(service):
             continue
         with _project_lock(project_dir.name):
             try:
-                if _read_applied(root) is None and _mark_was_written(root):
-                    _seed_applied(root)
+                _ensure_seed(root)
             except OSError:
                 log.exception("dreaming could not record the existing mark project=%s", project_dir.name)
                 continue

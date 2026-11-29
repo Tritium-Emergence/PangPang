@@ -1116,6 +1116,47 @@ class ReviewTests(unittest.TestCase):
         self.assertIn("gen-" + ("01" * 16), applied)
         self.assertFalse(dreaming._mark_gap(root))
 
+    def test_rollback_before_seed_keeps_the_source_and_the_watermark(self):
+        project = self.app.create_project("bot-main", {"title": "Early", "goal": "hold"})
+        root, current = self._publish_chain(project, [
+            {"work:alpha": "A"},
+            {"work:alpha": "B"},
+        ])
+        parent = "gen-" + ("01" * 16)
+        (root / "mark").mkdir(parents=True)
+        (root / "mark" / "kept.json").write_text(json.dumps({"work:alpha": "B"}), encoding="utf-8")
+        (root / "mark" / "order.json").write_text(json.dumps(["kept.json"]), encoding="utf-8")
+        saved = _gen_files(root, current)
+        dreaming.rollback_current(self.app, project["id"])
+        applied = json.loads((root / "mark" / "applied.json").read_text(encoding="utf-8"))
+        self.assertEqual(applied, [parent])
+        self.assertTrue((root / "g" / current / "READY").is_file())
+        for _ in range(20):
+            self.app.dream_step(time.time())
+        self.assertEqual(_gen_files(root, current), saved)
+        self.assertEqual((root / "CURRENT").read_text(encoding="utf-8").strip(), parent)
+        self.assertEqual(dreaming.formal_watermark(self.app, project["id"]).get("work:alpha"), "B")
+
+    def test_a_draft_without_a_mark_is_not_published(self):
+        project = self.app.create_project("bot-main", {"title": "Draft", "goal": "hold"})
+        root = dreaming.memory_root(self.app, project["id"])
+        draft = root / "g" / ("gen-" + "cd" * 16)
+        draft.mkdir(parents=True)
+        (draft / "READY").write_text("ok\n", encoding="utf-8")
+        (draft / "commit.json").write_text(json.dumps({
+            "task_id": "task-draft", "attempt_uuid": None, "base_gen": "",
+            "batch": {"work:alpha": "DRAFT"},
+        }), encoding="utf-8")
+        (draft / "MEMORY.md").write_text("draft\n", encoding="utf-8")
+        dreaming.recover_marks(self.app)
+        self.assertFalse((draft / "READY").exists())
+        self.assertFalse(dreaming._generation_published(root, draft.name))
+        self.assertEqual(json.loads((root / "mark" / "applied.json").read_text(encoding="utf-8")), [])
+        self.assertFalse((root / "mark" / "order.json").exists())
+        for _ in range(20):
+            self.app.dream_step(time.time())
+        self.assertFalse(draft.exists())
+
     def test_a_bookkeeping_change_is_not_new_material(self):
         project, work_id = self._project("Alpha", "SAME", "alpha")
         works, tasks, artifacts = dreaming._sources(self.app, project["id"])
@@ -1671,7 +1712,9 @@ class ReviewTests(unittest.TestCase):
         self.assertEqual((root / "CURRENT").read_text(encoding="utf-8").strip(), older)
         self.assertEqual(dreaming.formal_index(self.app, project["id"]), "OLD-MEMORY\n")
         self.assertEqual((root / "g" / newest / "MEMORY.md").read_text(encoding="utf-8"), "NEW-MEMORY\n")
-        self.assertEqual(_memory_bytes(root), before)
+        after = _memory_bytes(root)
+        self.assertEqual(json.loads(after.pop("mark/applied.json")), [older])
+        self.assertEqual(after, before)
         self.app.store.put("task", {
             "id": uid("task"), "status": "running", "dreaming": True,
             "dreaming_project_id": project["id"], "created": time.time(),
@@ -1732,7 +1775,10 @@ class ReviewTests(unittest.TestCase):
             self.assertEqual(replay, first)
             self.assertEqual((root / "CURRENT").read_text(encoding="utf-8").strip(), older)
             self.assertEqual(dreaming.formal_index(self.app, project["id"]), "OLD-MEMORY\n")
-            self.assertEqual(_memory_bytes(root), before)
+            after = _memory_bytes(root)
+            seeded = dict(after)
+            self.assertEqual(json.loads(seeded.pop("mark/applied.json")), [older])
+            self.assertEqual(seeded, before)
             try:
                 request("projects/" + project["id"] + "/rollback-memory", {}, key="again")
                 self.fail("a second generation step was available")
@@ -1741,7 +1787,7 @@ class ReviewTests(unittest.TestCase):
                 body = json.loads(error.read().decode())
                 self.assertEqual(body["code"], "dream_rollback_unavailable")
             self.assertEqual((root / "CURRENT").read_text(encoding="utf-8").strip(), older)
-            self.assertEqual(_memory_bytes(root), before)
+            self.assertEqual(_memory_bytes(root), after)
         finally:
             server.shutdown()
             server.server_close()
