@@ -371,10 +371,16 @@ def _in_flight(store, work, now):
 
 def _frame(message, current_work_id):
     content = history_reply_text(message["content"]) if message["kind"] == "assistant" else message["content"]
-    frame = {"source": message["from"], "kind": message["kind"], "content": content,
-             "evidence_ref": message["id"], "work_id": message.get("work_id"),
+    # Executor prose is conversation continuity. It is not the planner's
+    # conclusion and it is not an evidence citation.
+    executor = message.get("executor") is True
+    frame = {"source": "executor" if executor else message["from"],
+             "kind": message["kind"], "content": content,
+             "work_id": message.get("work_id"),
              "artifact_refs": list(message.get("artifact_refs") or []),
              "continuity_only": message.get("work_id") != current_work_id}
+    if not executor:
+        frame["evidence_ref"] = message["id"]
     if message.get("authority") == "delegator":
         frame["authority"] = "delegator"
     return frame

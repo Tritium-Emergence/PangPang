@@ -193,6 +193,11 @@ def text(value, limit=16000):
     return value.strip()
 
 
+def narration_message_id(execution_id, seq, index):
+    """Stable id for one executor prose piece. A replay stores nothing new."""
+    return "msg-" + digest(["executor-narration", execution_id, int(seq), int(index)])[:32]
+
+
 # Pairing stores the reported label in hosts[].name and caps it at 80 characters.
 # A rename rejects a longer value instead of truncating it.
 DISPLAY_NAME_MAX = 80
@@ -3037,6 +3042,84 @@ class Service:
                 "created": time.time()}, fyi=True))
             self.notification(work["owner_bot_id"], "permission", content[:180], work_id=work["id"])
             return True
+
+    def deliver_executor_narration(self, task):
+        """Read redacted prose the local runner already wrote, and store it.
+
+        The file read stays outside the transaction. Connector runs arrive
+        through the sync body instead of this directory.
+        """
+        from .store import assert_no_txn_io
+        assert_no_txn_io("deliver_executor_narration")
+        host = self.execution.hosts.get(task.get("host_id")) or {}
+        if host.get("transport") != "local":
+            return False
+        execution_id = task.get("execution_id")
+        if not isinstance(execution_id, str):
+            return False
+        try:
+            directory = self.execution.directory(host, execution_id)
+        except Fault:
+            return False
+        rows = runner.read_narration(directory)
+        if not rows:
+            return False
+        return self.commit_executor_narration(task, rows)
+
+    def commit_executor_narration(self, task, rows):
+        """Store already-redacted executor prose as ordinary assistant replies.
+
+        Does not wake a turn, does not write the Work checkpoint, and does not
+        add the text to evidence. A repeated seq is the same message.
+        """
+        if not isinstance(rows, list) or not rows:
+            return False
+        wrote = False
+        with self.store.atomic():
+            try:
+                current = self.store.get("task", task["id"])
+            except Fault:
+                return False
+            work_id = current.get("work_id")
+            execution_id = current.get("execution_id")
+            if not isinstance(work_id, str) or not work_id or not isinstance(execution_id, str):
+                return False
+            try:
+                work = self.store.get("work", work_id)
+            except Fault:
+                return False
+            owner = work.get("owner_bot_id")
+            if not isinstance(owner, str) or not owner:
+                return False
+            for row in rows:
+                if not isinstance(row, dict):
+                    continue
+                seq = row.get("seq")
+                body = row.get("text")
+                if type(seq) is not int or isinstance(seq, bool) or not 1 <= seq <= 100000:
+                    continue
+                if not isinstance(body, str):
+                    continue
+                try:
+                    body.encode("utf-8")
+                except UnicodeEncodeError:
+                    continue
+                for index, piece in enumerate(runner.split_prose(body)):
+                    mid = narration_message_id(execution_id, seq, index)
+                    try:
+                        self.store.get("message", mid)
+                        continue
+                    except Fault as error:
+                        if error.status != 404:
+                            raise
+                    self.store.put("message", self._stamp_message({
+                        "id": mid, "bot_id": owner, "work_id": work["id"],
+                        "kind": "assistant", "from": owner, "content": piece,
+                        "created": time.time(), "executor": True,
+                        "task_id": current["id"], "execution_id": execution_id,
+                        "narration_seq": seq}))
+                    wrote = True
+        return wrote
 
     def delegate(self, source_id, work_id, body, *, root_request_id=None, authorization=None):
         with self.store.atomic():
@@ -7404,7 +7487,15 @@ class Service:
             if self._ssh_channel_gone(task, error):
                 return True
             return self._record_observation(task, "poll", error.code)
-        changed = self._apply_observation(task, receipt)
+        # Prose the runner already flushed. A terminal receipt in this same
+        # poll must not hide it, and this write does not settle the task.
+        changed = False
+        if host.get("transport") == "local":
+            try:
+                changed = self.deliver_executor_narration(task)
+            except Exception:
+                log.warning("executor narration failed task=%s", task.get("id"))
+        changed = self._apply_observation(task, receipt) or changed
         if host.get("transport") == "local":
             try:
                 current = self.store.get("task", task["id"])

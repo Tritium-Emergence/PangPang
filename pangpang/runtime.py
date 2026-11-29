@@ -829,10 +829,15 @@ class Runtime:
                           "target_bot_id": x.get("target_bot_id"), "source_bot_id": x.get("source_bot_id")}
                          for x in self.store.find("exchange", newest=True, limit=100)
                          if x.get("source_work_id") == selected["id"] or x.get("target_work_id") == selected["id"]][:10]
-            messages = [{"from": m["from"], "kind": m["kind"],
-                         "content": history_reply_text(m["content"]) if m["kind"] == "assistant" else m["content"],
-                         "evidence_ref": m["id"], "created": m["created"]}
-                        for m in self.store.find("message", work_id=selected["id"], newest=True, limit=8)]
+            messages = []
+            for m in self.store.find("message", work_id=selected["id"], newest=True, limit=8):
+                content = history_reply_text(m["content"]) if m["kind"] == "assistant" else m["content"]
+                item = {"from": m["from"], "kind": m["kind"], "content": content, "created": m["created"]}
+                if m.get("executor") is True:
+                    item["executor"] = True
+                else:
+                    item["evidence_ref"] = m["id"]
+                messages.append(item)
             deps = [model_dependency_view(
                 d, own=True, store=self.store, installations=service.execution.installations,
                 hosts=service.execution.hosts)

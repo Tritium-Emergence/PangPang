@@ -212,6 +212,8 @@ class Connector:
         # The next sync continues after it so a run past the batch of 16 is
         # still observed. Memory only; a restart starts again at the front.
         self._activity_cursor = None
+        # Last narration seq included in a sync that returned. Memory only.
+        self._narration_cursor = {}
         self.host_id = config["host_id"]
         hosts = config.get("hosts", [])
         if len(hosts) != 1 or hosts[0]["id"] != self.host_id or hosts[0].get("transport") != "local":
@@ -671,6 +673,49 @@ class Connector:
         self._activity_cursor = last
         return reports
 
+    def _narration_runs(self):
+        """Runs that may still have unsent prose, including one that just finished."""
+        for status in ("launching", "active", "report"):
+            cursor = None
+            while True:
+                page, cursor = self.store.find_page("local_run", status=status, cursor=cursor)
+                yield from page
+                if cursor is None:
+                    break
+
+    def _narration_reports(self):
+        """Redacted prose lines the runner already wrote. Not an activity report."""
+        from .runner import NARRATION_REPORT_LIMIT, read_narration
+        host = self.execution.hosts.get(self.host_id) or {}
+        reports = []
+        for record in self._narration_runs():
+            task = record.get("task")
+            if not isinstance(task, dict):
+                continue
+            execution_id = task.get("execution_id")
+            if not isinstance(execution_id, str):
+                continue
+            try:
+                directory = self.execution.directory(host, execution_id)
+                rows = read_narration(directory)
+            except Exception:
+                continue
+            sent = self._narration_cursor.get(execution_id, 0)
+            for row in rows:
+                if row["seq"] <= sent:
+                    continue
+                reports.append({"execution_id": execution_id, "seq": row["seq"], "text": row["text"]})
+                if len(reports) >= NARRATION_REPORT_LIMIT:
+                    return reports
+        return reports
+
+    def _note_narration_sent(self, reports):
+        for item in reports or []:
+            execution_id = item.get("execution_id")
+            seq = item.get("seq")
+            if isinstance(execution_id, str) and type(seq) is int and seq > self._narration_cursor.get(execution_id, 0):
+                self._narration_cursor[execution_id] = seq
+
     def _active_runs(self):
         for status in ("launching", "active"):
             cursor = None
@@ -746,6 +791,10 @@ A run that has ALREADY been reported/acknowledged is IMMUTABLE — the
             activities = self._activity_reports()
         except Exception:
             activities = []
+        try:
+            narrations = self._narration_reports()
+        except Exception:
+            narrations = []
         from .store import CONTRACT_VERSION
         from .install_git import install_identity
         identity = install_identity()
@@ -761,7 +810,9 @@ A run that has ALREADY been reported/acknowledged is IMMUTABLE — the
                                  "allow_file_receive": self.config.get("allow_file_receive") is True,
                                  "reports": reports, "receipts": receipts,
                                  "activities": activities,
+                                 "narrations": narrations,
                                  "declared_adapters": self.declared_adapters})
+        self._note_narration_sent(narrations)
         for identity in response.get("ack", []):
             record = self.store.get("local_command", identity)
             record["status"] = "acknowledged"

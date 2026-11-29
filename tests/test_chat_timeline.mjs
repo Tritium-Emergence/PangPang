@@ -74,6 +74,18 @@ test('the chat renders awaiting approval in the sticky pin, not at created time'
   assert.doesNotMatch(chat, /taskCards\.map\(\(task\) => \(\{key: 'approval-' \+ task\.id, at: task\.created \|\| 0, node:/);
 });
 
+test('executor prose stays on the timeline as a normal assistant row', () => {
+  const prose = {id: 'ex', kind: 'assistant', from: 'bot-main', executor: true, content: 'I am reading the file.'};
+  const reply = {id: 'a1', kind: 'assistant', from: 'bot-main', turn_id: 't1', content: 'Done.'};
+  const visible = visibleChatMessages([prose, reply]);
+  assert.deepEqual(visible.map((m) => m.id), ['ex', 'a1']);
+  assert.equal(visible[0].kind, 'assistant');
+  assert.equal(visible[0].content, prose.content);
+  const bubble = fs.readFileSync('web-src/components/MessageBubble.tsx', 'utf8');
+  assert.match(bubble, /const isAssistant = m\.kind === 'assistant'/);
+  assert.match(bubble, /isAssistant \? \{'data-testid': 'assistant-msg'\}/);
+});
+
 test('folded execution_result rows stay hidden and a waiting one stays visible', () => {
   const interim = {id: 'a0', kind: 'assistant', turn_id: 't0', interim: true, content: '…'};
   const delivered = {id: 'a1', kind: 'assistant', turn_id: 't1', content: '完成了'};
