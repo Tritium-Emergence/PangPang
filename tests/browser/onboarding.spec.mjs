@@ -24,7 +24,13 @@ test('first setup, real Pi bot creation, device configuration and sealed credent
   await expect(page.locator('#bot-list .bot-item')).toHaveText(/胖胖/);
   await page.locator('#message').fill('创建公众号主理');
   await page.locator('#send').click();
+  // The model only proposes the bot. It appears after this version is approved.
+  await expect(page.locator('[data-bot-proposal]')).toBeVisible({timeout:20000});
+  await expect(page.locator('#bot-list')).not.toContainText('公众号主理');
+  await page.locator('[data-bot-proposal]').click();
+  await page.locator('#bot-proposals').getByRole('button', {name: '批准当前版本'}).click();
   await expect(page.locator('#bot-list')).toContainText('公众号主理',{timeout:20000});
+  await page.locator('[data-view="chat"]').click();
   await page.locator('#message').fill('连接 Codex');
   await page.locator('#send').click();
   await page.getByRole('button',{name:'应用这些设置'}).click({timeout:20000});

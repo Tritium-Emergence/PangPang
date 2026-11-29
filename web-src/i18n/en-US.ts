@@ -94,6 +94,8 @@ export default {
     target_commit_not_on_tracking_ref: 'The target commit is not on the device’s upgrade tracking ref; the upgrade was rejected.',
     cloud_upgrade_target_not_on_tracking: 'The cloud is running a commit that is not on its upgrade tracking ref (origin/main), so devices cannot obtain it. The upgrade was not queued.',
     git_reset_failed: 'The device failed to reset to the target commit.',
+    bot_proposal_changed_since_review: 'This persona changed, so the version you were looking at was not written. Approve the version shown now.',
+    bot_proposal_not_pending: 'This persona proposal was already handled.',
 
   },
 
@@ -160,6 +162,20 @@ export default {
     pendingApprovalNote: 'Awaiting approval: enable after confirming the instruction, schedule, and authority. Write access is off by default: Executor write tasks will wait for per-task approval.',
 
     botRole: 'Bot role: ', botInstructions: 'Bot standing instructions: ',
+
+    botProposals: 'Bots awaiting approval', botProposalCreate: 'Create. It appears only after approval.',
+
+    botProposalUpdate: 'Persona edit. It is written only after approval.', botProposalArchive: 'Archive. The bot stays active until approval.',
+
+    botModel: 'Model: ', approveBotVersion: 'Approve this version',
+
+    botProposalTargetId: 'Existing bot id: {{id}}',
+
+    botProposalNewName: 'Name that will be written: {{name}}',
+
+    botProposalNote: 'This is the current version awaiting approval. Existing bots stay as they are until you approve it.',
+
+    botProposalReplaceNote: 'Approving replaces the whole current persona of this bot, including later edits made in the panel.',
 
     grantWriteLabel: 'Pre-authorize writes for this routine (skip per-task approval)',
 
@@ -552,6 +568,10 @@ export default {
     title: 'Pending', needsDecision: 'Needs my decision', blocked: 'Blocked',
 
     noGoal: '(no goal)', routinePending: 'Routine awaiting approval',
+
+    botCreate: 'New bot awaiting approval', botUpdate: 'Bot persona awaiting approval', botArchive: 'Archive bot awaiting approval',
+
+    botProposalTarget: 'Existing: {{name}}',
 
     more: '{{n}} more — see Work & Output', empty: 'Nothing needs your attention.',
 

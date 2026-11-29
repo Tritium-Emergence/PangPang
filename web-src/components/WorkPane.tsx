@@ -1,7 +1,7 @@
 import {useEffect, useRef, useState, useLayoutEffect} from 'react';
 import {useTranslation} from 'react-i18next';
 import type {Store} from '../store';
-import type {Routine, Task, Work, Artifact} from '../types';
+import type {BotProposal, Routine, Task, Work, Artifact} from '../types';
 import {api} from '../api';
 import {RunPreview} from './RunPreview';
 import {ApprovalButtons} from './ApprovalButtons';
@@ -192,6 +192,15 @@ export function WorkPane({store}: {store: Store}) {
 ))}
       </div>
 
+      {(snap.bot_proposals || []).some((p) => p.approval_state === 'pending') ? (
+        <>
+          <h3 className="mt-6 text-sm font-semibold tracking-widest text-muted">{tr('workpane.botProposals')}</h3>
+          <div id="bot-proposals" className="mt-2 grid grid-cols-2 gap-3">
+            {(snap.bot_proposals || []).filter((p) => p.approval_state === 'pending').map((p) => <BotProposalCard key={p.id} p={p} store={store} />)}
+          </div>
+        </>
+      ): null}
+
       <h3 className="mt-6 text-sm font-semibold tracking-widest text-muted">{tr('workpane.routines')}</h3>
       <div id="routines" ref={routineRef} className="mt-2 grid grid-cols-2 gap-3">
         {(snap.routines || []).length === 0 ? (
@@ -361,6 +370,48 @@ function SupervisionFix({task, store}: {task: Task; store: Store}) {
       <p className="mt-1 text-muted">{tr('workpane.supervisionThenRetry')}</p>
     </div>
 );
+}
+
+// Bot persona card. The button sends the snapshot digest of this version.
+// Nothing is written until that digest still matches.
+function BotProposalCard({p, store}: {p: BotProposal; store: Store}) {
+  const {t: tr} = useTranslation();
+  const [saving, setSaving] = useState(false);
+  const kind = p.action === 'create' ? tr('workpane.botProposalCreate')
+    : p.action === 'archive' ? tr('workpane.botProposalArchive')
+    : tr('workpane.botProposalUpdate');
+  const targeted = p.action !== 'create' && !!p.bot_id;
+  return (
+    <div className="panel rounded-xl border border-line bg-raised p-4" data-bot-proposal-card={p.id} data-target-bot={p.bot_id || undefined} data-target-name={targeted ? (p.target_name || '') : undefined} data-proposed-name={p.name || ''}>
+      <h4 className="font-medium">{targeted ? (p.target_name || p.bot_id) : (p.name || p.id)}</h4>
+      {targeted ? <p className="break-all text-xs text-muted">{tr('workpane.botProposalTargetId', {id: p.bot_id})}</p> : null}
+      <p className="text-xs text-warn">{kind}</p>
+      <p className="mt-1 text-xs">{tr('workpane.botProposalNewName', {name: p.name || ''})}</p>
+      <p className="mt-1 text-xs">{tr('workpane.botRole')}{p.role}</p>
+      <p className="text-xs whitespace-pre-wrap">{tr('workpane.botInstructions')}{p.instructions}</p>
+      <p className="text-xs text-muted">{tr('workpane.botModel')}{p.model_profile_id}</p>
+      <p className="mt-1 text-xs text-warn">{tr('workpane.botProposalNote')}</p>
+      {p.action === 'update' ? <p className="mt-1 text-xs text-warn">{tr('workpane.botProposalReplaceNote')}</p> : null}
+      <div className="mt-2">
+        <button
+          className="rounded-lg bg-brand px-3 py-1.5 text-sm text-white disabled:opacity-50"
+          disabled={saving}
+          onClick={async () => {
+            setSaving(true);
+            try {
+              await api(`bot-proposals/${p.id}/approve`, {digest: p.approval_digest});
+              store.setNotice(null);
+              await store.refresh();
+            } catch (err) {
+              store.setNotice(friendlyError(err));
+            } finally {
+              setSaving(false);
+            }
+          }}
+        >{tr('workpane.approveBotVersion')}</button>
+      </div>
+    </div>
+  );
 }
 
 // Routine card. Authority is shown truthfully: grant_write defaults OFF and the UI

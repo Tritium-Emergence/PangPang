@@ -114,6 +114,20 @@ export interface Artifact {
   name?: string;
 }
 
+export interface BotProposal {
+  id: string;
+  action?: 'create' | 'update' | 'archive' | string;
+  bot_id?: string | null;
+  target_bot_id?: string;
+  target_name?: string;
+  name?: string;
+  role?: string;
+  instructions?: string;
+  model_profile_id?: string;
+  approval_state?: string;
+  approval_digest?: string;
+}
+
 export interface Routine {
   id: string;
   owner_bot_id?: string;
@@ -244,6 +258,7 @@ export interface Snapshot {
   claims: Claim[];
   projects: Project[];
   routines: Routine[];
+  bot_proposals?: BotProposal[];
   routine_runs: unknown[];
   notifications: Notification[];
   exchanges: Exchange[];

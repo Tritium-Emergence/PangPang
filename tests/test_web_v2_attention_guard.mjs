@@ -42,6 +42,15 @@ test('AttentionBar is a server-driven 待办 inbox (counts stay server-owned)', 
   // summary (for the "更多" overflow) and per-item attention/notification facts.
   assert.match(bar, /attention_summary/, 'inbox must read attention_summary (overflow count)');
   assert.match(bar, /\.attention\b/, 'inbox must read work.attention (server projection)');
+  assert.match(bar, /bot_proposals/, 'inbox must list pending bot proposals from the snapshot');
+  assert.match(bar, /target_name/, 'inbox must show the existing target name from the proposal');
+  assert.match(bar, /data-target-bot/, 'inbox must show the target bot id');
+  assert.match(bar, /data-proposed-name/, 'inbox must show the name that would be written');
+  const pane = strip(fs.readFileSync('web-src/components/WorkPane.tsx', 'utf8'));
+  assert.match(pane, /target_name/, 'confirmation card must show the existing target name');
+  assert.match(pane, /data-target-bot/, 'confirmation card must show the target bot id');
+  assert.match(pane, /data-proposed-name/, 'confirmation card must show the name that would be written');
+  assert.match(pane, /approval_digest/, 'confirmation card must submit the displayed digest');
   // It must not inspect raw turns/tasks to derive state (same red line).
   assert.doesNotMatch(bar, /\bturns\b|\btasks\b/, 'AttentionBar must not inspect turns/tasks');
   // Unread completed results and peer messages stay on the bot-list badge.

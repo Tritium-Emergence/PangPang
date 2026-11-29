@@ -53,6 +53,10 @@ class ScriptedModel:
                 bot=json.loads(last['content'])
                 return call('delegate',target_bot_id=bot['id'],goal='制作文件',request='生成 result.txt',
                             constraints=['保留正文'],acceptance=['文件存在'],mode='return_to_sender'), {}
+            staff=[b for b in self.service.store.find('bot') if b.get('lifecycle')=='active' and b.get('kind')!='main']
+            if staff:
+                return call('delegate',target_bot_id=staff[0]['id'],goal='制作文件',request='生成 result.txt',
+                            constraints=['保留正文'],acceptance=['文件存在'],mode='return_to_sender'), {}
             return call('create_bot',name='公众号',role='文章主理'), {}
         if 'execution_result' in incoming:
             return {'content':'已生成 result.txt，执行成功。'}, {}
@@ -77,6 +81,8 @@ class BotTests(unittest.TestCase):
     def test_web_bot_executor_roundtrip(self):
         self.app.probe('codex-local')
         model=ScriptedModel(self.app);runtime=Runtime(self.app,model)
+        # The staff Bot already exists. A model create_bot only proposes one.
+        self.app.create_bot({'name':'公众号','role':'文章主理'})
         self.app.send('bot-main',{'text':'建一个公众号 Bot 并生成文件','allow_write':True},'roundtrip')
         for _ in range(100):
             runtime.step()

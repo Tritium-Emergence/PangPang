@@ -26,10 +26,11 @@ def TURN(wid, status, **extra):
             "bot_id": "bot-main", "status": status, **extra}
 
 
-def run(work=(), turns=(), tasks=(), exchanges=(), routines=(), notifications=(), claims=(), bot_id=None, complete=True, notifications_complete=True):
+def run(work=(), turns=(), tasks=(), exchanges=(), routines=(), notifications=(), claims=(), bot_id=None, complete=True, notifications_complete=True, bot_proposals=()):
     return project(list(work), list(turns), list(tasks), list(exchanges),
                    list(routines), list(notifications), list(claims), bot_id=bot_id,
-                   complete=complete, notifications_complete=notifications_complete)
+                   complete=complete, notifications_complete=notifications_complete,
+                   bot_proposals=list(bot_proposals))
 
 
 class PerWorkState(unittest.TestCase):
@@ -162,6 +163,14 @@ class SummaryCounts(unittest.TestCase):
         _, s = run(routines=routines)
         self.assertEqual(s["needs_attention"], 1)
         self.assertEqual(s["scheduled"], 1)
+
+    def test_pending_bot_proposals_count_as_needs_attention(self):
+        _, s = run(bot_proposals=[{"id": "p", "approval_state": "pending"},
+                                  {"id": "done", "approval_state": "applied"}])
+        self.assertEqual(s["needs_attention"], 1)
+        _, both = run(routines=[{"id": "r", "approval_state": "pending"}],
+                      bot_proposals=[{"id": "p", "approval_state": "pending"}])
+        self.assertEqual(both["needs_attention"], 2)
 
     def test_past_due_or_inactive_routine_not_scheduled(self):
         routines = [

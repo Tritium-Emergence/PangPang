@@ -256,6 +256,9 @@ def serve(service, token, host="127.0.0.1", port=8790, origin=None):
                     claims, claims_cursor = service.store.find_page("claim", status="unknown", limit=1000, newest=True)
                     routine_page, routine_cursor = service.store.find_page("routine", limit=1000, newest=True)
                     routines = [service.routine_review(r) for r in routine_page]
+                    proposal_page, proposal_cursor = service.store.find_page(
+                        "bot_proposal", approval_state="pending", limit=1000, newest=True)
+                    bot_proposals = [service.bot_proposal_review(p) for p in proposal_page]
                     # Fact sets for the projection: the bounded display window UNION one
                     # bounded newest live page per status, so a live Work/Task/Exchange
                     # evicted from the display window is still seen (complete up to cap).
@@ -266,7 +269,7 @@ def serve(service, token, host="127.0.0.1", port=8790, origin=None):
                     unread, unread_cursor = service.store.find_page("notification", read=False, limit=1000, newest=True)
                     complete = not (trunc_work or trunc_tasks or trunc_exch or trunc_turns
                                     or claims_cursor is not None or unread_cursor is not None
-                                    or routine_cursor is not None)
+                                    or routine_cursor is not None or proposal_cursor is not None)
                     #: server owns the deterministic projection; the client only
                     # renders it (RCB). Projection reads the bounded fact sets above.
                     # `complete` propagates to BOTH the summary AND per-Work attention:
@@ -286,7 +289,8 @@ def serve(service, token, host="127.0.0.1", port=8790, origin=None):
                         union(work, live_work), public_turns, fact_tasks,
                         union(exchanges, live_exch), routines, unread, claims,
                         now=time.time(), complete=complete,
-                        notifications_complete=unread_cursor is None)
+                        notifications_complete=unread_cursor is None,
+                        bot_proposals=bot_proposals)
                     for w in work:
                         w["attention"] = states.get(w["id"], "settled" if complete else "unknown")
                         phase = work_progress_phase(w, fact_tasks)
@@ -301,6 +305,7 @@ def serve(service, token, host="127.0.0.1", port=8790, origin=None):
                                   "claims": claims,
                                   "projects": service.store.find("project", limit=1000),
                                   "routines": routines,
+                                  "bot_proposals": bot_proposals,
                                   "routine_runs": list(reversed(service.store.find("routine_run", newest=True, limit=200))),
                                   "notifications": notifications,
                                   "exchanges": exchanges,
@@ -600,6 +605,8 @@ def serve(service, token, host="127.0.0.1", port=8790, origin=None):
                         if verb == "resume": return service.pause_routine(owner, routine_id, True)
                         if verb == "approve": return service.approve_routine(owner, routine_id, expected_digest=body.get("digest"),
                                                                              authority=body.get("authority"))
+                    if len(parts) == 3 and parts[0] == "bot-proposals" and parts[2] == "approve":
+                        return service.approve_bot_proposal(parts[1], expected_digest=body.get("digest"))
                     if len(parts) == 3 and parts[0] == "notifications" and parts[2] == "read":
                         note = service.store.get("notification", parts[1])
                         return service.mark_notification(note["bot_id"], note["id"])

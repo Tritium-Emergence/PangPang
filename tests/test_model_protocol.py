@@ -52,7 +52,9 @@ class ProtocolTests(unittest.TestCase):
                     Runtime(app).step()
                     turn=app.store.get("turn",sent["turn_id"])
                     self.assertEqual(turn["status"],"done",turn.get("error"))
-                    self.assertEqual(len(app.store.find("bot")),2)
+                    self.assertEqual(len(app.store.find("bot")),1)
+                    pending=[p for p in app.store.find("bot_proposal") if p.get("approval_state")=="pending"]
+                    self.assertEqual([p.get("name") for p in pending], ["协议测试"])
                     self.assertTrue(endpoint.received[0]["stream"])
                     self.assertIn("创建编辑岗位", str(endpoint.received[0]["messages"]))
                     self.assertEqual(endpoint.received[1]["messages"][-1]["role"],"tool")
