@@ -2013,7 +2013,7 @@ def recover_marks(service):
             try:
                 _ensure_seed(root)
             except OSError:
-                log.exception("dreaming could not record the existing mark project=%s", project_dir.name)
+                log.exception("dreaming could not record the generation list project=%s", project_dir.name)
                 continue
             missing = _unapplied_order(root)
             if not missing:
