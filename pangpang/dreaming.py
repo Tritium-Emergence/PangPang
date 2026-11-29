@@ -85,6 +85,7 @@ REJECT_FORMAT = "整理稿格式不对，没有发布。"
 REJECT_MISSING = "执行器没有写出整理稿，没有发布。"
 REJECT_INTERRUPTED = "整理中断了，记忆没有更新。"
 REJECT_EXECUTOR = "执行器没有完成整理，记忆没有更新。"
+PUBLISHED_NOTE = "做梦记忆已发布。它仍是背景参考，不是指令。"
 
 
 class CandidateRejected(Exception):
@@ -918,8 +919,41 @@ def _write_generation(folder, files, commit):
     batch = commit.get("batch") if isinstance(commit.get("batch"), dict) else {}
     _write_synced(folder / "watermark.json", json.dumps(batch, ensure_ascii=False, sort_keys=True))
     _write_synced(folder / "commit.json", encoded)
-    _write_synced(folder / "READY", "ok\n")
     _fsync_ancestors(folder)
+
+
+def _chain_ids(root):
+    """CURRENT and the generations it was published from, oldest last."""
+    gen = _current_gen(root)
+    seen = set()
+    chain = []
+    while isinstance(gen, str) and gen and gen not in seen and _GEN_ID.fullmatch(gen):
+        seen.add(gen)
+        chain.append(gen)
+        record = _commit_record(root, gen)
+        nxt = (record or {}).get("base_gen") or ""
+        if nxt and not isinstance(nxt, str):
+            break
+        gen = nxt
+    return chain
+
+
+def _generation_published(root, gen):
+    """True when the generation has a READY file. The bytes are not read."""
+    if not isinstance(gen, str) or not _GEN_ID.fullmatch(gen):
+        return False
+    ready = root / "g" / gen / "READY"
+    return ready.is_file() and not ready.is_symlink()
+
+
+def _stamp_published(root, gen):
+    """Record that CURRENT names this generation. An existing file is not rewritten."""
+    ready = root / "g" / gen / "READY"
+    if ready.is_symlink():
+        raise OSError("published marker is a symlink")
+    if ready.is_file():
+        return
+    _write_synced(ready, "ok\n")
 
 
 def _publish(root, gen):
@@ -929,6 +963,7 @@ def _publish(root, gen):
     _fsync(tmp)
     os.replace(tmp, pointer)
     try:
+        _stamp_published(root, gen)
         _fsync_ancestors(root)
     except OSError:
         if _current_gen(root) != gen:
@@ -1111,7 +1146,7 @@ def accept_candidate(service, task):
             except Exception:
                 log.exception("dreaming published gen=%s but the task row was not updated", gen)
             try:
-                _append_mark(root, batch)
+                _note_mark(root, gen)
             except OSError:
                 log.exception("dreaming watermark chunk will be retried gen=%s", gen)
             if not _remove_tree(stage):
@@ -1121,7 +1156,12 @@ def accept_candidate(service, task):
 
 
 def account_published(service):
-    """Record a generation CURRENT already names, including after a failed row."""
+    """Record the generation CURRENT names onto its task, including a terminal row.
+
+    ``_sync_duties`` builds a recovery duty with a work id only from
+    ``dream_generation``. Without that field the sync marker can be cleared
+    only as an anonymous duty.
+    """
     for status in ("queued", "starting", "running", "cancel_requested", "unknown",
                    "awaiting_approval", "succeeded", "failed", "cancelled"):
         for task in _pages(service.store, "task", status=status):
@@ -1139,6 +1179,112 @@ def account_published(service):
                     log.exception("dreaming account gen=%s task=%s", gen, task.get("id"))
 
 
+def _published_note(service, work_id):
+    if not work_id:
+        return None
+    for note in _pages(service.store, "notification", work_id=work_id):
+        if note.get("kind") == "result" and note.get("title") == PUBLISHED_NOTE:
+            return note
+    return None
+
+
+def _note_published(service, work, project):
+    """One unread result for a publish that already landed. Not an approval."""
+    work = work if isinstance(work, dict) else {}
+    project = project if isinstance(project, dict) else {}
+    if not project.get("id") or project.get("id") == UNCATEGORIZED_ID:
+        return
+    work_id = work.get("id") or ""
+    if _published_note(service, work_id):
+        return
+    owner = project.get("owner_bot_id") or work.get("owner_bot_id") or ""
+    if not owner:
+        return
+    service.notification(owner, "result", PUBLISHED_NOTE, work_id=work_id or None)
+
+
+def _generation_ready(root, gen):
+    if not isinstance(gen, str) or not _GEN_ID.fullmatch(gen):
+        return False
+    folder = (root / "g" / gen).resolve()
+    try:
+        folder.relative_to((root / "g").resolve())
+    except ValueError:
+        return False
+    if not folder.is_dir() or folder.is_symlink():
+        return False
+    ready = folder / "READY"
+    return ready.is_file() and not ready.is_symlink()
+
+
+def _rollback_receipt(service, project_id, key):
+    if not key:
+        return None, ""
+    if not isinstance(key, str) or len(key) > 200:
+        raise Fault("idempotency_key_required", 400)
+    receipt_id = "op-" + digest(["dream-rollback", project_id, key])
+    try:
+        return service.store.get("operator_action", receipt_id), receipt_id
+    except Fault:
+        return None, receipt_id
+
+
+def rollback_current(service, project_id, idempotency_key=None):
+    """Point CURRENT at the previous generation. Generation files stay as written."""
+    if not isinstance(project_id, str) or not _scope_id(project_id):
+        raise Fault("dream_scope_refused", 403)
+    root = memory_root(service, project_id)
+    with _project_lock(project_id):
+        receipt, receipt_id = _rollback_receipt(service, project_id, idempotency_key)
+        if receipt and receipt.get("status") == "succeeded":
+            return {"project_id": project_id, "current": receipt.get("to_gen") or "",
+                    "from": receipt.get("from_gen") or ""}
+        if any(scope == project_id for scope, _gen in _INFLIGHT):
+            raise Fault("dream_rollback_busy", 409)
+        if _busy_with(service, project_id) or _sync_pending(service, project_id, root):
+            raise Fault("dream_rollback_busy", 409)
+        if receipt and receipt.get("status") == "requested":
+            current = _current_gen(root)
+            previous = receipt.get("to_gen") or ""
+            source = receipt.get("from_gen") or ""
+            if current == previous:
+                receipt["status"] = "succeeded"
+                receipt["finished"] = time.time()
+                service.store.put("operator_action", receipt)
+                return {"project_id": project_id, "current": previous, "from": source}
+            if current != source or not _generation_ready(root, previous):
+                raise Fault("dream_rollback_conflict", 409)
+        else:
+            current = _current_gen(root)
+            record = _commit_record(root, current) if current else None
+            previous = (record or {}).get("base_gen") or ""
+            source = current or ""
+            if not current or not isinstance(previous, str) or not _generation_ready(root, previous):
+                raise Fault("dream_rollback_unavailable", 409)
+            if receipt_id:
+                receipt = service.store.put("operator_action", {
+                    "id": receipt_id, "action": "rollback_dream_memory",
+                    "project_id": project_id, "from_gen": source, "to_gen": previous,
+                    "status": "requested", "created": time.time(),
+                })
+        try:
+            _ensure_seed(root)
+            if source:
+                _stamp_published(root, source)
+            _publish(root, previous)
+        except SyncPending:
+            pass
+        except OSError:
+            raise Fault("dream_rollback_unavailable", 409) from None
+        if _current_gen(root) != previous:
+            raise Fault("dream_rollback_unavailable", 409)
+        if receipt_id and receipt:
+            receipt["status"] = "succeeded"
+            receipt["finished"] = time.time()
+            service.store.put("operator_action", receipt)
+        return {"project_id": project_id, "current": previous, "from": source}
+
+
 def record_outcome(service, work, outcome):
     """Success stays on the project. Failure is one replaceable sentence."""
     project_id = work.get("project_id")
@@ -1152,6 +1298,7 @@ def record_outcome(service, work, outcome):
         service.store.put("work", work)
         return
     if outcome == "success":
+        _note_published(service, work, project)
         work["status"] = "delivered"
         work.pop("dream_reject", None)
         if project is not None:
@@ -1315,6 +1462,8 @@ def _cleanup_keep(service, path, live_stages, live_gens, held_stages=()):
         with _project_lock(path.parent.parent.name):
             current = _current_gen(root)
             if path.name == current or path.name in _chain_gens(root, current):
+                return True
+            if not path.is_symlink() and _generation_published(root, path.name):
                 return True
             if (path.parent.parent.name, path.name) in live_gens or (path.parent.parent.name, path.name) in _INFLIGHT:
                 return True
@@ -1634,43 +1783,174 @@ def _sync_duties(service):
     return duties
 
 
-def _committed_tokens(root):
-    """Latest value of every key on the published chain.
+def _batch_of(record):
+    batch = record.get("batch") if isinstance(record, dict) else None
+    return batch if isinstance(batch, dict) else {}
 
-    None means a generation on that chain cannot be read, so recovery must
-    not pretend the history is already in the watermark.
+
+def _applied_path(root):
+    return root / "mark" / "applied.json"
+
+
+def _read_applied(root):
+    """Ids already written into the mark.
+
+    None means the file is not there yet. A read error or a damaged file
+    raises, so the caller keeps the gap and does not replace the file.
     """
-    gen = _current_gen(root)
-    seen = set()
-    records = []
-    while gen:
-        if gen in seen or not _GEN_ID.fullmatch(gen):
+    path = _applied_path(root)
+    flags = os.O_RDONLY | os.O_NONBLOCK | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_CLOEXEC", 0)
+    try:
+        fd = os.open(path, flags)
+    except FileNotFoundError:
+        return None
+    except OSError as error:
+        raise OSError("applied unreadable") from error
+    try:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode):
+            raise OSError("applied unreadable")
+        parts = []
+        while True:
+            try:
+                block = os.read(fd, 1024 * 1024)
+            except OSError as error:
+                raise OSError("applied unreadable") from error
+            if not block:
+                break
+            parts.append(block)
+    finally:
+        os.close(fd)
+    try:
+        data = json.loads(b"".join(parts).decode("utf-8"))
+    except (UnicodeError, json.JSONDecodeError) as error:
+        raise OSError("applied corrupt") from error
+    if not isinstance(data, list) or any(
+            not isinstance(item, str) or not _GEN_ID.fullmatch(item) for item in data):
+        raise OSError("applied corrupt")
+    return data
+
+
+def _seed_applied(root):
+    """applied.json is absent. Called under the project lock.
+
+    Drop READY on off-chain drafts left by the older writer, and record every
+    chain generation except CURRENT. A project with no chain records an empty
+    list. CURRENT is appended once by the normal path.
+    """
+    chain = set(_chain_ids(root))
+    folder = root / "g"
+    if folder.is_dir() and not folder.is_symlink():
+        try:
+            names = [entry.name for entry in os.scandir(folder) if not entry.is_symlink()]
+        except OSError as error:
+            raise OSError("generation list unreadable") from error
+        for name in names:
+            if name in chain or not _GEN_ID.fullmatch(name):
+                continue
+            ready = folder / name / "READY"
+            if not ready.is_file() or ready.is_symlink():
+                continue
+            if _read_regular(ready, 32) != "ok\n":
+                continue
+            try:
+                ready.unlink()
+            except OSError as error:
+                raise OSError("could not drop draft marker") from error
+    current = _current_gen(root)
+    chosen = [gen for gen in _chain_ids(root) if gen != current]
+    mark = root / "mark"
+    mark.mkdir(parents=True, exist_ok=True)
+    _write_synced(_applied_path(root), json.dumps(chosen))
+    return chosen
+
+
+def _ensure_seed(root):
+    """Seed once when applied.json is absent. Caller holds the project lock."""
+    have = _read_applied(root)
+    if have is None:
+        return _seed_applied(root)
+    return have
+
+
+def _logical_applied(root):
+    """Read-only view of generations whose batches are already stored.
+
+    A missing file is an empty list. This does not write.
+    """
+    have = _read_applied(root)
+    return have if have is not None else []
+
+
+def _published_ids(root):
+    """Published generation ids, or None when the directory cannot be listed."""
+    folder = root / "g"
+    if not folder.is_dir() or folder.is_symlink():
+        return []
+    found = []
+    try:
+        with os.scandir(folder) as listing:
+            for entry in listing:
+                if entry.is_symlink() or not _generation_published(root, entry.name):
+                    continue
+                found.append(entry.name)
+    except OSError:
+        return None
+    return found
+
+
+def _unapplied_order(root):
+    """Published generations whose batches are not in the mark yet.
+
+    None means the list cannot be read. Order is the publish stamp time.
+    This does not write.
+    """
+    published = _published_ids(root)
+    if published is None:
+        return None
+    try:
+        applied = set(_logical_applied(root))
+    except OSError:
+        return None
+    missing = [gen for gen in published if gen not in applied]
+    ranked = []
+    for gen in missing:
+        try:
+            stamp = (root / "g" / gen / "READY").stat().st_mtime_ns
+        except OSError:
             return None
-        seen.add(gen)
+        ranked.append((stamp, gen))
+    ranked.sort()
+    return [gen for _stamp, gen in ranked]
+
+
+def _note_mark(root, gen):
+    """Append this generation's batch once. A recorded generation is not rewritten."""
+    with _project_lock(root.name):
+        have = _ensure_seed(root)
+        if gen in have:
+            return
         record = _commit_record(root, gen)
         if record is None:
-            return None
-        records.append(record)
-        nxt = record.get("base_gen") or ""
-        if nxt and not isinstance(nxt, str):
-            return None
-        gen = nxt
-    merged = {}
-    for record in reversed(records):
-        batch = record.get("batch") if isinstance(record.get("batch"), dict) else {}
-        merged.update(batch)
-    return merged
+            raise OSError("commit unreadable")
+        _append_mark(root, _batch_of(record))
+        have.append(gen)
+        folder = root / "mark"
+        folder.mkdir(parents=True, exist_ok=True)
+        _write_synced(_applied_path(root), json.dumps(have))
 
 
 def _mark_gap(root):
-    """True when the chunk watermark does not yet hold the published chain."""
+    """True when a published generation's batch is not yet in the mark."""
     if not _current_gen(root):
         return False
-    committed = _committed_tokens(root)
-    if committed is None:
+    pending = _unapplied_order(root)
+    if pending is None:
         return True
-    have = _chunk_watermark(root)
-    return any(have.get(key) != value for key, value in committed.items())
+    current = _current_gen(root)
+    if current and not _generation_published(root, current):
+        return True
+    return bool(pending)
 
 
 def _sync_pending(service, project_id, root):
@@ -1708,10 +1988,12 @@ def _project_blocked(service, project_id):
 
 
 def recover_marks(service):
-    """Append every published batch the chunk watermark does not yet hold.
+    """Append each published batch that is not yet recorded in the mark.
 
     The directory sync has to succeed first. A failed append leaves the gap,
     and a later publish of this project stays blocked until the gap is gone.
+    A generation already recorded is not written again. Rollback does not
+    call this.
     """
     memory = Path(service.data) / "memory"
     if not memory.is_dir():
@@ -1727,17 +2009,21 @@ def recover_marks(service):
             continue
         if not _directory_durable(root):
             continue
-        committed = _committed_tokens(root)
-        if not isinstance(committed, dict):
-            continue
-        have = _chunk_watermark(root)
-        missing = {key: value for key, value in committed.items() if have.get(key) != value}
-        if not missing:
-            continue
-        try:
-            _append_mark(root, missing)
-        except OSError:
-            log.exception("dreaming watermark append still due project=%s", project_dir.name)
+        with _project_lock(project_dir.name):
+            try:
+                _ensure_seed(root)
+            except OSError:
+                log.exception("dreaming could not record the generation list project=%s", project_dir.name)
+                continue
+            missing = _unapplied_order(root)
+            if not missing:
+                continue
+            for gen in missing:
+                try:
+                    _note_mark(root, gen)
+                except OSError:
+                    log.exception("dreaming watermark append still due project=%s", project_dir.name)
+                    break
 
 
 def recover_sync(service):
@@ -1764,24 +2050,28 @@ def recover_sync(service):
                 continue
         try:
             _fsync_ancestors(root / "g" / gen)
+            _stamp_published(root, gen)
             _fsync(root)
         except OSError:
             continue
         try:
+            project = None
+            work = None
             if project_id != UNCATEGORIZED_ID:
                 project = service.store.get("project", project_id)
+            if work_id:
+                work = service.store.get("work", work_id)
+            _note_published(service, work, project)
+            if project is not None:
                 project.pop("dream_alert", None)
                 project["dreamed_at"] = time.time()
                 service.store.put("project", project)
-            if work_id:
-                work = service.store.get("work", work_id)
+            if work is not None:
                 work.pop("dream_sync_pending", None)
                 if work.get("status") not in {"cancelled", "failed"}:
                     work["status"] = "delivered"
                 service.store.put("work", work)
-            batch = record.get("batch") if isinstance(record.get("batch"), dict) else {}
-            if batch:
-                _append_mark(root, batch)
+            _note_mark(root, gen)
         except (Fault, OSError):
             continue
         marker = root / "PENDING_SYNC"
@@ -1830,6 +2120,31 @@ def _dream_subjects(service):
     return subjects
 
 
+def recover_selected(service):
+    """Stamp the generation CURRENT already names.
+
+    The pointer can move before READY is written. The next pass records that
+    fact on the generation. It does not append a mark.
+    """
+    memory = Path(service.data) / "memory"
+    if not memory.is_dir():
+        return
+    for project_dir in memory.iterdir():
+        if not project_dir.is_dir() or project_dir.is_symlink():
+            continue
+        try:
+            root = memory_root(service, project_dir.name)
+        except Fault:
+            continue
+        gen = _current_gen(root)
+        if not gen:
+            continue
+        try:
+            _stamp_published(root, gen)
+        except OSError:
+            log.exception("dreaming could not record the selected generation")
+
+
 def step(service, now=None):
     """One schedule check. Offline or busy leaves the slot pending. No catch-up runs.
 
@@ -1840,6 +2155,7 @@ def step(service, now=None):
     now = time.time() if now is None else float(now)
     try:
         recover_sync(service)
+        recover_selected(service)
         recover_marks(service)
         account_published(service)
     except Exception:

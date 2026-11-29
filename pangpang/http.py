@@ -575,6 +575,10 @@ def serve(service, token, host="127.0.0.1", port=8790, origin=None):
                         return service.create_bot(body)
                     if parts == ["projects"]:
                         return service.create_project(body["bot_id"], body)
+                    if len(parts) == 3 and parts[0] == "projects" and parts[2] == "rollback-memory":
+                        if not key:
+                            raise Fault("idempotency_key_required", 400)
+                        return service.rollback_dream_memory(parts[1], key)
                     if len(parts) == 3 and parts[0] == "bots":
                         bot_id, verb = parts[1:]
                         if verb == "messages":
@@ -657,7 +661,8 @@ def serve(service, token, host="127.0.0.1", port=8790, origin=None):
                 # runs outside Store.once: no transaction and no DB lock is held
                 # while broker.request polls.
                 external = len(parts) == 3 and (parts[2] in {"probe", "files", "uploads", "browse", "copy", "cancel",
-                                                             "reconcile", "resolve", "upgrade", "file-receive"})
+                                                             "reconcile", "resolve", "upgrade", "file-receive",
+                                                             "rollback-memory"})
                 if len(parts) == 3 and parts[0] == "installations" and parts[2] == "config":
                     committed = service.store.once_lookup("http:" + path, key, body)
                     if committed is not None:

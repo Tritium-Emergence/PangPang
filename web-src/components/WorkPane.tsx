@@ -1,7 +1,7 @@
 import {useEffect, useRef, useState, useLayoutEffect} from 'react';
 import {useTranslation} from 'react-i18next';
 import type {Store} from '../store';
-import type {BotProposal, Routine, Task, Work, Artifact} from '../types';
+import type {BotProposal, Notification, Routine, Task, Work, Artifact} from '../types';
 import {api} from '../api';
 import {RunPreview} from './RunPreview';
 import {ApprovalButtons} from './ApprovalButtons';
@@ -158,6 +158,16 @@ export function WorkPane({store}: {store: Store}) {
   // every snapshot refresh.
   const projectWork = new Map<string, Work[]>();
   for (const w of works) if (w.project_id) (projectWork.get(w.project_id) || projectWork.set(w.project_id, []).get(w.project_id)!).push(w);
+  const workById = new Map((snap.work || []).map((w) => [w.id, w]));
+  const dreamNotes = new Map<string, Notification[]>();
+  for (const note of snap.notifications || []) {
+    if (note.read || note.kind !== 'result' || !note.work_id) continue;
+    const dream = workById.get(note.work_id);
+    if (!dream || dream.kind !== 'dreaming' || !dream.project_id) continue;
+    const list = dreamNotes.get(dream.project_id) || [];
+    list.push(note);
+    dreamNotes.set(dream.project_id, list);
+  }
   const wp = usePager<Work>(works, workGridRef);
   const unknownTasks = (snap.tasks || []).filter((t) => t.status === 'unknown');
   const tasks = [...(snap.tasks || [])].filter((t) => !(t.dreaming && (t.status === 'succeeded' || t.status === 'cancelled'))).reverse();
@@ -188,6 +198,19 @@ export function WorkPane({store}: {store: Store}) {
             <p className="text-xs text-muted">{tr('workpane.projectAttentionCount', {n: (projectWork.get(p.id) || []).filter((w) => ['needs_attention', 'blocked', 'working', 'unknown'].includes(w.attention || 'unknown')).length})}</p>
             {p.dream_alert?.kind === 'failed' ? <p className="mt-1 text-xs text-warn">{p.dream_alert.text || tr('workpane.dreamFailed')}</p> : null}
             {p.dream_alert?.kind === 'needs_approval' ? <p className="mt-1 text-xs text-warn">{tr('workpane.dreamNeedsApproval')}</p> : null}
+            {(dreamNotes.get(p.id) || []).map((note) => (
+              <div key={note.id} data-dream-note={note.id} className="mt-2 rounded-lg border border-line bg-surface px-2 py-1.5">
+                <p className="text-xs">{tr('workpane.dreamPublished')}</p>
+                <button className="mt-1 text-xs text-brand" onClick={async () => {
+                  try { await api(`notifications/${note.id}/read`, {}); await store.refresh(); }
+                  catch (e: unknown) { store.setNotice(friendlyError(e)); }
+                }}>{tr('workpane.dreamMarkRead')}</button>
+              </div>
+            ))}
+            {p.dreamed_at ? <button className="mt-1 block text-xs text-brand" data-dream-rollback={p.id} onClick={async () => {
+              try { await api(`projects/${p.id}/rollback-memory`, {}); store.setNotice(tr('workpane.dreamRolledBack')); await store.refresh(); }
+              catch (e: unknown) { store.setNotice(friendlyError(e)); }
+            }}>{tr('workpane.dreamRollback')}</button> : null}
           </div>
 ))}
       </div>
