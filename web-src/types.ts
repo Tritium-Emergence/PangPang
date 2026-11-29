@@ -118,6 +118,8 @@ export interface BotProposal {
   id: string;
   action?: 'create' | 'update' | 'archive' | string;
   bot_id?: string | null;
+  target_bot_id?: string;
+  target_name?: string;
   name?: string;
   role?: string;
   instructions?: string;

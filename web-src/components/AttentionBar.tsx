@@ -61,11 +61,23 @@ export function AttentionPanel({snap, goto}: {snap: Snapshot; goto: Goto}) {
 ))}
         {proposals.map((p) => (
           <button
-            key={p.id} data-bot-proposal={p.id} onClick={goto.pane}
+            key={p.id} data-bot-proposal={p.id} data-target-bot={p.bot_id || undefined} data-target-name={p.target_name || undefined} data-proposed-name={p.name || ''} onClick={goto.pane}
             className="attn-item mt-1 block w-full rounded-lg border border-line bg-surface px-3 py-2 text-left hover:border-brand"
           >
             <span className="text-xs font-medium text-warn">{proposalLabel(p.action)}</span>
-            <span className="mt-0.5 block truncate text-sm">{p.name || p.id}</span>
+            {p.bot_id ? (
+              <span className="mt-0.5 block break-all text-sm">{t('attention2.botProposalTarget', {name: p.target_name || ''})} · {p.bot_id}</span>
+            ) : (
+              <span className="mt-0.5 block text-sm">{p.name || p.id}</span>
+            )}
+            {p.bot_id ? (
+              <>
+                <span className="block text-xs">{t('workpane.botProposalNewName', {name: p.name || ''})}</span>
+                <span className="block text-xs">{t('workpane.botRole')}{p.role}</span>
+                <span className="block whitespace-pre-wrap text-xs">{t('workpane.botInstructions')}{p.instructions}</span>
+                <span className="block text-xs text-muted">{t('workpane.botModel')}{p.model_profile_id}</span>
+              </>
+            ) : null}
           </button>
 ))}
         {more ? <button className="attn-more mt-2 text-xs text-brand hover:underline" onClick={goto.pane}>{t('attention2.more', {n: more})}</button>: null}

@@ -380,14 +380,18 @@ function BotProposalCard({p, store}: {p: BotProposal; store: Store}) {
   const kind = p.action === 'create' ? tr('workpane.botProposalCreate')
     : p.action === 'archive' ? tr('workpane.botProposalArchive')
     : tr('workpane.botProposalUpdate');
+  const targeted = p.action !== 'create' && !!p.bot_id;
   return (
-    <div className="panel rounded-xl border border-line bg-raised p-4" data-bot-proposal-card={p.id}>
-      <h4 className="font-medium">{p.name || p.id}</h4>
+    <div className="panel rounded-xl border border-line bg-raised p-4" data-bot-proposal-card={p.id} data-target-bot={p.bot_id || undefined} data-target-name={targeted ? (p.target_name || '') : undefined} data-proposed-name={p.name || ''}>
+      <h4 className="font-medium">{targeted ? (p.target_name || p.bot_id) : (p.name || p.id)}</h4>
+      {targeted ? <p className="break-all text-xs text-muted">{tr('workpane.botProposalTargetId', {id: p.bot_id})}</p> : null}
       <p className="text-xs text-warn">{kind}</p>
+      <p className="mt-1 text-xs">{tr('workpane.botProposalNewName', {name: p.name || ''})}</p>
       <p className="mt-1 text-xs">{tr('workpane.botRole')}{p.role}</p>
       <p className="text-xs whitespace-pre-wrap">{tr('workpane.botInstructions')}{p.instructions}</p>
       <p className="text-xs text-muted">{tr('workpane.botModel')}{p.model_profile_id}</p>
       <p className="mt-1 text-xs text-warn">{tr('workpane.botProposalNote')}</p>
+      {p.action === 'update' ? <p className="mt-1 text-xs text-warn">{tr('workpane.botProposalReplaceNote')}</p> : null}
       <div className="mt-2">
         <button
           className="rounded-lg bg-brand px-3 py-1.5 text-sm text-white disabled:opacity-50"

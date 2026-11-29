@@ -115,6 +115,50 @@ class BotPersonaApprovalTests(unittest.TestCase):
         self.app.approve_bot_proposal(proposed["id"], expected_digest=review["approval_digest"])
         self.assertEqual(self.app.bot(child["id"])["instructions"], "模型指令")
 
+    def test_identical_renames_identify_each_target(self):
+        first = self.app.create_bot({"name": "甲", "role": "旧甲", "instructions": "指令甲"})
+        second = self.app.create_bot({"name": "乙", "role": "旧乙", "instructions": "指令乙"})
+        persona = {"name": "同一新名", "role": "新角色", "instructions": "新人设"}
+        left = self.propose("update_bot", dict(persona, bot_id=first["id"], revision=first["revision"]))
+        right = self.propose("update_bot", dict(persona, bot_id=second["id"], revision=second["revision"]))
+        left_view = self.app.bot_proposal_review(left)
+        right_view = self.app.bot_proposal_review(right)
+        for field in ("name", "role", "instructions", "model_profile_id"):
+            self.assertEqual(left_view[field], right_view[field])
+        self.assertEqual(left_view["target_name"], "甲")
+        self.assertEqual(right_view["target_name"], "乙")
+        self.assertEqual(left_view["target_bot_id"], first["id"])
+        self.assertEqual(right_view["target_bot_id"], second["id"])
+        self.assertNotEqual(left_view["approval_digest"], right_view["approval_digest"])
+        self.app.approve_bot_proposal(left_view["id"], expected_digest=left_view["approval_digest"])
+        self.assertEqual(self.app.bot(first["id"])["name"], "同一新名")
+        self.assertEqual(self.app.bot(first["id"])["role"], "新角色")
+        self.assertEqual(self.app.bot(first["id"])["instructions"], "新人设")
+        self.assertEqual(self.app.bot(second["id"])["name"], "乙")
+        self.assertEqual(self.app.bot(second["id"])["role"], "旧乙")
+        self.assertEqual(self.app.bot(second["id"])["instructions"], "指令乙")
+        self.assertEqual(self.app.store.get("bot_proposal", right["id"])["approval_state"], "pending")
+
+    def test_pending_update_names_the_bot_after_an_operator_rename(self):
+        child = self.app.create_bot({"name": "旧名", "role": "旧角色", "instructions": "旧指令"})
+        proposed = self.propose("update_bot", {
+            "bot_id": child["id"], "revision": child["revision"],
+            "name": "提议名", "role": "新角色", "instructions": "新指令"})
+        self.app.update_bot(child["id"], {"name": "操作员改过",
+                                          "revision": self.app.bot(child["id"])["revision"]})
+        review = self.app.bot_proposal_review(proposed)
+        self.assertEqual(review["target_bot_id"], child["id"])
+        self.assertEqual(review["target_name"], "操作员改过")
+        self.assertEqual(review["name"], "提议名")
+        self.assertEqual(review["role"], "新角色")
+        self.assertEqual(review["instructions"], "新指令")
+        self.assertEqual(review["approval_digest"], proposed["approval_digest"])
+        self.app.approve_bot_proposal(proposed["id"], expected_digest=review["approval_digest"])
+        saved = self.app.bot(child["id"])
+        self.assertEqual(saved["name"], "提议名")
+        self.assertEqual(saved["role"], "新角色")
+        self.assertEqual(saved["instructions"], "新指令")
+
     def test_unchanged_update_does_not_open_a_proposal(self):
         child = self.app.create_bot({"name": "编辑", "role": "角色", "instructions": "指令"})
         result = self.propose("update_bot", {
@@ -246,6 +290,10 @@ class BotPersonaHttpTests(unittest.TestCase):
             snap = json.load(response)
         shown = next(p for p in snap["bot_proposals"] if p["id"] == proposed["id"])
         self.assertEqual(shown["approval_state"], "pending")
+        self.assertEqual(shown["bot_id"], created["id"])
+        self.assertEqual(shown["target_bot_id"], created["id"])
+        self.assertEqual(shown["target_name"], "面板")
+        self.assertEqual(shown["name"], "面板")
         self.assertEqual(shown["instructions"], "待批指令")
         self.assertEqual(shown["model_profile_id"], "test")
         self.assertEqual(shown["approval_digest"], proposed["approval_digest"])

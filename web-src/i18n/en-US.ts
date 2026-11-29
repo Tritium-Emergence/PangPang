@@ -169,7 +169,13 @@ export default {
 
     botModel: 'Model: ', approveBotVersion: 'Approve this version',
 
+    botProposalTargetId: 'Existing bot id: {{id}}',
+
+    botProposalNewName: 'Name that will be written: {{name}}',
+
     botProposalNote: 'This is the current version awaiting approval. Existing bots stay as they are until you approve it.',
+
+    botProposalReplaceNote: 'Approving replaces the whole current persona of this bot, including later edits made in the panel.',
 
     grantWriteLabel: 'Pre-authorize writes for this routine (skip per-task approval)',
 
@@ -564,6 +570,8 @@ export default {
     noGoal: '(no goal)', routinePending: 'Routine awaiting approval',
 
     botCreate: 'New bot awaiting approval', botUpdate: 'Bot persona awaiting approval', botArchive: 'Archive bot awaiting approval',
+
+    botProposalTarget: 'Existing: {{name}}',
 
     more: '{{n}} more — see Work & Output', empty: 'Nothing needs your attention.',
 

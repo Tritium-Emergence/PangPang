@@ -1153,10 +1153,17 @@ class Service:
         with self.store.lock:
             proposal = self.store.get("bot_proposal", proposal["id"])
             version = self._bot_proposal_version(proposal)
-            return dict(proposal, name=version["name"], role=version["role"],
+            view = dict(proposal, name=version["name"], role=version["role"],
                         instructions=version["instructions"],
                         model_profile_id=version["model_profile"],
                         approval_digest=digest(version))
+            # Display only. The digest still binds bot_id and the persona version.
+            # target_name is the live label, so a later operator rename stays visible.
+            if proposal.get("bot_id"):
+                target = self.bot(proposal["bot_id"])
+                view["target_name"] = target.get("name") or ""
+                view["target_bot_id"] = target["id"]
+            return view
 
     def _propose_bot(self, action, bot_id, body):
         """Store one pending persona version. Does not write the Bot."""

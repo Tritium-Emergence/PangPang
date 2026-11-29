@@ -130,7 +130,10 @@ export default {
     botProposals: '待批 Bot', botProposalCreate: '新建，批准后才会出现',
     botProposalUpdate: '修改人设，批准后才会写入', botProposalArchive: '归档，批准后才会停用',
     botModel: '模型：', approveBotVersion: '批准当前版本',
+    botProposalTargetId: '现有 Bot 的 id：{{id}}',
+    botProposalNewName: '将写入的名称：{{name}}',
     botProposalNote: '这是当前待批版本。未批准前，已有 Bot 保持原样。',
+    botProposalReplaceNote: '批准后会整份替换这个 Bot 现在的人设，包括你后来在面板里改过的内容。',
     grantWriteLabel: '预授写入：此计划任务的 Executor 写任务无需逐次人工批准',
     approveAndEnable: '批准并启用', runNow: '现在跑一次', pause: '暂停', resume: '恢复', actionFailed: '操作失败',
     confirmNeverStarted: '确认从未启动', confirmStopped: '确认已停止',
@@ -378,6 +381,7 @@ export default {
     title: '待处理', needsDecision: '需要我决定', blocked: '受阻',
     noGoal: '(无目标)', routinePending: '例行任务待批准',
     botCreate: '新建 Bot 待批准', botUpdate: 'Bot 人设待批准', botArchive: '归档 Bot 待批准',
+    botProposalTarget: '现有：{{name}}',
     more: '另有 {{n}} 项，去「工作与产物」查看', empty: '没有需要你处理的事项。',
   },
   media: {
