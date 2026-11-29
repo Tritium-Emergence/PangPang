@@ -572,6 +572,38 @@ class DreamingTests(unittest.TestCase):
         self.assertEqual(_memory_bytes(root), before)
 
 
+def _publish_batch(root, base, batch, text):
+    gen = uid("gen")
+    dreaming._write_generation(root / "g" / gen, {"MEMORY.md": text}, {
+        "task_id": "task-" + gen, "attempt_uuid": None, "base_gen": base, "batch": batch,
+    })
+    dreaming._publish(root, gen)
+    dreaming._note_mark(root, gen)
+    return gen
+
+
+def _gen_files(root, gen):
+    folder = root / "g" / gen
+    found = {}
+    for path in sorted(folder.rglob("*")):
+        if path.is_symlink() or not path.is_file():
+            continue
+        found[str(path.relative_to(folder))] = path.read_bytes()
+    return found
+
+
+def _mark_files(root):
+    folder = root / "mark"
+    found = {}
+    if not folder.is_dir():
+        return found
+    for path in sorted(folder.iterdir()):
+        if path.name == "applied.json" or path.is_symlink() or not path.is_file():
+            continue
+        found[path.name] = path.read_bytes()
+    return found
+
+
 def _memory_bytes(root):
     found = {}
     for path in sorted(Path(root).rglob("*")):
@@ -849,6 +881,125 @@ class ReviewTests(unittest.TestCase):
         self.assertTrue(self.app.store.get("task", task["id"]).get("dream_generation"))
         self.assertIn("KEPT", dreaming.formal_index(self.app, alpha["id"]))
         self.assertIn("KEPT", self._memory_text(alpha["id"]))
+
+    def test_unpublished_task_row_does_not_lose_the_published_generation(self):
+        self._enable()
+        alpha, work_id = self._project("Alpha", "ALPHA-SUMMARY", "alpha")
+        self._fire()
+        root = dreaming.memory_root(self.app, alpha["id"])
+        first = (root / "CURRENT").read_text(encoding="utf-8").strip()
+        self.app.checkpoint_work("bot-main", work_id, {
+            "phase": "build", "summary": "SECOND-SUMMARY", "completed": ["noted"],
+            "next_actions": [], "blocked_on": [],
+        })
+        self._due()
+        self.app.dream_step(time.time())
+        task = next(row for row in self.app.store.find("task", limit=20)
+                    if row.get("dreaming") and row.get("status") not in {"succeeded", "failed", "cancelled"})
+        stage = Path(task["dream_stage"])
+        (stage / "candidate" / "MEMORY.md").write_text("# Memory\nSECOND-GEN\n", encoding="utf-8")
+        (stage / "candidate" / "topics").mkdir(exist_ok=True)
+        (stage / "candidate" / "topics" / "note.md").write_text("second\n", encoding="utf-8")
+        real = self.app.store.put
+
+        def fail_remember(kind, row, expected=None):
+            if kind == "task" and row.get("id") == task["id"] and row.get("dream_generation"):
+                raise RuntimeError("disk")
+            return real(kind, row, expected)
+
+        self.app.store.put = fail_remember
+        try:
+            dreaming.accept_candidate(self.app, task)
+        finally:
+            self.app.store.put = real
+        self.assertIsNone(self.app.store.get("task", task["id"]).get("dream_generation"))
+        second = (root / "CURRENT").read_text(encoding="utf-8").strip()
+        self.assertNotEqual(second, first)
+        self.assertTrue(dreaming._generation_published(root, second))
+        failed = self.app.store.get("task", task["id"])
+        failed["status"] = "failed"
+        self.app.store.put("task", failed)
+        dreaming.rollback_current(self.app, alpha["id"])
+        self.assertEqual((root / "CURRENT").read_text(encoding="utf-8").strip(), first)
+        first_bytes = _gen_files(root, first)
+        second_bytes = _gen_files(root, second)
+        draft = root / "g" / ("gen-" + "ab" * 16)
+        draft.mkdir()
+        (draft / "MEMORY.md").write_text("draft\n", encoding="utf-8")
+        for _ in range(20):
+            self.app.dream_step(time.time())
+        self.assertEqual(_gen_files(root, first), first_bytes)
+        self.assertEqual(_gen_files(root, second), second_bytes)
+        self.assertFalse(draft.exists())
+        self.assertEqual((root / "CURRENT").read_text(encoding="utf-8").strip(), first)
+
+    def test_rollback_does_not_rewind_a_token_that_repeats(self):
+        project, work_id = self._project("Alpha", "TOKEN-A", "alpha")
+        work = self.app.store.get("work", work_id)
+        token_a = dreaming._work_token(work)
+        token_b = dreaming._work_token(dict(work, checkpoint=dict(work["checkpoint"], summary="TOKEN-B")))
+        key = "work:" + work_id
+        root = dreaming.memory_root(self.app, project["id"])
+        first = _publish_batch(root, "", {key: token_a}, "A\n")
+        second = _publish_batch(root, first, {key: token_b}, "B\n")
+        third = _publish_batch(root, second, {key: token_a}, "A2\n")
+        self.assertEqual(dreaming.formal_watermark(self.app, project["id"]).get(key), token_a)
+        dreaming.rollback_current(self.app, project["id"])
+        self.assertEqual((root / "CURRENT").read_text(encoding="utf-8").strip(), second)
+        mark = _mark_files(root)
+        for _ in range(4):
+            self.app.dream_step(time.time())
+        self.assertEqual(_mark_files(root), mark)
+        self.assertEqual(dreaming.formal_watermark(self.app, project["id"]).get(key), token_a)
+        self._enable()
+        self._fire()
+        self.assertFalse(any(row.get("dreaming") for row in self.app.store.find("task", limit=20)))
+        self.assertEqual((root / "CURRENT").read_text(encoding="utf-8").strip(), second)
+        self.assertEqual(dreaming.formal_watermark(self.app, project["id"]).get(key), token_a)
+        self.assertEqual((root / "g" / third / "MEMORY.md").read_text(encoding="utf-8"), "A2\n")
+
+    def test_recovery_appends_a_batch_the_mark_does_not_yet_record(self):
+        project, _work = self._project("Alpha", "TOKEN-A", "alpha")
+        root = dreaming.memory_root(self.app, project["id"])
+        first = _publish_batch(root, "", {"work:alpha": "A"}, "A\n")
+        _publish_batch(root, first, {"work:alpha": "B"}, "B\n")
+        dreaming.rollback_current(self.app, project["id"])
+        before = _mark_files(root)
+        self.assertEqual(dreaming.formal_watermark(self.app, project["id"]).get("work:alpha"), "B")
+        third = uid("gen")
+        dreaming._write_generation(root / "g" / third, {"MEMORY.md": "C\n"}, {
+            "task_id": "task-c", "attempt_uuid": None, "base_gen": first,
+            "batch": {"work:alpha": "C"},
+        })
+        dreaming._publish(root, third)
+        real = dreaming._append_mark
+
+        def fail_append(root, batch):
+            raise OSError("mark disk")
+
+        dreaming._append_mark = fail_append
+        try:
+            with self.assertRaises(OSError):
+                dreaming._note_mark(root, third)
+        finally:
+            dreaming._append_mark = real
+        self.assertTrue(dreaming._mark_gap(root))
+        self.assertEqual(dreaming.formal_watermark(self.app, project["id"]).get("work:alpha"), "B")
+        self.assertEqual(_mark_files(root), before)
+        dreaming.recover_marks(self.app)
+        self.assertFalse(dreaming._mark_gap(root))
+        self.assertEqual(dreaming.formal_watermark(self.app, project["id"]).get("work:alpha"), "C")
+        after = _mark_files(root)
+        for name, content in before.items():
+            if name == "order.json":
+                continue
+            self.assertEqual(after.get(name), content)
+        self.assertGreater(len(after), len(before))
+        applied = json.loads((root / "mark" / "applied.json").read_text(encoding="utf-8"))
+        self.assertEqual(applied.count(third), 1)
+        self.assertIn(first, applied)
+        dreaming.recover_marks(self.app)
+        self.assertEqual(json.loads((root / "mark" / "applied.json").read_text(encoding="utf-8")), applied)
 
     def test_a_bookkeeping_change_is_not_new_material(self):
         project, work_id = self._project("Alpha", "SAME", "alpha")

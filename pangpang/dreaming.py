@@ -919,8 +919,28 @@ def _write_generation(folder, files, commit):
     batch = commit.get("batch") if isinstance(commit.get("batch"), dict) else {}
     _write_synced(folder / "watermark.json", json.dumps(batch, ensure_ascii=False, sort_keys=True))
     _write_synced(folder / "commit.json", encoded)
-    _write_synced(folder / "READY", "ok\n")
     _fsync_ancestors(folder)
+
+
+def _generation_published(root, gen):
+    """True when this generation itself records that it was published.
+
+    READY is written only after CURRENT names the generation. A draft that
+    never got that far has no READY, whatever the task row says.
+    """
+    if not isinstance(gen, str) or not _GEN_ID.fullmatch(gen):
+        return False
+    ready = root / "g" / gen / "READY"
+    return ready.is_file() and not ready.is_symlink()
+
+
+def _stamp_published(root, gen):
+    ready = root / "g" / gen / "READY"
+    if ready.is_symlink():
+        raise OSError("published marker is a symlink")
+    if ready.is_file():
+        return
+    _write_synced(ready, "ok\n")
 
 
 def _publish(root, gen):
@@ -930,6 +950,7 @@ def _publish(root, gen):
     _fsync(tmp)
     os.replace(tmp, pointer)
     try:
+        _stamp_published(root, gen)
         _fsync_ancestors(root)
     except OSError:
         if _current_gen(root) != gen:
@@ -1112,7 +1133,7 @@ def accept_candidate(service, task):
             except Exception:
                 log.exception("dreaming published gen=%s but the task row was not updated", gen)
             try:
-                _append_mark(root, batch)
+                _note_mark(root, gen)
             except OSError:
                 log.exception("dreaming watermark chunk will be retried gen=%s", gen)
             if not _remove_tree(stage):
@@ -1346,21 +1367,14 @@ def _first_entry(path, budget):
 
 
 def _live_dream_sets(service):
-    """One store snapshot, so a task moving between statuses is still visible.
-
-    A generation named by ``dream_generation`` was published. Rollback can move
-    CURRENT off that generation while the task is already terminal, and the
-    directory stays. A draft that never published has no such name and is
-    still removed.
-    """
+    """One store snapshot, so a task moving between statuses is still visible."""
     stages, gens = set(), set()
     with service.store.atomic():
-        open_status = ("queued", "starting", "running", "cancel_requested", "unknown", "awaiting_approval")
-        for status in open_status + ("succeeded", "failed", "cancelled"):
+        for status in ("queued", "starting", "running", "cancel_requested", "unknown", "awaiting_approval"):
             for task in _pages(service.store, "task", status=status):
                 if not task.get("dreaming"):
                     continue
-                if status in open_status and task.get("dream_stage"):
+                if task.get("dream_stage"):
                     stages.add(str(task["dream_stage"]))
                 if task.get("dream_generation"):
                     gens.add((task.get("dreaming_project_id"), task["dream_generation"]))
@@ -1425,6 +1439,8 @@ def _cleanup_keep(service, path, live_stages, live_gens, held_stages=()):
         with _project_lock(path.parent.parent.name):
             current = _current_gen(root)
             if path.name == current or path.name in _chain_gens(root, current):
+                return True
+            if not path.is_symlink() and _generation_published(root, path.name):
                 return True
             if (path.parent.parent.name, path.name) in live_gens or (path.parent.parent.name, path.name) in _INFLIGHT:
                 return True
@@ -1749,84 +1765,102 @@ def _batch_of(record):
     return batch if isinstance(batch, dict) else {}
 
 
-def _chain_records(root):
-    """Commit records from CURRENT back to the first generation.
+def _applied_ids(root):
+    """Generation ids whose batches have already been written into the mark."""
+    data = _load_json_dict(root / "mark" / "applied.json")
+    if not isinstance(data, list):
+        return []
+    return [item for item in data if isinstance(item, str) and _GEN_ID.fullmatch(item)]
 
-    None means a link on that chain cannot be read.
+
+def _published_ids(root):
+    """Published generation ids, or None when the directory cannot be listed."""
+    folder = root / "g"
+    if not folder.is_dir() or folder.is_symlink():
+        return []
+    found = []
+    try:
+        with os.scandir(folder) as listing:
+            for entry in listing:
+                if entry.is_symlink() or not _generation_published(root, entry.name):
+                    continue
+                found.append(entry.name)
+    except OSError:
+        return None
+    return found
+
+
+def _unapplied_order(root):
+    """Published generations whose batches are not in the mark yet.
+
+    None means one of those generations cannot be read. Parents are ordered
+    before their children. Already-written generations are not included.
     """
-    gen = _current_gen(root)
-    seen = set()
-    records = []
-    while gen:
-        if gen in seen or not _GEN_ID.fullmatch(gen):
-            return None
-        seen.add(gen)
+    published = _published_ids(root)
+    if published is None:
+        return None
+    applied = set(_applied_ids(root))
+    missing = [gen for gen in published if gen not in applied]
+    records = {}
+    for gen in missing:
         record = _commit_record(root, gen)
         if record is None:
             return None
-        records.append(record)
-        nxt = record.get("base_gen") or ""
-        if nxt and not isinstance(nxt, str):
+        records[gen] = record
+
+    def depth(gen, seen):
+        if gen in seen:
             return None
-        gen = nxt
-    return records
+        base = records[gen].get("base_gen") or ""
+        if not isinstance(base, str) or not base or base not in records:
+            return 0
+        parent = depth(base, seen | {gen})
+        if parent is None:
+            return None
+        return parent + 1
+
+    ranked = []
+    for gen in missing:
+        score = depth(gen, set())
+        if score is None:
+            return None
+        try:
+            stamp = (root / "g" / gen / "READY").stat().st_mtime_ns
+        except OSError:
+            stamp = 0
+        ranked.append((score, stamp, gen))
+    ranked.sort()
+    return [gen for _score, _stamp, gen in ranked]
 
 
-def _committed_tokens(root):
-    """Latest value of every key on the published chain.
-
-    None means a generation on that chain cannot be read, so recovery must
-    not pretend the history is already in the watermark.
-    """
-    records = _chain_records(root)
-    if records is None:
-        return None
-    merged = {}
-    for record in reversed(records):
-        merged.update(_batch_of(record))
-    return merged
-
-
-def _unrecorded_tokens(root):
-    """Chain tokens the watermark does not yet hold.
-
-    None means the chain cannot be read. A key the watermark already stores
-    with a value from this chain, but not the latest one, is behind and is
-    recovered. A value that is not on this chain was consumed by a publish
-    CURRENT no longer names; that token stays and is not replaced by an
-    older chain value.
-    """
-    records = _chain_records(root)
-    if records is None:
-        return None
-    latest = {}
-    on_chain = {}
-    for record in reversed(records):
-        for key, value in _batch_of(record).items():
-            on_chain.setdefault(key, set()).add(value)
-            latest[key] = value
-    have = _chunk_watermark(root)
-    missing = {}
-    for key, value in latest.items():
-        if key not in have:
-            missing[key] = value
-            continue
-        current = have[key]
-        if current == value:
-            continue
-        if current in on_chain.get(key, ()):
-            missing[key] = value
-    return missing
+def _note_mark(root, gen):
+    """Append this generation's batch once. A recorded generation is not rewritten."""
+    with _project_lock(root.name):
+        if gen in _applied_ids(root):
+            return
+        record = _commit_record(root, gen)
+        if record is None:
+            raise OSError("commit unreadable")
+        _append_mark(root, _batch_of(record))
+        have = _applied_ids(root)
+        if gen not in have:
+            have.append(gen)
+        folder = root / "mark"
+        folder.mkdir(parents=True, exist_ok=True)
+        _write_synced(folder / "applied.json", json.dumps(have))
 
 
 def _mark_gap(root):
-    """True when the chunk watermark does not yet hold the published chain."""
+    """True when a published generation's batch is not yet in the mark."""
     if not _current_gen(root):
         return False
-    missing = _unrecorded_tokens(root)
-    if missing is None:
+    pending = _unapplied_order(root)
+    if pending is None:
         return True
-    return bool(missing)
+    current = _current_gen(root)
+    if current and not _generation_published(root, current):
+        return True
+    return bool(pending)
 
 
 def _sync_pending(service, project_id, root):
@@ -1864,12 +1898,12 @@ def _project_blocked(service, project_id):
 
 
 def recover_marks(service):
-    """Append every published batch the chunk watermark does not yet hold.
+    """Append each published batch that is not yet recorded in the mark.
 
     The directory sync has to succeed first. A failed append leaves the gap,
     and a later publish of this project stays blocked until the gap is gone.
-    A token already stored from a publish CURRENT no longer names is left
-    as it is; recovery does not replace it with an older chain value.
+    A generation already recorded is not written again. Rollback does not
+    call this.
     """
     memory = Path(service.data) / "memory"
     if not memory.is_dir():
@@ -1885,13 +1919,15 @@ def recover_marks(service):
             continue
         if not _directory_durable(root):
             continue
-        missing = _unrecorded_tokens(root)
-        if not isinstance(missing, dict) or not missing:
+        missing = _unapplied_order(root)
+        if not missing:
             continue
-        try:
-            _append_mark(root, missing)
-        except OSError:
-            log.exception("dreaming watermark append still due project=%s", project_dir.name)
+        for gen in missing:
+            try:
+                _note_mark(root, gen)
+            except OSError:
+                log.exception("dreaming watermark append still due project=%s", project_dir.name)
+                break
 
 
 def recover_sync(service):
@@ -1918,6 +1954,7 @@ def recover_sync(service):
                 continue
         try:
             _fsync_ancestors(root / "g" / gen)
+            _stamp_published(root, gen)
             _fsync(root)
         except OSError:
             continue
@@ -1938,9 +1975,7 @@ def recover_sync(service):
                 if work.get("status") not in {"cancelled", "failed"}:
                     work["status"] = "delivered"
                 service.store.put("work", work)
-            batch = record.get("batch") if isinstance(record.get("batch"), dict) else {}
-            if batch:
-                _append_mark(root, batch)
+            _note_mark(root, gen)
         except (Fault, OSError):
             continue
         marker = root / "PENDING_SYNC"
