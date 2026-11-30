@@ -53,9 +53,19 @@ def _text(message):
     return content if isinstance(content, str) else encode(content)
 
 
+def is_executor_prose(message):
+    """Mid-task executor chat is conversation continuity, not citable evidence."""
+    return isinstance(message, dict) and message.get("executor") is True
+
+
 def excerpt(message):
-    return {"evidence_ref": message["id"], "kind": message.get("kind"), "from": message.get("from"),
+    item = {"kind": message.get("kind"), "from": message.get("from"),
             "excerpt": _text(message)[:EXCERPT_CHARS]}
+    if is_executor_prose(message):
+        item["executor"] = True
+        return item
+    item["evidence_ref"] = message["id"]
+    return item
 
 
 def _terms(query):
@@ -266,6 +276,8 @@ def search(store, bot_id, query, *, work_id=None, as_of=None):
             except Fault:
                 owners[wid] = None
         if owners[wid] != bot_id:
+            continue
+        if is_executor_prose(message):
             continue
         text = _text(message)
         low = text.lower()

@@ -2811,6 +2811,303 @@ def _signal_group(pid, sig):
     return True
 
 
+# Chat prose uses the same byte cap as service.text. A longer block is split
+# into several messages; it is not truncated and it is not a new model call.
+NARRATION_TEXT_LIMIT = 16000
+NARRATION_FILE = "narration.jsonl"
+NARRATION_MAX_BYTES = 1024 * 1024
+NARRATION_REPORT_LIMIT = 8
+# Adjacent complete text blocks at or under this size, with no tool or
+# thinking event between them, become one reply. Longer blocks stay separate.
+_NARRATION_SHORT = 280
+
+
+def _load_redactor():
+    """The log redactor. Script launch imports the sibling; the package imports
+    the module. Both are the same class."""
+    try:
+        from .redaction import Redactor
+    except ImportError:
+        from redaction import Redactor
+    return Redactor
+
+
+def redact_prose(text, secrets):
+    """Run one complete prose string through the log redactor.
+
+    The unsanitized string is not returned. A secret that sits wholly in the
+    text becomes ``[REDACTED]``, the same replacement the run log uses.
+    """
+    if not isinstance(text, str) or not text:
+        return ""
+    values = [item for item in (secrets or []) if isinstance(item, str) and item]
+    if not values:
+        return text
+    redactor = _load_redactor()(values)
+    raw = redactor.feed(text.encode("utf-8"), final=True)
+    return raw.decode("utf-8", errors="replace")
+
+
+def split_prose(text):
+    """Split user-visible prose into pieces service.text would accept.
+
+    Whitespace-only input yields nothing. A cut stays on a UTF-8 boundary.
+    """
+    if not isinstance(text, str):
+        return []
+    text = text.strip()
+    pieces = []
+    while text:
+        raw = text.encode("utf-8")
+        if len(raw) <= NARRATION_TEXT_LIMIT:
+            pieces.append(text)
+            break
+        cut = NARRATION_TEXT_LIMIT
+        while cut > 0 and raw[cut] & 0xC0 == 0x80:
+            cut -= 1
+        if cut <= 0:
+            cut = NARRATION_TEXT_LIMIT
+        piece = raw[:cut].decode("utf-8", errors="ignore").strip()
+        text = raw[cut:].decode("utf-8", errors="ignore").strip()
+        if piece:
+            pieces.append(piece)
+        if not text:
+            break
+    return pieces
+
+
+def _claude_assistant_text(event):
+    """Text of one complete ``type=assistant`` message, or None.
+
+    Thinking, tool_use, tool results, and blank text are not prose. A string
+    body is the text. A block list contributes only ``type=text`` parts.
+    """
+    if event.get("type") != "assistant" or not isinstance(event.get("message"), dict):
+        return None
+    content = event["message"].get("content")
+    if isinstance(content, str):
+        text = content
+    elif isinstance(content, list):
+        parts = []
+        for block in content:
+            if (isinstance(block, dict) and block.get("type") == "text"
+                    and isinstance(block.get("text"), str)):
+                parts.append(block["text"])
+        text = "".join(parts)
+    else:
+        return None
+    if not text.strip():
+        return None
+    return text
+
+
+def _codex_assistant_text(event):
+    """Text of one completed ``agentMessage``, or None.
+
+    ``item/started`` is not complete. Command items and blank text are not prose.
+    Commentary and final_answer share this path; the receipt still prefers
+    final_answer on its own.
+    """
+    if event.get("method") != "item/completed":
+        return None
+    params = event.get("params")
+    item = params.get("item") if isinstance(params, dict) else None
+    if not isinstance(item, dict) or item.get("type") != "agentMessage":
+        return None
+    text = item.get("text")
+    if not isinstance(text, str) or not text.strip():
+        return None
+    return text
+
+
+def acp_chunk_text(event):
+    """One ``agent_message_chunk`` fragment, or None.
+
+    A thought chunk is not the answer. An empty fragment is not text.
+    """
+    if not isinstance(event, dict) or event.get("method") != "session/update":
+        return None
+    params = event.get("params") if isinstance(event.get("params"), dict) else {}
+    update = params.get("update") if isinstance(params.get("update"), dict) else {}
+    if update.get("sessionUpdate") != "agent_message_chunk":
+        return None
+    content = update.get("content") if isinstance(update.get("content"), dict) else {}
+    text = content.get("text")
+    if content.get("type") != "text" or not isinstance(text, str) or text == "":
+        return None
+    return text
+
+
+def complete_assistant_text(protocol, event):
+    """User-visible text of one finished assistant block, or None."""
+    if not isinstance(event, dict):
+        return None
+    if protocol == CLAUDE_STREAM_JSON:
+        return _claude_assistant_text(event)
+    if protocol == CODEX_APP_SERVER:
+        return _codex_assistant_text(event)
+    return None
+
+
+class Narration:
+    """Hold executor prose until it is a complete chat unit.
+
+    A Claude or Codex text block is complete. ACP chunks stay until a blank
+    line closes a paragraph. The hold is not a message: what ``take`` does not
+    return is dropped with the object.
+    """
+
+    def __init__(self):
+        self.pending = ""
+        self.pending_kind = None
+        self.ready = []
+
+    def feed(self, protocol, event):
+        if protocol == ACP:
+            chunk = acp_chunk_text(event)
+            if chunk is None:
+                return
+            if self.pending_kind == "block":
+                self._release_pending()
+            self.pending_kind = "chunk"
+            self.pending += chunk
+            self._release_paragraphs()
+            return
+        if protocol not in (CLAUDE_STREAM_JSON, CODEX_APP_SERVER):
+            return
+        text = complete_assistant_text(protocol, event)
+        if text is None:
+            if self.pending_kind == "block":
+                self._release_pending()
+            return
+        self._accept_block(text)
+
+    def _accept_block(self, text):
+        if (self.pending_kind == "block" and len(self.pending) <= _NARRATION_SHORT
+                and len(text) <= _NARRATION_SHORT):
+            merged = self.pending
+            if not merged.endswith("\n") and not text.startswith("\n"):
+                merged += "\n"
+            merged += text
+            if len(merged.encode("utf-8")) <= NARRATION_TEXT_LIMIT:
+                self.pending = merged
+                return
+        if self.pending_kind == "block":
+            self._release_pending()
+        if len(text) <= _NARRATION_SHORT:
+            self.pending = text
+            self.pending_kind = "block"
+            return
+        self._emit(text)
+
+    def _release_paragraphs(self):
+        while "\n\n" in self.pending:
+            head, self.pending = self.pending.split("\n\n", 1)
+            self._emit(head)
+        if not self.pending:
+            self.pending_kind = None
+
+    def _release_pending(self):
+        text = self.pending
+        self.pending = ""
+        self.pending_kind = None
+        self._emit(text)
+
+    def _emit(self, text):
+        # Do not cut to the chat byte cap here. A secret that sits on that
+        # cut is only visible to the redactor when the complete unit is fed
+        # first; publish_executor_prose redacts, then splits.
+        if not isinstance(text, str):
+            return
+        text = text.strip()
+        if text:
+            self.ready.append(text)
+
+    def take(self):
+        """Complete units ready to store. An open ACP paragraph stays held."""
+        if self.pending_kind == "block":
+            self._release_pending()
+        ready, self.ready = self.ready, []
+        return ready
+
+
+def append_narration(directory, seq, text):
+    """Append one redacted prose line. A symlink or a full file is left alone."""
+    if type(seq) is not int or isinstance(seq, bool) or seq < 1:
+        return False
+    if not isinstance(text, str) or not text.strip():
+        return False
+    if len(text.encode("utf-8")) > NARRATION_TEXT_LIMIT:
+        return False
+    path = Path(directory) / NARRATION_FILE
+    data = (json.dumps({"seq": seq, "text": text}, ensure_ascii=False, separators=(",", ":")) + "\n").encode("utf-8")
+    try:
+        st = os.lstat(path)
+    except OSError:
+        st = None
+    if st is not None:
+        if not statmod.S_ISREG(st.st_mode) or st.st_size + len(data) > NARRATION_MAX_BYTES:
+            return False
+    flags = os.O_CREAT | os.O_APPEND | os.O_WRONLY
+    if hasattr(os, "O_NOFOLLOW"):
+        flags |= os.O_NOFOLLOW
+    fd = os.open(str(path), flags, 0o600)
+    try:
+        os.write(fd, data)
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+    return True
+
+
+def read_narration(directory):
+    """Redacted prose lines already written for this run. Malformed lines are skipped."""
+    path = Path(directory) / NARRATION_FILE
+    try:
+        st = os.lstat(path)
+    except OSError:
+        return []
+    if not statmod.S_ISREG(st.st_mode) or st.st_size > NARRATION_MAX_BYTES:
+        return []
+    try:
+        raw = path.read_bytes()
+    except OSError:
+        return []
+    rows, seen = [], set()
+    for line in raw.splitlines():
+        event = _json_object(line)
+        if not isinstance(event, dict):
+            continue
+        seq = event.get("seq")
+        text = event.get("text")
+        if type(seq) is not int or isinstance(seq, bool) or seq < 1 or seq in seen:
+            continue
+        if not isinstance(text, str) or not text.strip():
+            continue
+        if len(text.encode("utf-8")) > NARRATION_TEXT_LIMIT:
+            continue
+        seen.add(seq)
+        rows.append({"seq": seq, "text": text})
+    rows.sort(key=lambda row: row["seq"])
+    return rows
+
+
+def publish_executor_prose(directory, narration, secrets, seq_box):
+    """Write complete prose the hold has released. The open hold stays unwritten.
+
+    Redact each released unit in full, then cut to the chat byte cap, so a
+    secret that straddles that cap is still replaced.
+    """
+    try:
+        for piece in narration.take():
+            clean = redact_prose(piece, secrets)
+            for part in split_prose(clean):
+                seq_box[0] += 1
+                append_narration(directory, seq_box[0], part)
+    except OSError:
+        return
+
+
 def supervise(directory):
     # A later supervise() does not adopt this attempt: it does not spawn, and it
     # does not signal. The process that launched the executor owns the cancel
@@ -2926,6 +3223,8 @@ def supervise(directory):
                     injected.append(value)
             finally: vault.close()
         truncated = [False]
+        # Seq survives a resume relaunch so a later turn does not reuse line 1.
+        narration_seq = [0]
         while True:
             continuing = (directory / SESSION_RESUME_MARK).is_file()
             if continuing and (directory / "job-assigned").exists():
@@ -3014,11 +3313,21 @@ def supervise(directory):
             def drain(stream, parse):
                 total = 0
                 pending = b""
-                if injected:
-                    from redaction import Redactor
-                    redactor = Redactor(injected)
-                else:
-                    redactor = None
+                narration = Narration()
+                redactor = _load_redactor()(injected) if injected else None
+                def fold(lines):
+                    if not lines:
+                        return
+                    with stream_lock:
+                        for line in lines:
+                            event = _json_object(line)
+                            if event is None:
+                                continue
+                            apply_stdin_event(session_protocol, stream_state, event)
+                            narration.feed(session_protocol, event)
+                    # Disk write stays outside the session lock. An open ACP
+                    # paragraph is not in take(), so a cancel drops it.
+                    publish_executor_prose(directory, narration, injected, narration_seq)
                 with open(directory / "output.log", "ab") as out:
                     while True:
                         # read1, not read(n). A non-interactive pipe's read(n) keeps
@@ -3029,12 +3338,7 @@ def supervise(directory):
                         finished = not block
                         if parse and block:
                             pending, lines = _consume_stream_lines(pending, block, final=False)
-                            if lines:
-                                with stream_lock:
-                                    for line in lines:
-                                        event = _json_object(line)
-                                        if event is not None:
-                                            apply_stdin_event(session_protocol, stream_state, event)
+                            fold(lines)
                         logged = redactor.feed(block, final=finished) if redactor else block
                         left = max(0, spec.get("log_bytes", 4 * 1024 * 1024) - total)
                         with log_lock:
@@ -3045,11 +3349,7 @@ def supervise(directory):
                         if finished:
                             if parse and pending:
                                 _, lines = _consume_stream_lines(pending, b"", final=True)
-                                with stream_lock:
-                                    for line in lines:
-                                        event = _json_object(line)
-                                        if event is not None:
-                                            apply_stdin_event(session_protocol, stream_state, event)
+                                fold(lines)
                             break
             reader = threading.Thread(target=drain, args=(proc.stdout, bool(session_protocol)), daemon=True)
             reader.start()

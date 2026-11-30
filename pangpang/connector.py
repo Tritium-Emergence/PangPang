@@ -212,6 +212,14 @@ class Connector:
         # The next sync continues after it so a run past the batch of 16 is
         # still observed. Memory only; a restart starts again at the front.
         self._activity_cursor = None
+        # Last narration seq included in a sync that returned. Hydrated from
+        # the local_run row after a restart so an already-sent seq is not
+        # uploaded again.
+        self._narration_cursor = {}
+        # Acknowledged runs that still have unsent prose. Status-scoped live
+        # scans do not include acknowledged, so this set keeps drainage going
+        # after receipt ACK without walking the terminal backlog every tick.
+        self._narration_drain = set()
         self.host_id = config["host_id"]
         hosts = config.get("hosts", [])
         if len(hosts) != 1 or hosts[0]["id"] != self.host_id or hosts[0].get("transport") != "local":
@@ -224,6 +232,7 @@ class Connector:
         except Exception:
             self.close()
             raise
+        self._restore_narration_progress()
         self.stop = threading.Event()
         endpoint = config["cloud_url"].rstrip("/")
         parsed = urlsplit(endpoint)
@@ -671,6 +680,151 @@ class Connector:
         self._activity_cursor = last
         return reports
 
+    def _narration_runs(self):
+        """Runs that may still have unsent prose, including one already acknowledged."""
+        seen = set()
+        for status in ("launching", "active", "report"):
+            cursor = None
+            while True:
+                page, cursor = self.store.find_page("local_run", status=status, cursor=cursor)
+                for record in page:
+                    seen.add(record["id"])
+                    yield record
+                if cursor is None:
+                    break
+        for execution_id in list(self._narration_drain):
+            if execution_id in seen:
+                continue
+            try:
+                record = self.store.get("local_run", execution_id)
+            except Fault:
+                self._narration_drain.discard(execution_id)
+                continue
+            yield record
+
+    def _narration_sent_seq(self, record):
+        task = record.get("task")
+        execution_id = task.get("execution_id") if isinstance(task, dict) else None
+        if not isinstance(execution_id, str):
+            return 0
+        if execution_id in self._narration_cursor:
+            return self._narration_cursor[execution_id]
+        sent = record.get("narration_sent")
+        if type(sent) is int and not isinstance(sent, bool) and sent >= 0:
+            self._narration_cursor[execution_id] = sent
+            return sent
+        return 0
+
+    def _unsent_narration(self, record):
+        from .runner import read_narration
+        task = record.get("task")
+        if not isinstance(task, dict) or not isinstance(task.get("execution_id"), str):
+            return []
+        try:
+            host = self.execution.hosts.get(self.host_id) or {}
+            rows = read_narration(self.execution.directory(host, task["execution_id"]))
+        except Exception:
+            return []
+        sent = self._narration_sent_seq(record)
+        return [row for row in rows if row["seq"] > sent]
+
+    def _apply_narration_progress(self, record):
+        """Remember reported seqs and whether an acknowledged run still has prose."""
+        task = record.get("task")
+        execution_id = task.get("execution_id") if isinstance(task, dict) else None
+        if not isinstance(execution_id, str):
+            return False
+        sent = self._narration_sent_seq(record)
+        pending = record.get("status") == "acknowledged" and bool(self._unsent_narration(record))
+        if pending:
+            self._narration_drain.add(execution_id)
+        else:
+            self._narration_drain.discard(execution_id)
+        changed = (record.get("narration_sent") != sent
+                   or (record.get("narration_pending") is True) != pending)
+        if changed:
+            record["narration_sent"] = sent
+            record["narration_pending"] = pending
+        return changed
+
+    def _persist_narration_progress(self, reports, acked):
+        seen = set()
+        for identity in acked or []:
+            if not isinstance(identity, str):
+                continue
+            try:
+                record = self.store.get("local_run", identity)
+            except Fault:
+                continue
+            seen.add(record["id"])
+            if record["status"] in {"report", "active"}:
+                record["status"] = "acknowledged"
+                self._apply_narration_progress(record)
+                self.store.put("local_run", record)
+            elif self._apply_narration_progress(record):
+                self.store.put("local_run", record)
+        for item in reports or []:
+            execution_id = item.get("execution_id") if isinstance(item, dict) else None
+            if not isinstance(execution_id, str) or execution_id in seen:
+                continue
+            seen.add(execution_id)
+            try:
+                record = self.store.get("local_run", execution_id)
+            except Fault:
+                continue
+            if self._apply_narration_progress(record):
+                self.store.put("local_run", record)
+
+    def _restore_narration_progress(self):
+        """Rebuild the drain set and sent cursors after a process restart."""
+        cursor = None
+        while True:
+            page, cursor = self.store.find_page("local_run", narration_pending=True, cursor=cursor)
+            for record in page:
+                task = record.get("task")
+                execution_id = task.get("execution_id") if isinstance(task, dict) else None
+                if not isinstance(execution_id, str):
+                    continue
+                sent = record.get("narration_sent")
+                if type(sent) is int and not isinstance(sent, bool) and sent >= 0:
+                    self._narration_cursor[execution_id] = sent
+                self._narration_drain.add(execution_id)
+            if cursor is None:
+                break
+
+    def _narration_reports(self):
+        """Redacted prose lines the runner already wrote. Not an activity report."""
+        from .runner import NARRATION_REPORT_LIMIT, read_narration
+        host = self.execution.hosts.get(self.host_id) or {}
+        reports = []
+        for record in self._narration_runs():
+            task = record.get("task")
+            if not isinstance(task, dict):
+                continue
+            execution_id = task.get("execution_id")
+            if not isinstance(execution_id, str):
+                continue
+            try:
+                directory = self.execution.directory(host, execution_id)
+                rows = read_narration(directory)
+            except Exception:
+                continue
+            sent = self._narration_sent_seq(record)
+            for row in rows:
+                if row["seq"] <= sent:
+                    continue
+                reports.append({"execution_id": execution_id, "seq": row["seq"], "text": row["text"]})
+                if len(reports) >= NARRATION_REPORT_LIMIT:
+                    return reports
+        return reports
+
+    def _note_narration_sent(self, reports):
+        for item in reports or []:
+            execution_id = item.get("execution_id")
+            seq = item.get("seq")
+            if isinstance(execution_id, str) and type(seq) is int and seq > self._narration_cursor.get(execution_id, 0):
+                self._narration_cursor[execution_id] = seq
+
     def _active_runs(self):
         for status in ("launching", "active"):
             cursor = None
@@ -746,6 +900,10 @@ A run that has ALREADY been reported/acknowledged is IMMUTABLE — the
             activities = self._activity_reports()
         except Exception:
             activities = []
+        try:
+            narrations = self._narration_reports()
+        except Exception:
+            narrations = []
         from .store import CONTRACT_VERSION
         from .install_git import install_identity
         identity = install_identity()
@@ -761,21 +919,17 @@ A run that has ALREADY been reported/acknowledged is IMMUTABLE — the
                                  "allow_file_receive": self.config.get("allow_file_receive") is True,
                                  "reports": reports, "receipts": receipts,
                                  "activities": activities,
+                                 "narrations": narrations,
                                  "declared_adapters": self.declared_adapters})
+        self._note_narration_sent(narrations)
         for identity in response.get("ack", []):
             record = self.store.get("local_command", identity)
             record["status"] = "acknowledged"
             self.store.put("local_command", record)
-        for identity in response.get("receipt_ack", []):
-            record = self.store.get("local_run", identity)
-            # 'report' = a confirmed terminal receipt the cloud has now recorded.
-            # 'active' = a terminal-but-UNCONFIRMED receipt (weak-POSIX tree could not
-            # be proven): the cloud acks it after driving the task to unknown, so retire
-            # it here too — otherwise the device re-transmits the same unconfirmed
-            # receipt every tick. Resolution is operator-driven from unknown.
-            if record["status"] in {"report", "active"}:
-                record["status"] = "acknowledged"
-                self.store.put("local_run", record)
+        # Receipt ACK still settles the run. Unsent prose keeps draining on
+        # later ticks; a restart reads the persisted cursor and does not
+        # upload an already-accepted seq again.
+        self._persist_narration_progress(narrations, response.get("receipt_ack", []))
         for command in response.get("commands", []):
             self.execute(command)
 

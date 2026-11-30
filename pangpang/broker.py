@@ -358,6 +358,35 @@ class Broker:
             for execution_id in list(self._activity)[:overflow]:
                 self._activity.pop(execution_id, None)
 
+    def _accept_narrations(self, host_id, raw):
+        """Store executor prose a connector already redacted. Not the activity channel."""
+        from .runner import NARRATION_MAX_BYTES, NARRATION_REPORT_LIMIT
+        if not isinstance(raw, list):
+            return
+        for item in raw[:NARRATION_REPORT_LIMIT]:
+            if not isinstance(item, dict):
+                continue
+            execution_id = item.get("execution_id")
+            if not isinstance(execution_id, str) or _EXECUTION_ID.fullmatch(execution_id) is None:
+                continue
+            seq = item.get("seq")
+            text = item.get("text")
+            if type(seq) is not int or isinstance(seq, bool) or not 1 <= seq <= 100000:
+                continue
+            if not isinstance(text, str) or not text.strip():
+                continue
+            try:
+                # commit splits at the chat byte cap. A line past the run file
+                # cap is not a narration the runner could have written.
+                if len(text.encode("utf-8")) > NARRATION_MAX_BYTES:
+                    continue
+            except UnicodeEncodeError:
+                continue
+            rows = self.store.find("task", execution_id=execution_id, limit=1)
+            if not rows or rows[0].get("host_id") != host_id:
+                continue
+            self.service.commit_executor_narration(rows[0], [{"seq": seq, "text": text}])
+
     def sync(self, host_id, body):
         instance_id = body.get("instance_id", "")
         if not isinstance(instance_id, str) or not re.fullmatch(r"device-[a-f0-9]{32}", instance_id):
@@ -471,6 +500,9 @@ class Broker:
                 self._stage_reported_activity(host_id, body.get("activities"), receipt_ack)
             except Exception:
                 log.exception("connector activity report dropped host=%s", host_id)
+            # Already-redacted executor prose. Invalid rows are skipped. A store
+            # error still fails the sync so the device retries the same lines.
+            self._accept_narrations(host_id, body.get("narrations"))
             try:
                 device = self.store.get("device", host_id)
             except Fault:
