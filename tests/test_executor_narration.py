@@ -17,12 +17,13 @@ from pathlib import Path
 from unittest.mock import patch
 
 from test_bot_runtime import config
-from pangpang import runner
+from pangpang import history, runner
 from pangpang.connector import Connector
 from pangpang.context import _frame
 from pangpang.execution import ACP, CLAUDE_STREAM_JSON, CODEX_APP_SERVER
 from pangpang.runtime import Runtime
 from pangpang.service import Service
+from pangpang.store import Fault
 from pangpang.vault import Vault
 
 
@@ -119,6 +120,26 @@ class NarrationTests(unittest.TestCase):
         runner.publish_executor_prose(directory, hold, [SECRET], seq)
         self.assertEqual(len(runner.read_narration(directory)), 1)
         self.assertNotIn(SECRET, (directory / runner.NARRATION_FILE).read_text(encoding="utf-8"))
+
+    def test_a_secret_that_crosses_the_chat_byte_cap_is_redacted(self):
+        # The chat cap sits inside the secret when this prefix is 15990 bytes.
+        body = ("A" * 15990) + SECRET + " END"
+        parts = runner.split_prose(body)
+        self.assertGreater(len(parts), 1)
+        self.assertFalse(any(SECRET in part for part in parts))
+        # Redacting each cut piece in isolation leaves the split secret intact.
+        self.assertIn(SECRET, "".join(runner.redact_prose(part, [SECRET]) for part in parts))
+        directory = Path(tempfile.mkdtemp())
+        self.addCleanup(lambda: __import__("shutil").rmtree(directory, ignore_errors=True))
+        hold = runner.Narration()
+        hold.feed(CLAUDE_STREAM_JSON, _assistant(body))
+        runner.publish_executor_prose(directory, hold, [SECRET], [0])
+        rows = runner.read_narration(directory)
+        self.assertTrue(rows)
+        raw = (directory / runner.NARRATION_FILE).read_text(encoding="utf-8")
+        self.assertNotIn(SECRET, raw)
+        self.assertTrue(any("[REDACTED]" in row["text"] for row in rows))
+        self.assertNotIn(SECRET, "".join(row["text"] for row in rows))
 
 
 def _work(app, key):
@@ -230,6 +251,35 @@ class DeliveryTests(unittest.TestCase):
         self.assertGreater(len(messages), 1)
         self.assertTrue(all(len(row["content"].encode()) <= runner.NARRATION_TEXT_LIMIT for row in messages))
         self.assertFalse(self.app.commit_executor_narration(self.task, [{"seq": 1, "text": body}]))
+
+    def test_history_and_evidence_reject_executor_prose(self):
+        marker = "unique-narration-deadline-token"
+        self.assertTrue(self.app.commit_executor_narration(
+            self.task, [{"seq": 1, "text": "The notes mention a " + marker + "."}]))
+        messages = [row for row in self.app.store.find("message", work_id=self.sent["work_id"])
+                    if row.get("executor") is True]
+        self.assertEqual(len(messages), 1)
+        mid = messages[0]["id"]
+        # Chat and sourced continuity still carry the text.
+        frame = _frame(messages[0], self.sent["work_id"])
+        self.assertIn(marker, frame["content"])
+        self.assertNotIn("evidence_ref", frame)
+        excerpt = history.excerpt(messages[0])
+        self.assertIn(marker, excerpt["excerpt"])
+        self.assertTrue(excerpt.get("executor"))
+        self.assertNotIn("evidence_ref", excerpt)
+        hits = history.search(self.app.store, "bot-main", marker,
+                              work_id=self.sent["work_id"])["hits"]
+        self.assertNotIn(mid, [row.get("evidence_ref") for row in hits])
+        self.assertFalse(hits)
+        with self.assertRaises(Fault) as raised:
+            self.app.read_evidence("bot-main", mid, self.app.store.get("work", self.sent["work_id"]))
+        self.assertEqual(raised.exception.code, "evidence_forbidden")
+        with self.assertRaises(Fault) as raised:
+            self.app.checkpoint_work("bot-main", self.sent["work_id"], {"evidence_refs": [mid]})
+        self.assertEqual(raised.exception.code, "evidence_forbidden")
+        work = self.app.store.get("work", self.sent["work_id"])
+        self.assertNotIn(mid, (work.get("checkpoint") or {}).get("evidence_refs") or [])
 
 
 class ConnectorNarrationTests(unittest.TestCase):
@@ -512,3 +562,58 @@ class ConnectorReportTests(unittest.TestCase):
         activity = bodies[0]["activities"]
         self.assertTrue(activity)
         self.assertNotIn("I am reading the file.", json.dumps(activity))
+
+    def test_receipt_ack_still_delivers_prose_past_the_batch_cap(self):
+        execution_id = "exec-" + "ef" * 16
+        task = {"execution_id": execution_id, "cwd": str(self.root), "status": "succeeded",
+                "host_id": self.connector.host_id}
+        self.connector.store.put("local_run", {
+            "id": execution_id, "task": task, "status": "report",
+            "receipt": {"execution_id": execution_id, "status": "succeeded"}, "created": 1})
+        host = self.connector.execution.hosts[self.connector.host_id]
+        directory = Path(self.connector.execution.directory(host, execution_id))
+        directory.mkdir(parents=True)
+        lines = ["Closed paragraph %d." % (i + 1) for i in range(runner.NARRATION_REPORT_LIMIT + 1)]
+        for seq, line in enumerate(lines, start=1):
+            self.assertTrue(runner.append_narration(directory, seq, line))
+        bodies = []
+
+        def capture(body):
+            bodies.append(body)
+            return {"commands": [], "ack": [], "receipt_ack": [execution_id]}
+
+        self.connector.request = capture
+        self.connector.tick()
+        self.assertEqual(len(bodies[0]["narrations"]), runner.NARRATION_REPORT_LIMIT)
+        self.assertEqual([row["seq"] for row in bodies[0]["narrations"]],
+                         list(range(1, runner.NARRATION_REPORT_LIMIT + 1)))
+        self.assertIn({"execution_id": execution_id, "status": "succeeded"},
+                      bodies[0]["receipts"])
+        run = self.connector.store.get("local_run", execution_id)
+        self.assertEqual(run["status"], "acknowledged")
+        self.assertTrue(run.get("narration_pending"))
+
+        # A restarted connector resumes after the persisted cursor, delivers
+        # the remaining line, and does not upload the already-accepted ones.
+        data = self.connector.data
+        config = self.connector.config
+        self.connector.close()
+        restarted = Connector(config, data)
+        self.addCleanup(restarted.close)
+        replay = []
+
+        def capture_again(body):
+            replay.append(body)
+            return {"commands": [], "ack": [], "receipt_ack": [execution_id]}
+
+        restarted.request = capture_again
+        restarted.tick()
+        self.assertEqual([row["text"] for row in replay[0]["narrations"]], [lines[-1]])
+        self.assertEqual(replay[0]["narrations"][0]["seq"], runner.NARRATION_REPORT_LIMIT + 1)
+        run = restarted.store.get("local_run", execution_id)
+        self.assertEqual(run["status"], "acknowledged")
+        self.assertFalse(run.get("narration_pending"))
+        restarted.tick()
+        self.assertEqual(replay[1]["narrations"], [])
+        delivered = [row["text"] for row in bodies[0]["narrations"] + replay[0]["narrations"]]
+        self.assertEqual(delivered, lines)

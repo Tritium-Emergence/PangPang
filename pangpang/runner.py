@@ -3014,7 +3014,14 @@ class Narration:
         self._emit(text)
 
     def _emit(self, text):
-        self.ready.extend(split_prose(text))
+        # Do not cut to the chat byte cap here. A secret that sits on that
+        # cut is only visible to the redactor when the complete unit is fed
+        # first; publish_executor_prose redacts, then splits.
+        if not isinstance(text, str):
+            return
+        text = text.strip()
+        if text:
+            self.ready.append(text)
 
     def take(self):
         """Complete units ready to store. An open ACP paragraph stays held."""
@@ -3086,7 +3093,11 @@ def read_narration(directory):
 
 
 def publish_executor_prose(directory, narration, secrets, seq_box):
-    """Write complete prose the hold has released. The open hold stays unwritten."""
+    """Write complete prose the hold has released. The open hold stays unwritten.
+
+    Redact each released unit in full, then cut to the chat byte cap, so a
+    secret that straddles that cap is still replaced.
+    """
     try:
         for piece in narration.take():
             clean = redact_prose(piece, secrets)

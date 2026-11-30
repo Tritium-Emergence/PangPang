@@ -1284,6 +1284,9 @@ class Service:
                 item = self.store.get(kind, reference)
                 if item.get("bot_id", item.get("owner_bot_id")) != bot_id and reference not in (work or {}).get("refs", []):
                     raise Fault("evidence_forbidden", 403)
+                if kind == "message" and item.get("executor") is True:
+                    raise Fault("evidence_forbidden", 403,
+                                advice="执行器中途正文是对话连续性，不能作为证据引用。")
                 return kind, item
             except Fault as error:
                 if error.status != 404:
