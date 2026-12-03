@@ -5224,6 +5224,26 @@ class Service:
             ids = []
         return tuple(sorted(ids))
 
+    def _placement_artifact(self, artifact):
+        """Ingress uploads and their device copies do not pin execution affinity."""
+        current = artifact
+        seen = set()
+        while isinstance(current, dict):
+            if portable_upload(current):
+                return True
+            ident = current.get("id")
+            if ident in seen:
+                return False
+            seen.add(ident)
+            source = current.get("source")
+            if not isinstance(source, str) or not source:
+                return False
+            try:
+                current = self.store.get("artifact", source)
+            except Fault:
+                return False
+        return False
+
     def _route_affinity(self, work, acting_bot_id=None):
         """Host, installation and directory already used by this Work.
 
@@ -5236,7 +5256,8 @@ class Service:
             return None
         tasks = [t for t in self._all("task", work_id=work_id) if self._task_executed(t)]
         artifacts = [a for a in self._all("artifact", work_id=work_id)
-                     if isinstance(a, dict) and a.get("host_id")]
+                     if isinstance(a, dict) and a.get("host_id")
+                     and not self._placement_artifact(a)]
         if project_room.is_room_work(work) and acting_bot_id:
             tasks = [t for t in tasks if project_room.task_principal(t) == acting_bot_id]
             artifacts = [a for a in artifacts
@@ -6751,7 +6772,7 @@ class Service:
                 or hashlib.sha256(raw).hexdigest() != artifact["digest"]):
             raise Fault("transfer_digest_mismatch")
         placed = dict(info, id=uid("artifact"), owner_bot_id=artifact["owner_bot_id"],
-                      host_id=host_id, work_id=None, source=artifact["id"],
+                      host_id=host_id, work_id=artifact.get("work_id"), source=artifact["id"],
                       name=Path(info["path"]).name, size=len(raw))
         placed = self.store.put("artifact", placed)
         log.info("delivered upload %s to host %s as %s", artifact["id"], host_id, placed["id"])

@@ -1176,6 +1176,96 @@ class ProjectRoomTests(unittest.TestCase):
         self.assertEqual(caught.exception.code, "project_forbidden")
 
 
+    def test_room_upload_delivery_keeps_scope_and_does_not_pin_affinity(self):
+        import base64, sys, time, tempfile
+        from pangpang import runner
+        from pangpang.service import Service, portable_upload
+        from pangpang.store import assert_no_txn_io
+        from test_bot_runtime import config
+
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        base = Path(tmp.name)
+        local_root, device_root = base / "local-ws", base / "device-ws"
+        local_root.mkdir()
+        device_root.mkdir()
+        cfg = config(local_root)
+        cfg["hosts"].append({
+            "id": "device", "name": "lab-device", "transport": "connector", "os": "Linux",
+            "allowed_roots": [str(device_root)], "execution_level": "L0",
+            "credential_env": "TEST_DEVICE_KEY",
+        })
+        cfg["installations"].append({
+            "id": "worker-device", "host_id": "device", "adapter": "codex", "priority": 1,
+            "argv": [sys.executable, "-c", "import sys; sys.stdin.read()"],
+            "probe_argv": [sys.executable, "--version"],
+            "cwd": str(device_root), "risk": "write",
+        })
+        app = Service(cfg, base / "data")
+        self.addCleanup(app.store.close)
+        app.store.put("device", {"id": "device"})
+        app.broker._last_seen["device"] = time.time()
+        app.store.put("probe", {
+            "id": "worker-device", "available": True,
+            "supervision": "linux-cgroup-cooperative", "at": time.time(),
+        })
+        receives = []
+
+        def receive(host_id, action, payload):
+            assert_no_txn_io("broker.request")
+            self.assertEqual((host_id, action, payload.get("action")), ("device", "file", "receive"))
+            receives.append(payload)
+            return runner.receive_file({
+                "path": payload["path"], "data": payload["data"],
+                "allowed_roots": [str(device_root)],
+            })
+
+        app.broker.request = receive
+        lead = "bot-main"
+        project = app.create_project(lead, {
+            "title": "室密件", "goal": "室密件目标", "member_bot_ids": [lead],
+        })
+        sent = app.send_project(project["id"], {"text": "开始讨论"}, "room-upload-start")
+        work = app.store.get("work", sent["work_id"])
+        raw = b"confidential-room-doc"
+        original = app.upload_file(lead, {
+            "host_id": "local", "name": "secret.txt",
+            "data": base64.b64encode(raw).decode(),
+            "project_id": project["id"],
+        })
+        self.assertEqual(original.get("work_id"), work["id"])
+        self.assertTrue(portable_upload(original))
+        self.assertIsNone(app._route_affinity(work, lead))
+
+        submitted = app.submit_task(lead, work["id"], {
+            "prompt": "阅读附件", "artifact_refs": [original["id"]],
+        })
+        task = app.store.get("task", submitted["task_id"])
+        self.assertEqual(task["installation_id"], "worker-device")
+        self.assertEqual(task["host_id"], "device")
+        self.assertEqual(len(task["inputs"]), 1)
+        placed_id = task["inputs"][0]["artifact_id"]
+        self.assertNotEqual(placed_id, original["id"])
+        placed = app.store.get("artifact", placed_id)
+        self.assertEqual(placed.get("work_id"), work["id"])
+        self.assertEqual(placed.get("source"), original["id"])
+        self.assertEqual(receives and Path(task["inputs"][0]["path"]).read_bytes(), raw)
+
+        private = app.send(lead, {"text": "私聊"}, "room-upload-private")
+        private_work = app.store.get("work", private["work_id"])
+        private_turn = app.store.get("turn", private["turn_id"])
+        catalog = Runtime(app).invoke(private_turn, "catalog", {})
+        visible = {row.get("id") for row in catalog.get("recent_artifacts") or []}
+        self.assertNotIn(original["id"], visible)
+        self.assertNotIn(placed_id, visible)
+        for artifact_id in (original["id"], placed_id):
+            with self.assertRaises(Fault) as caught:
+                app.read_evidence(lead, artifact_id, private_work)
+            self.assertEqual(caught.exception.code, "evidence_forbidden")
+        self.assertEqual(app.evidence(lead, original["id"], work)["id"], original["id"])
+        self.assertEqual(app.evidence(lead, placed_id, work)["id"], placed_id)
+
+
 
 if __name__ == "__main__":
     unittest.main()
