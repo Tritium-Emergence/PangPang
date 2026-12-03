@@ -949,7 +949,8 @@ class Runtime:
                                        "priority": service._route_priority(e),
                                        "discovered": bool(self._discovered(e["id"]))} for e in service.execution.installations.values()],
                     "devices": [{"id": d["id"], "online": d["online"], "revoked": d.get("revoked", False)} for d in service.broker.devices()],
-                    "projects": [model_project_view(p) for p in self.store.find("project", owner_bot_id=bot_id)],
+                    "projects": [model_project_view(p) for p in self.store.find("project", owner_bot_id=bot_id)
+                                 if not project_room.is_room_project(p)],
                     "routines": [{"id": r["id"], "owner_bot_id": r["owner_bot_id"], "instruction": r.get("instruction"),
                                   "schedule": r.get("schedule"), "active": r.get("active"), "next_run_at": r.get("next_run_at"), "last_run_at": r.get("last_run_at")}
                                  for r in self.store.find("routine") if r["owner_bot_id"] == bot_id or service.bot(bot_id)["kind"] == "main"],

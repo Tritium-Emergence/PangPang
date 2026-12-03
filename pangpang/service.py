@@ -5,6 +5,7 @@ import copy
 import errno
 import hashlib
 import json
+import re
 import os
 import platform
 import shutil
@@ -1547,18 +1548,8 @@ class Service:
         # Each user permission reply is routed to the one member it uniquely
         # names. Other members' replies stay unconsumed. An ambiguous decision
         # is held rather than given to the lead, who cannot approve for anyone.
-        asks = self._permission_asks(work) if has_user else {}
-
         def user_dest(message):
-            content = message.get("content")
-            if not isinstance(content, str):
-                return lead
-            target = self._permission_actor(work, content)
-            if target:
-                return target
-            if asks and runner.classify_permission_utterance(content) is not None:
-                return None
-            return lead
+            return self._user_permission_dest(work, message, lead)
 
         permission_hold = False
         if has_user:
@@ -1650,6 +1641,55 @@ class Service:
                 return raw
         return request_id
 
+    def _user_permission_dest(self, work, message, lead):
+        """Route one user message, freezing the first permission classification."""
+        if message.get("permission_hold"):
+            return None
+        stored = message.get("permission_actor")
+        if stored:
+            return stored
+        content = message.get("content")
+        if not isinstance(content, str):
+            return lead
+        target, entry, permission_like = self._permission_route(work, content)
+        if target:
+            message["permission_actor"] = target
+            if entry:
+                message["permission_request_id"] = entry["request_id"]
+                message["permission_selector"] = entry["selector"]
+            self.store.put("message", message)
+            return target
+        if permission_like:
+            message["permission_hold"] = True
+            self.store.put("message", message)
+            return None
+        return lead
+
+    def _permission_route(self, work, content):
+        """Current-prompt routing: (actor, matched entry, permission-like)."""
+        asks = self._permission_asks(work)
+        like = runner.classify_permission_utterance(content) is not None
+        if not asks:
+            return None, None, like
+        target = self._permission_actor(work, content)
+        if not target:
+            return None, None, like
+        entries = [entry for entry in self._permission_prompt_index(work)
+                   if entry["principal"] == target]
+        tokens = set(re.findall(r"[A-Za-z0-9_-]+", content or ""))
+        raw_counts = {}
+        for entry in self._permission_prompt_index(work):
+            raw_counts[entry["request_id"]] = raw_counts.get(entry["request_id"], 0) + 1
+        matched = []
+        for entry in entries:
+            aliases = {entry["selector"]}
+            if raw_counts.get(entry["request_id"]) == 1:
+                aliases.add(entry["request_id"])
+            if aliases & tokens:
+                matched.append(entry)
+        entry = matched[0] if len(matched) == 1 else (entries[0] if len(entries) == 1 else None)
+        return target, entry, True
+
     def _permission_actor(self, work, utterance=None):
         """The principal uniquely identified by open permission prompts, or None."""
         asks = self._permission_asks(work)
@@ -1657,7 +1697,6 @@ class Service:
             return None
         if len(asks) == 1:
             return next(iter(asks))
-        import re
         tokens = set(re.findall(r"[A-Za-z0-9_-]+", utterance or ""))
         matched = {principal for principal, ids in asks.items() if ids & tokens}
         return matched.pop() if len(matched) == 1 else None
@@ -3325,6 +3364,9 @@ class Service:
             if utterance is None:
                 return {"error": "permission_undecided",
                         "advice": "这一轮没有用户原话。未写入许可，不会默认允许。"}
+            if utterance.get("permission_hold"):
+                return {"error": "permission_undecided",
+                        "advice": "这条许可回复当时不唯一，需要用户再明确一次。未写入，不会默认允许。"}
             requested = body.get("decision")
             request_id = self._raw_permission_request_id(task, body.get("request_id"))
             selector = project_room.permission_public_id(task, request_id)
@@ -3336,6 +3378,10 @@ class Service:
             if classified is None or classified != requested:
                 return {"error": "permission_undecided",
                         "advice": "用户没有明确同意或拒绝这条许可。未写入，不会默认允许。"}
+            bound_raw = utterance.get("permission_request_id")
+            if bound_raw and str(bound_raw) != str(request_id):
+                return {"error": "permission_undecided",
+                        "advice": "这条许可回复当时指向另一项请求。未写入，不会默认允许。"}
             plan = {"host_id": task["host_id"], "execution_id": task["execution_id"],
                     "dep_id": dep["id"], "request_id": request_id,
                     "selector": selector,

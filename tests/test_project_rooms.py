@@ -456,6 +456,15 @@ class ProjectRoomTests(unittest.TestCase):
         catalog = Runtime(self.app).invoke(private_turn, "catalog", {})
         self.assertFalse([a for a in catalog["recent_artifacts"] if a["path"] == "room.txt"])
         self.assertNotIn(work["id"], [w["id"] for w in catalog["recent_work"]])
+        projects = catalog.get("projects") or []
+        self.assertNotIn(project["id"], [row.get("id") for row in projects])
+        blob = encode(projects)
+        self.assertNotIn(project["title"], blob)
+        self.assertNotIn(project["goal"], blob)
+        self.assertNotIn(self.member, blob)
+        room_turn = self.app.store.get("turn", sent["turn_id"])
+        room_catalog = Runtime(self.app).invoke(room_turn, "catalog", {})
+        self.assertIn(project["id"], [row.get("id") for row in room_catalog.get("projects") or []])
 
     def test_a_delivered_answer_does_not_close_the_room(self):
         project, work, sent = self._room(members=[self.lead])
@@ -926,6 +935,68 @@ class ProjectRoomTests(unittest.TestCase):
         self.assertEqual(resolved.get("request_id"), "9001")
         self.assertTrue(runner.permission_grants_allow(
             runner.read_permission_rows(dirs[member_task["id"]]), "9001"))
+        self.assertFalse(runner.permission_grants_allow(
+            runner.read_permission_rows(dirs[other_task["id"]]), "9001"))
+
+
+    def test_held_ambiguous_permission_reply_does_not_later_approve_the_remainder(self):
+        from pathlib import Path
+        import time
+        from pangpang import runner
+        other = self.app.create_bot({"name": "助手", "role": "助"})["id"]
+        project, work, sent = self._room(members=[self.lead, self.member, other])
+        first = self.app.store.get("turn", sent["turn_id"])
+        first["status"] = "done"
+        self.app.store.put("turn", first)
+        member_task, member_dep = self._running_member_task(work)
+        other_task, other_dep = self._running_member_task(
+            work, bot_id=other, request_id="9001", created=2)
+        member_sel = project_room.permission_public_id(member_task, "9001")
+        self.app.execution.installations["codex-local"]["adapter"] = "acp"
+        ask = {
+            "id": 9001, "method": "session/request_permission", "title": "run",
+            "options": [
+                {"optionId": "allow-once", "kind": "allow_once"},
+                {"optionId": "allow-always", "kind": "allow_always"},
+                {"optionId": "reject-once", "kind": "reject_once"},
+            ],
+        }
+        dirs = {}
+        for task in (member_task, other_task):
+            host = self.app.execution.hosts[task["host_id"]]
+            directory = Path(self.app.execution.directory(host, task["execution_id"]))
+            directory.mkdir(parents=True, exist_ok=True)
+            runner.append_permission_ask(directory, ask)
+            dirs[task["id"]] = directory
+            self.assertTrue(self.app.announce_permission_prompts(task))
+        time.sleep(0.01)
+
+        held = self.app.send_project(project["id"], {"text": "同意 9001"}, uid("key"))
+        self.assertIsNone(held.get("turn_id"))
+        held_msg = [m for m in self.app.store.find("message", work_id=work["id"])
+                    if m.get("content") == "同意 9001"][-1]
+        self.assertTrue(held_msg.get("permission_hold"))
+        self.assertFalse(held_msg.get("consumed_by_turn_id"))
+
+        named = self.app.send_project(project["id"], {"text": "同意 " + member_sel}, uid("key"))
+        turn = self.app.store.get("turn", named["turn_id"])
+        self.assertEqual(turn["acting_bot_id"], self.member)
+        resolved = self.app.resolve_permission(
+            self.member, work["id"],
+            {"dep_id": member_dep["id"], "request_id": member_sel, "decision": "approve"},
+            turn_id=turn["id"])
+        self.assertTrue(resolved.get("resolved"), resolved)
+        member_task = self.app.store.get("task", member_task["id"])
+        member_task["permission_asks"] = []
+        self.app.store.put("task", member_task)
+        turn["status"] = "done"
+        self.app.store.put("turn", turn)
+        follow = self.app.ensure_work_turn(work["id"])
+        held_msg = self.app.store.get("message", held_msg["id"])
+        self.assertTrue(held_msg.get("permission_hold"))
+        self.assertFalse(held_msg.get("consumed_by_turn_id"))
+        if follow:
+            self.assertNotIn(held_msg["id"], follow.get("message_ids") or [])
         self.assertFalse(runner.permission_grants_allow(
             runner.read_permission_rows(dirs[other_task["id"]]), "9001"))
 

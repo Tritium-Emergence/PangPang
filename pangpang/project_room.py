@@ -48,6 +48,15 @@ def is_room_work_id(store, work_id):
         return False
 
 
+def is_room_project(project):
+    """A v1 meeting-room project, including one not yet entered."""
+    if not project:
+        return False
+    if project.get("room_work_id"):
+        return True
+    return "member_bot_ids" in project
+
+
 def acting_id(turn):
     if not turn:
         return None
