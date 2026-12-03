@@ -163,10 +163,7 @@ class Runtime:
             except Fault:
                 work = None
         if project_room.is_room_work(work):
-            hidden.update({"create_bot", "update_bot", "archive_bot", "setup_agent",
-                           "list_executors", "propose_executor", "rename_host",
-                           "delegate", "send_bot_message", "propose_state_patch",
-                           "read_state", "list_routines", "link_work"})
+            hidden.update(project_room.ROOM_FORBIDDEN_TOOLS)
             if project_room.is_lead_turn(turn, work):
                 hidden.discard("nominate_speaker")
         return [t for t in TOOLS if t["function"]["name"] not in hidden]
@@ -811,6 +808,9 @@ class Runtime:
         work = self.store.get("work", turn["work_id"])
         service = self.service
         room = project_room.is_room_work(work)
+        if room and name in project_room.ROOM_FORBIDDEN_TOOLS:
+            raise Fault("room_tool_forbidden", 403,
+                        advice="This capability is not available inside a project room.")
         if name == "nominate_speaker":
             return service.nominate_speaker(
                 bot_id, work["id"], body, turn_id=turn["id"],
@@ -861,6 +861,8 @@ class Runtime:
         if name == "read_work":
             from .history import visible_work
             selected = visible_work(self.store, bot_id, body["work_id"])
+            if not project_room.same_scope(work, selected):
+                raise Fault("work_forbidden", 403)
             from .context import model_work_view, model_dependency_view
             children = [{"id": w["id"], "owner_bot_id": w["owner_bot_id"], "goal": w["goal"], "status": w["status"],
                          "checkpoint": w.get("checkpoint")} for w in self.store.find("work", parent_work_id=selected["id"], newest=True, limit=20)]
@@ -890,16 +892,24 @@ class Runtime:
             # Frozen to this turn's causal snapshot: later inbox messages belong
             # to their own turn and must not be read (or acted on) early.
             as_of = turn_high_water(self.store, turn)
+            target_id = body.get("work_id")
+            if room:
+                target_id = target_id or work["id"]
+            if target_id:
+                if not project_room.same_scope(work, self.store.get("work", target_id)):
+                    raise Fault("work_forbidden", 403)
             if str(body.get("query") or "").strip():
-                return search(self.store, bot_id, body["query"], work_id=body.get("work_id"), as_of=as_of)
-            if body.get("work_id"):
-                return browse(self.store, bot_id, body["work_id"], before=body.get("before"), as_of=as_of)
+                return search(self.store, bot_id, body["query"], work_id=target_id, as_of=as_of)
+            if target_id:
+                return browse(self.store, bot_id, target_id, before=body.get("before"), as_of=as_of)
             raise Fault("query_or_work_id_required", 400)
         if name == "link_work":
             return service.link_work(turn["id"], body["work_id"])
         if name == "web_search":
             return service.web_search(body["query"])
         if name == "checkpoint_work":
+            if not project_room.same_scope(work, self.store.get("work", body["work_id"])):
+                raise Fault("work_forbidden", 403)
             return service.checkpoint_work(bot_id, body["work_id"], body, turn["message_id"])
         if name == "send_bot_message":
             return service.send_bot_message(bot_id, work["id"], body, root_request_id=turn.get("accounted_root_request_id"))
@@ -942,7 +952,8 @@ class Runtime:
                                       for p in self.store.find("bot_proposal", approval_state="pending", limit=100)],
                     "recent_artifacts": [{"id": a["id"], "path": a.get("path"), "host_id": a.get("host_id"),
                                           "digest": a.get("digest"), "size": a.get("size"), "source": a.get("source")}
-                                         for a in self.store.find("artifact", owner_bot_id=bot_id, newest=True, limit=10)],
+                                         for a in self.store.find("artifact", owner_bot_id=bot_id, newest=True, limit=10)
+                                         if not project_room.is_room_work_id(self.store, a.get("work_id"))],
                     "recent_work": [{"id": w["id"], "goal": w["goal"], "status": w["status"], "checkpoint": w.get("checkpoint")}
                                     for w in self.store.find("work", owner_bot_id=bot_id, newest=True, limit=8)
                                     if w.get("status") != "linked" and not project_room.is_room_work(w)]}
@@ -960,7 +971,7 @@ class Runtime:
         if name == "inspect_bot":
             target = service.bot(body["bot_id"])
             result = {"bot": self.bot_view(bot_id, target)}
-            if body["bot_id"] == bot_id:
+            if body["bot_id"] == bot_id and not room:
                 result["state"] = self.store.get("state", bot_id)
             return result
         if name == "delegate":
@@ -988,6 +999,8 @@ class Runtime:
         if name == "inspect_task":
             task = self.store.get("task", body["task_id"])
             if task["owner_bot_id"] != bot_id:
+                raise Fault("task_forbidden", 403)
+            if not project_room.same_scope(work, self.store.get("work", task["work_id"])):
                 raise Fault("task_forbidden", 403)
             # 只回业务字段；route.rejected 等选路内部明细不给模型（实现中间态）。
             view = {k: task[k] for k in ("id", "status", "installation_id", "host_id",

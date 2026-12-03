@@ -370,6 +370,7 @@ def browse(store, bot_id, work_id, *, before=None, as_of=None):
     corrected INTO the Work come as a separate bounded stream (`corrected_in`),
     paged by passing `corrected_in_next` back as `before`."""
     work = visible_work(store, bot_id, work_id)
+    scope = {} if project_room.is_room_work(work) else {"bot_id": bot_id}
     result = {"work_id": work["id"], "notice": NOTICE}
     unknown = False
     anchor = None
@@ -392,13 +393,13 @@ def browse(store, bot_id, work_id, *, before=None, as_of=None):
             return result
     cursor = None
     if anchor is not None:
-        if anchor.get("bot_id") != bot_id or anchor.get("work_id") != work["id"]:
+        if ("bot_id" in scope and anchor.get("bot_id") != bot_id) or anchor.get("work_id") != work["id"]:
             raise Fault("cursor_forbidden", 403)
         cursor = store.keyset("message", before)
     page, more, last = [], False, None
     for _ in range(BROWSE_PAGES): # later-than-turn rows only occupy the newest end
         rows, cursor = store.find_page("message", cursor=cursor, limit=MAX_HITS + 1, newest=True,
-                                       work_id=work["id"], bot_id=bot_id)
+                                       work_id=work["id"], **scope)
         for m in rows:
             if len(page) >= MAX_HITS:
                 more = True
@@ -433,7 +434,8 @@ def browse(store, bot_id, work_id, *, before=None, as_of=None):
     return result
 
 
-def compacted_history(store, bot_id, work_id, window, shown_ids, hidden_ids=frozenset(), as_of=None):
+def compacted_history(store, bot_id, work_id, window, shown_ids, hidden_ids=frozenset(), as_of=None,
+                      room=False):
     """Deterministic digest of one Work's history that is outside the active
     context. `window` is the newest rows the projection fetched for this Work
     (storage order); `shown_ids` are the messages placed in context; `hidden_ids`
@@ -446,20 +448,21 @@ def compacted_history(store, bot_id, work_id, window, shown_ids, hidden_ids=froz
     text is never re-exposed here. Pure reads over indexed columns; nothing is
     written, so the same stored rows always yield the same view.
     """
-    total = store.count("message", work_id=work_id, bot_id=bot_id)
+    scope = {} if room else {"bot_id": bot_id}
+    total = store.count("message", work_id=work_id, **scope)
     window_ids = {m["id"] for m in window}
     shown = sum(1 for m in window if m["id"] in shown_ids)
     skipped = [m["id"] for m in window if m["id"] not in shown_ids and m["id"] not in hidden_ids]
     hidden = sum(1 for m in window if m["id"] not in shown_ids and m["id"] in hidden_ids)
     older_exist = total > len(window)
     cursor = window[-1]["id"] if window and older_exist else None
-    anchors = [m for m in store.find("message", bot_id=bot_id, work_id=work_id, limit=ANCHORS)
+    anchors = [m for m in store.find("message", work_id=work_id, limit=ANCHORS, **scope)
                if m["id"] not in window_ids and m["id"] not in hidden_ids]
     older = []
     if cursor:
         older, _ = store.find_page("message", cursor=store.keyset("message", cursor),
                                    limit=LATEST_OMITTED + ANCHORS, newest=True,
-                                   work_id=work_id, bot_id=bot_id)
+                                   work_id=work_id, **scope)
     seen = {m["id"] for m in anchors} | set(hidden_ids)
     older = [m for m in older if m["id"] not in seen][:LATEST_OMITTED]
     # Excerpts outside the window pass the same effective-history check: a

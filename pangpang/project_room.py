@@ -39,6 +39,15 @@ def is_room_work(work):
     return bool(work) and work.get("room") is True
 
 
+def is_room_work_id(store, work_id):
+    if not work_id:
+        return False
+    try:
+        return is_room_work(store.get("work", work_id))
+    except Fault:
+        return False
+
+
 def acting_id(turn):
     if not turn:
         return None
@@ -72,7 +81,7 @@ def room_closed(service, work, project=None):
     if not work:
         return True
     if work.get("cancel_requested") or work.get("status") in {
-            "cancelled", "failed", "linked", "delivered"}:
+            "cancelled", "failed", "linked"}:
         return True
     if project is None and work.get("project_id"):
         try:
@@ -145,23 +154,26 @@ def may_act_on_work(bot_id, work, project=None):
     return False
 
 
+def same_scope(current, target):
+    """A room turn reaches only its own room; a 1:1 turn never reaches a room."""
+    if not current or not target:
+        return False
+    if is_room_work(current):
+        return target.get("id") == current.get("id")
+    return not is_room_work(target)
+
+
+ROOM_FORBIDDEN_TOOLS = frozenset({
+    "create_bot", "update_bot", "archive_bot", "setup_agent",
+    "list_executors", "propose_executor", "rename_host",
+    "delegate", "send_bot_message", "propose_state_patch",
+    "read_state", "list_routines", "link_work",
+    "create_routine", "update_routine", "pause_routine",
+    "resume_routine", "run_routine_now"})
+
+
 def task_principal(task):
     """The Bot that submitted a task is the authority principal for it."""
     if not task:
         return None
     return task.get("acting_bot_id") or task.get("owner_bot_id")
-
-
-def room_artifact_allowed(artifact, work, *, source):
-    """User attach may bring an external artifact in. A bot may only cite
-    artifacts that already belong to this room or this project."""
-    if not is_room_work(work):
-        return True
-    if source == "user":
-        return True
-    if not artifact:
-        return False
-    if artifact.get("work_id") == work.get("id"):
-        return True
-    project_id = work.get("project_id")
-    return bool(project_id) and artifact.get("project_id") == project_id

@@ -258,7 +258,7 @@ class ProjectRoomTests(unittest.TestCase):
         self.assertEqual(queued[-1]["acting_bot_id"], self.member)
         self.assertEqual(queued[-1]["bot_id"], self.member)
 
-    def test_user_can_attach_and_lead_cannot_pull_one_to_one_artifact(self):
+    def test_user_attach_is_the_only_way_a_private_artifact_enters_a_room(self):
         project, work, sent = self._room()
         private = self.app.store.put("artifact", {
             "id": uid("artifact"), "owner_bot_id": self.lead, "work_id": "work-private",
@@ -272,23 +272,50 @@ class ProjectRoomTests(unittest.TestCase):
         }, "user-attach")
         work = self.app.store.get("work", attached["work_id"])
         self.assertIn(private["id"], work["refs"])
-        artifact = self.app.store.get("artifact", private["id"])
-        self.assertEqual(artifact["project_id"], project["id"])
         self.assertEqual(self.app.evidence(self.lead, private["id"], work)["id"], private["id"])
+        # The source record is not relabelled by the attach.
+        self.assertNotIn("project_id", self.app.store.get("artifact", private["id"]))
 
-    def test_room_native_artifacts_carry_project_id(self):
+    def test_attach_to_a_second_room_does_not_revoke_the_first(self):
+        project_a, work_a, _ = self._room()
+        project_b = self._project(members=[self.lead, self.member], title="B")
+        sent_b = self.app.send_project(project_b["id"], {"text": "开始"}, uid("key"))
+        shared = self.app.store.put("artifact", {
+            "id": uid("artifact"), "owner_bot_id": self.lead, "work_id": "work-private",
+            "path": "shared.txt", "digest": "abc", "size": 3,
+        })
+        self.app.send_project(project_a["id"], {"text": "A", "refs": [shared["id"]]}, uid("key"))
+        self.app.send_project(project_b["id"], {"text": "B", "refs": [shared["id"]]}, uid("key"))
+        work_a = self.app.store.get("work", work_a["id"])
+        work_b = self.app.store.get("work", sent_b["work_id"])
+        self.assertEqual(self.app.evidence(self.lead, shared["id"], work_a)["id"], shared["id"])
+        self.assertEqual(self.app.evidence(self.lead, shared["id"], work_b)["id"], shared["id"])
+
+    def test_room_evidence_scope_is_native_records_or_user_refs_only(self):
         project, work, sent = self._room()
-        task = {"id": uid("task"), "work_id": work["id"], "owner_bot_id": self.member,
-                "acting_bot_id": self.member, "host_id": "local",
-                "status": "succeeded", "execution_id": uid("exec")}
-        stored = dict({"path": "out.txt", "digest": "d", "size": 1},
-                      id=uid("artifact"), host_id="local",
-                      owner_bot_id=task["owner_bot_id"], task_id=task["id"],
-                      work_id=task["work_id"], acting_bot_id=task["acting_bot_id"],
-                      project_id=work["project_id"])
-        artifact = self.app.store.put("artifact", stored)
-        self.assertEqual(artifact["project_id"], project["id"])
-        self.assertTrue(project_room.room_artifact_allowed(artifact, work, source="bot"))
+        native = self.app.store.put("artifact", {
+            "id": uid("artifact"), "owner_bot_id": self.member, "work_id": work["id"],
+            "path": "out.txt", "digest": "d", "size": 1})
+        self.assertEqual(self.app.evidence(self.member, native["id"], work)["id"], native["id"])
+        # A legacy grouping tag is not consent to disclose a Work's artifact.
+        grouped = self.app.store.put("artifact", {
+            "id": uid("artifact"), "owner_bot_id": self.member, "work_id": "work-old",
+            "project_id": project["id"], "path": "old.txt", "digest": "d", "size": 1})
+        private_message = self.app.store.put("message", {
+            "id": uid("msg"), "bot_id": self.member, "work_id": "work-private",
+            "kind": "user", "from": "user", "content": "private note", "created": 1})
+        for reference in (grouped["id"], private_message["id"]):
+            with self.assertRaises(Fault) as caught:
+                self.app.evidence(self.member, reference, work)
+            self.assertEqual(caught.exception.code, "evidence_forbidden")
+        # And a 1:1 Work cannot cite what happened in a room.
+        one_to_one = self.app.send(self.member, {"text": "私聊"}, uid("key"))
+        private_work = self.app.store.get("work", one_to_one["work_id"])
+        room_message = next(m for m in self.app.store.find("message", work_id=work["id"]))
+        for reference in (native["id"], room_message["id"]):
+            with self.assertRaises(Fault) as caught:
+                self.app.evidence(self.lead, reference, private_work)
+            self.assertEqual(caught.exception.code, "evidence_forbidden")
 
     def test_cancelled_or_departed_lead_does_not_keep_nominating(self):
         project, work, sent = self._room()
@@ -355,6 +382,259 @@ class ProjectRoomTests(unittest.TestCase):
                 turn_id=lead_turn["id"],
                 root_request_id=lead_turn.get("accounted_root_request_id"))
         self.assertEqual(caught.exception.code, "project_forbidden")
+
+    # --- scope, lifecycle and delivery regressions -------------------------
+
+    def _room_turn(self, actor=None):
+        """A room Planner turn for `actor` (default: the nominated member)."""
+        project, work, sent = self._room()
+        if (actor or self.member) == self.lead:
+            return project, work, self.app.store.get("turn", sent["turn_id"])
+        _, nxt = self._nominate(project, work, sent)
+        return project, work, nxt
+
+    def test_room_tools_cannot_reach_one_to_one_or_other_rooms(self):
+        project, work, turn = self._room_turn()
+        rt = Runtime(self.app)
+        private_send = self.app.send(self.member, {"text": "私聊口令橙子"}, uid("key"))
+        private_turn = self.app.store.get("turn", private_send["turn_id"])
+        private_work_id = private_send["work_id"]
+        other_project = self._project(members=[self.lead, self.member], title="Other")
+        other_sent = self.app.send_project(other_project["id"], {"text": "别的房间口令"}, uid("key"))
+
+        # No work_id: a room search is the room, never the member's 1:1 history.
+        found = rt.invoke(turn, "search_history", {"query": "橙子"})
+        self.assertEqual(found["hits"], [])
+        for target in (private_work_id, other_sent["work_id"]):
+            for tool, body in (("search_history", {"query": "口令", "work_id": target}),
+                               ("search_history", {"work_id": target}),
+                               ("read_work", {"work_id": target}),
+                               ("checkpoint_work", {"work_id": target, "summary": "x"})):
+                with self.assertRaises(Fault) as caught:
+                    rt.invoke(turn, tool, body)
+                self.assertEqual(caught.exception.code, "work_forbidden", (tool, target))
+        # The reverse direction: a 1:1 turn cannot name a room.
+        for tool, body in (("search_history", {"query": "开始", "work_id": work["id"]}),
+                           ("read_work", {"work_id": work["id"]}),
+                           ("checkpoint_work", {"work_id": work["id"], "summary": "x"})):
+            with self.assertRaises(Fault) as caught:
+                rt.invoke(private_turn, tool, body)
+            self.assertEqual(caught.exception.code, "work_forbidden", tool)
+        # Personal state is not returned to a room turn.
+        self.assertNotIn("state", rt.invoke(turn, "inspect_bot", {"bot_id": self.member}))
+        self.assertIn("state", rt.invoke(private_turn, "inspect_bot", {"bot_id": self.member}))
+        # A 1:1 index and catalog do not list the room.
+        task_in_room = self.app.store.put("task", {
+            "id": uid("task"), "work_id": work["id"], "owner_bot_id": self.lead,
+            "acting_bot_id": self.lead, "status": "running", "created": 1})
+        lead_private = self.app.send(self.lead, {"text": "lead private"}, uid("key"))
+        lead_turn = self.app.store.get("turn", lead_private["turn_id"])
+        with self.assertRaises(Fault) as caught:
+            rt.invoke(lead_turn, "inspect_task", {"task_id": task_in_room["id"]})
+        self.assertEqual(caught.exception.code, "task_forbidden")
+
+    def test_room_turns_cannot_touch_routines_or_personal_tools(self):
+        project, work, turn = self._room_turn()
+        rt = Runtime(self.app)
+        offered = {t["function"]["name"] for t in rt.tools_for(turn)}
+        for name in ("create_routine", "update_routine", "pause_routine", "resume_routine",
+                     "run_routine_now", "list_routines", "read_state", "propose_state_patch"):
+            self.assertNotIn(name, offered)
+            with self.assertRaises(Fault) as caught:
+                rt.invoke(turn, name, {"routine_id": "routine-x"})
+            self.assertEqual(caught.exception.code, "room_tool_forbidden", name)
+
+    def test_private_context_does_not_list_the_room(self):
+        project, work, sent = self._room()
+        self.app.store.put("artifact", {
+            "id": uid("artifact"), "owner_bot_id": self.lead, "work_id": work["id"],
+            "path": "room.txt", "digest": "d", "size": 1})
+        private_send = self.app.send(self.lead, {"text": "私聊"}, uid("key"))
+        private_turn = self.app.store.get("turn", private_send["turn_id"])
+        packet = projection(self.app, private_turn)[0]["content"]
+        self.assertNotIn(work["id"], packet)
+        catalog = Runtime(self.app).invoke(private_turn, "catalog", {})
+        self.assertFalse([a for a in catalog["recent_artifacts"] if a["path"] == "room.txt"])
+        self.assertNotIn(work["id"], [w["id"] for w in catalog["recent_work"]])
+
+    def test_a_delivered_answer_does_not_close_the_room(self):
+        project, work, sent = self._room(members=[self.lead])
+        turn = self.app.store.get("turn", sent["turn_id"])
+        turn["status"] = "running"
+        self.app.store.put("turn", turn)
+        self.app.finish_turn(turn, "第一个回答")
+        self.assertEqual(self.app.store.get("work", work["id"])["status"], "delivered")
+        again = self.app.send_project(project["id"], {"text": "继续追问"}, uid("key"))
+        self.assertEqual(again["work_id"], work["id"])
+        self.assertTrue(again["turn_id"])
+        self.assertEqual(self.app.store.get("project", project["id"])["room_work_id"], work["id"])
+        self.assertEqual(self.app.store.get("work", work["id"])["status"], "active")
+
+    def test_private_history_is_newest_first_page_and_skips_rooms(self):
+        for index in range(250):
+            self.app.store.put("message", {
+                "id": uid("msg"), "bot_id": self.lead, "kind": "user", "from": "user",
+                "content": "p%03d" % index, "created": index})
+        project, work, sent = self._room()  # room rows are newer than every private row
+        page = self.app.list_bot_messages(self.lead)
+        self.assertEqual(len(page), 200)
+        self.assertEqual([m["content"] for m in (page[0], page[-1])], ["p050", "p249"])
+        older = self.app.list_bot_messages(self.lead, offset=200)
+        self.assertEqual([m["content"] for m in (older[0], older[-1])], ["p000", "p049"])
+        self.assertFalse(any(m.get("work_id") == work["id"] for m in page + older))
+
+    def test_room_history_paging_and_compaction_include_every_speaker(self):
+        from pangpang.history import browse, compacted_history
+        project, work, sent = self._room()
+        for index in range(40):
+            speaker = (self.lead, self.member, "user")[index % 3]
+            self.app.store.put("message", {
+                "id": uid("msg"), "bot_id": self.lead, "work_id": work["id"],
+                "kind": "user" if speaker == "user" else "assistant", "from": speaker,
+                "content": "r%02d" % index, "created": 1000 + index})
+        page = browse(self.app.store, self.member, work["id"])
+        self.assertEqual({m["from"] for m in page["messages"]}, {self.lead, self.member, "user"})
+        older = browse(self.app.store, self.member, work["id"], before=page["next_before"])
+        self.assertTrue(older["messages"])
+        rows = self.app.store.find("message", work_id=work["id"], newest=True, limit=30)
+        digest = compacted_history(self.app.store, self.member, work["id"], rows, set(), room=True)
+        self.assertEqual(digest["coverage"]["total_messages"],
+                         self.app.store.count("message", work_id=work["id"]))
+
+    def test_lead_turn_cancel_withdraws_its_nomination(self):
+        project, work, sent = self._room()
+        lead_turn = self.app.store.get("turn", sent["turn_id"])
+        lead_turn["status"] = "running"
+        self.app.store.put("turn", lead_turn)
+        self.app.nominate_speaker(
+            self.lead, work["id"], {"bot_id": self.member, "question": "请发言"},
+            turn_id=lead_turn["id"], root_request_id=lead_turn.get("accounted_root_request_id"))
+        self.app.cancel_turn(lead_turn["id"])
+        lead_turn = self.app.store.get("turn", lead_turn["id"])
+        lead_turn["status"] = "cancelled"
+        self.app.store.put("turn", lead_turn)
+        self.assertIsNone(self.app.ensure_work_turn(work["id"]))
+        self.assertFalse([t for t in self.app.store.find("turn", work_id=work["id"])
+                          if t["status"] == "queued"])
+        with self.assertRaises(Fault) as caught:
+            self.app.nominate_speaker(
+                self.lead, work["id"], {"bot_id": self.member, "question": "又一次"},
+                turn_id=lead_turn["id"], root_request_id=lead_turn.get("accounted_root_request_id"))
+        self.assertEqual(caught.exception.code, "turn_cancelled")
+
+    def test_default_budget_allows_three_nominations_per_request(self):
+        project, work, sent = self._room()
+        lead_turn = self.app.store.get("turn", sent["turn_id"])
+        lead_turn["status"] = "running"
+        self.app.store.put("turn", lead_turn)
+        root = lead_turn.get("accounted_root_request_id")
+        for _ in range(3):
+            self.app.nominate_speaker(self.lead, work["id"],
+                                      {"bot_id": self.member, "question": "再说"},
+                                      turn_id=lead_turn["id"], root_request_id=root)
+        with self.assertRaises(Fault) as caught:
+            self.app.nominate_speaker(self.lead, work["id"],
+                                      {"bot_id": self.member, "question": "第四次"},
+                                      turn_id=lead_turn["id"], root_request_id=root)
+        self.assertEqual(caught.exception.code, "root_nomination_budget")
+
+    def _running_member_task(self, work, asks=True):
+        task = self.app.store.put("task", {
+            "id": uid("task"), "work_id": work["id"], "owner_bot_id": self.member,
+            "acting_bot_id": self.member, "status": "running", "host_id": "local",
+            "installation_id": "codex-local", "execution_id": uid("exec"), "created": 1,
+            "permission_asks": [{"request_id": "9001", "title": "run"}] if asks else []})
+        dep = self.app.store.put("dependency", {
+            "id": uid("dep"), "source_work_id": work["id"], "kind": "task",
+            "target_id": task["id"], "status": "pending", "created": 1})
+        work = self.app.store.get("work", work["id"])
+        work["pending_dep_ids"] = [dep["id"]]
+        work["status"] = "waiting"
+        self.app.store.put("work", work)
+        return task, dep
+
+    def test_user_reply_to_a_permission_prompt_reaches_the_asking_member(self):
+        project, work, sent = self._room()
+        first = self.app.store.get("turn", sent["turn_id"])
+        first["status"] = "done"
+        self.app.store.put("turn", first)
+        self._running_member_task(work)
+        reply = self.app.send_project(project["id"], {"text": "同意"}, uid("key"))
+        turn = self.app.store.get("turn", reply["turn_id"])
+        self.assertEqual(turn["acting_bot_id"], self.member)
+        self.assertEqual(turn["bot_id"], self.member)
+
+    def test_user_reply_stays_with_the_lead_without_an_open_prompt(self):
+        project, work, sent = self._room()
+        first = self.app.store.get("turn", sent["turn_id"])
+        first["status"] = "done"
+        self.app.store.put("turn", first)
+        self._running_member_task(work, asks=False)
+        reply = self.app.send_project(project["id"], {"text": "继续"}, uid("key"))
+        self.assertEqual(self.app.store.get("turn", reply["turn_id"])["acting_bot_id"], self.lead)
+
+    def test_executor_narration_and_permission_notice_name_the_member(self):
+        project, work, sent = self._room()
+        task, _ = self._running_member_task(work)
+        self.assertTrue(self.app.commit_executor_narration(task, [{"seq": 1, "text": "正在检查"}]))
+        spoken = [m for m in self.app.store.find("message", work_id=work["id"])
+                  if m.get("executor") is True]
+        self.assertEqual([m["from"] for m in spoken], [self.member])
+
+    def test_fast_accept_does_not_end_a_room_without_its_planners(self):
+        project, work, sent = self._room()
+        first = self.app.store.get("turn", sent["turn_id"])
+        first["status"] = "done"
+        self.app.store.put("turn", first)
+        task, dep = self._running_member_task(work)
+        self.app.settle_dependency(dep["id"], "success", summary="ok",
+                                   fast_accept={"fast_accept": True})
+        self.assertNotEqual(self.app.store.get("work", work["id"])["status"], "delivered")
+        queued = [t for t in self.app.store.find("turn", work_id=work["id"]) if t["status"] == "queued"]
+        self.assertTrue(queued)
+
+    def test_nominee_may_stage_uploads_but_an_outsider_may_not(self):
+        project, work, sent = self._room()
+        outsider = self.app.create_bot({"name": "外人", "role": "客"})["id"]
+        routed = []
+        self.app.route = lambda bot_id, *a, **k: routed.append(bot_id) or {"selected": None}
+        body = {"artifact_refs": ["artifact-x"]}
+        self.app.stage_task_uploads(outsider, work["id"], body)
+        self.assertEqual(routed, [])
+        self.app.stage_task_uploads(self.member, work["id"], body)
+        self.assertEqual(routed, [self.member])
+
+    def test_concurrent_first_entry_binds_one_room_work(self):
+        import threading
+        project = self._project(members=[self.lead, self.member])
+        results, barrier = [], threading.Barrier(8)
+
+        def enter():
+            barrier.wait()
+            results.append(self.app._ensure_room_work(dict(project))["id"])
+        threads = [threading.Thread(target=enter) for _ in range(8)]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join()
+        self.assertEqual(len(set(results)), 1)
+        self.assertEqual(self.app.store.get("project", project["id"])["room_work_id"], results[0])
+        self.assertEqual(len(self.app.store.find("work", room=True)), 1)
+
+    def test_personal_stream_does_not_carry_room_speech(self):
+        project, work, turn = self._room_turn()
+        self.app.record_delta(turn["id"], 1, "房间里的话", 1)
+        self.assertEqual(self.app.snapshot_deltas(self.member), {})
+        self.assertEqual(len(self.app.snapshot_deltas(work_id=work["id"])), 1)
+
+    def test_planner_sees_the_projects_own_memory_bucket(self):
+        from unittest import mock
+        project, work, turn = self._room_turn()
+        with mock.patch("pangpang.context.dreaming.formal_index",
+                        return_value={"entries": ["x"]}) as index:
+            packet = projection(self.app, turn)[0]["content"]
+        index.assert_called_with(self.app, project["id"])
+        self.assertIn("project_memory", packet)
 
 
 if __name__ == "__main__":

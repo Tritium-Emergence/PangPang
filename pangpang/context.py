@@ -671,7 +671,7 @@ def projection(service, turn):
                        "Use search_history (a query, or work_id with before=cursor.before to page "
                        "older messages) and read_evidence by evidence_ref for the originals."),
             "compacted": [compacted_history(service.store, bot["id"], cid, windows[cid],
-                                            shown_ids, hidden_ids, as_of=as_of)
+                                            shown_ids, hidden_ids, as_of=as_of, room=room)
                           for cid in needs[:COMPACTED_WORKS]],
         }
         if len(needs) > COMPACTED_WORKS:
@@ -684,7 +684,8 @@ def projection(service, turn):
     rows = []
     if not room:
         for w in service.store.find("work", owner_bot_id=bot["id"], newest=True, limit=20):
-            if w["id"] == work["id"] or w.get("status") == "linked":
+            if (w["id"] == work["id"] or w.get("status") == "linked"
+                    or project_room.is_room_work(w)):
                 continue
             rows.append(w)
             if len(rows) >= 8:
