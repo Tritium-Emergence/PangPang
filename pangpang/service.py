@@ -1544,33 +1544,44 @@ class Service:
         if not project_room.is_room_work(work):
             return work["owner_bot_id"], list(inbox)
         lead = work["owner_bot_id"]
-        # A user reply goes to the member whose running task is asking for a
-        # permission: only that principal may resolve it. If several members are
-        # asking, the utterance must uniquely name one request; an ambiguous
-        # decision is left unconsumed rather than given to the lead, who cannot
-        # approve for anyone.
-        utterance = next((m.get("content") for m in reversed(inbox)
-                          if m.get("wake_intent") == "user"
-                          and isinstance(m.get("content"), str)), None) if has_user else None
-        permission_target = self._permission_actor(work, utterance) if has_user else None
-        permission_like = False
-        if has_user and permission_target is None and utterance and self._permission_asks(work):
-            permission_like = runner.classify_permission_utterance(utterance) is not None
-        if permission_target:
-            user_dest = permission_target
-        elif permission_like:
-            user_dest = None
-        else:
-            user_dest = lead if has_user else None
+        # Each user permission reply is routed to the one member it uniquely
+        # names. Other members' replies stay unconsumed. An ambiguous decision
+        # is held rather than given to the lead, who cannot approve for anyone.
+        asks = self._permission_asks(work) if has_user else {}
+
+        def user_dest(message):
+            content = message.get("content")
+            if not isinstance(content, str):
+                return lead
+            target = self._permission_actor(work, content)
+            if target:
+                return target
+            if asks and runner.classify_permission_utterance(content) is not None:
+                return None
+            return lead
+
+        permission_hold = False
         if has_user:
-            chosen = user_dest or lead
+            chosen = None
+            for message in reversed(inbox):
+                if message.get("wake_intent") != "user":
+                    continue
+                dest = user_dest(message)
+                if dest:
+                    chosen = dest
+                    break
+                permission_hold = True
+            if chosen is None and permission_hold:
+                return lead, []
+            if chosen is None:
+                chosen = lead
         else:
             tagged = next((m.get("acting_bot_id") for m in reversed(inbox) if m.get("acting_bot_id")), None)
             chosen = tagged or lead
         taken = []
         for message in inbox:
             if message.get("wake_intent") == "user":
-                dest = user_dest
+                dest = user_dest(message)
             elif message.get("acting_bot_id"):
                 dest = message["acting_bot_id"]
             elif message.get("wake_intent") == "dependency_result":
@@ -1580,16 +1591,16 @@ class Service:
             if dest is not None and dest == chosen:
                 taken.append(message)
         if not taken:
-            if permission_like:
+            if permission_hold:
                 return lead, []
             chosen = lead
             taken = [m for m in inbox if (m.get("acting_bot_id") or lead) == lead
                      or m.get("wake_intent") == "user"]
         return chosen, taken
 
-    def _permission_asks(self, work):
-        """Open permission prompts on this Work, keyed by task principal."""
-        asks = {}
+    def _permission_prompt_index(self, work):
+        """Open permission prompts on this Work, with public and raw request ids."""
+        entries = []
         for dep_id in work.get("pending_dep_ids") or []:
             try:
                 dep = self.store.get("dependency", dep_id)
@@ -1599,11 +1610,45 @@ class Service:
             except Fault:
                 continue
             principal = project_room.task_principal(task)
-            ids = {str(item.get("request_id") or "") for item in (task.get("permission_asks") or [])}
-            ids.discard("")
-            if principal and ids:
-                asks.setdefault(principal, set()).update(ids)
+            if not principal:
+                continue
+            for item in task.get("permission_asks") or []:
+                request_id = str(item.get("request_id") or "")
+                if not request_id:
+                    continue
+                entries.append({
+                    "principal": principal, "task": task, "dep_id": dep["id"],
+                    "request_id": request_id,
+                    "selector": project_room.permission_public_id(task, request_id),
+                })
+        return entries
+
+    def _permission_asks(self, work):
+        """Open permission prompts on this Work, keyed by task principal.
+
+        Match tokens are the public selector and, when unique on this Work, the
+        executor-local request id. A colliding raw id never identifies a member.
+        """
+        entries = self._permission_prompt_index(work)
+        raw_counts = {}
+        for entry in entries:
+            raw_counts[entry["request_id"]] = raw_counts.get(entry["request_id"], 0) + 1
+        asks = {}
+        for entry in entries:
+            tokens = {entry["selector"]}
+            if raw_counts[entry["request_id"]] == 1:
+                tokens.add(entry["request_id"])
+            asks.setdefault(entry["principal"], set()).update(tokens)
         return asks
+
+    def _raw_permission_request_id(self, task, request_id):
+        """Translate a public selector or raw id to the execution-local request id."""
+        request_id = str(request_id or "")
+        for item in (task or {}).get("permission_asks") or []:
+            raw = str(item.get("request_id") or "")
+            if raw and request_id in {raw, project_room.permission_public_id(task, raw)}:
+                return raw
+        return request_id
 
     def _permission_actor(self, work, utterance=None):
         """The principal uniquely identified by open permission prompts, or None."""
@@ -1699,13 +1744,10 @@ class Service:
         if queued:
             queued_actor = project_room.acting_id(queued) or work["owner_bot_id"]
             if queued_actor != actor:
-                if has_user:
-                    queued["status"] = "cancelled"
-                    queued["cancel_requested"] = True
-                    self.store.put("turn", queued)
-                    queued = None
-                else:
-                    return None
+                # A later message for another room member must not cancel a
+                # queued turn or consume that later message into it. The
+                # remaining decision is scheduled after this turn yields.
+                return None
         # Ensure the trigger has a real, persisted root before either branch so a
         # rootless (legacy/backfilled) message can never yield a turn whose
         # trigger_root_request_id is None (which would let each downstream delegate
@@ -3063,7 +3105,7 @@ class Service:
             target = self.active_bot(body.get("target_bot_id", target_work["owner_bot_id"]))
             if source_work["owner_bot_id"] != source_id or target_work["owner_bot_id"] != target["id"] or target["id"] == source_id:
                 raise Fault("invalid_peer_exchange", 400)
-            if project_room.is_room_work(source_work) or project_room.is_room_work(target_work):
+            if not project_room.allows_peer_exchange(source_work, target_work):
                 raise Fault("invalid_peer_exchange", 400,
                             advice="A project room takes no bot-to-bot messages.")
             # Admission recheck: a cancelled source cannot create new
@@ -3284,17 +3326,23 @@ class Service:
                 return {"error": "permission_undecided",
                         "advice": "这一轮没有用户原话。未写入许可，不会默认允许。"}
             requested = body.get("decision")
+            request_id = self._raw_permission_request_id(task, body.get("request_id"))
+            selector = project_room.permission_public_id(task, request_id)
             classified = runner.classify_permission_utterance(
-                utterance["content"], request_id=body.get("request_id"))
+                utterance["content"], request_id=request_id)
+            if classified is None and selector and selector != request_id:
+                classified = runner.classify_permission_utterance(
+                    utterance["content"], request_id=selector)
             if classified is None or classified != requested:
                 return {"error": "permission_undecided",
                         "advice": "用户没有明确同意或拒绝这条许可。未写入，不会默认允许。"}
             plan = {"host_id": task["host_id"], "execution_id": task["execution_id"],
-                    "dep_id": dep["id"], "request_id": str(body.get("request_id")),
+                    "dep_id": dep["id"], "request_id": request_id,
+                    "selector": selector,
                     "decision": requested, "message_id": utterance["id"],
                     "utterance": utterance["content"],
                     "utterance_created": utterance.get("created"),
-                    "announced_at": self._permission_announced_at(task, body.get("request_id"))}
+                    "announced_at": self._permission_announced_at(task, request_id)}
         assert_no_txn_io("resolve_permission")
         directory = self.execution.directory(self.execution.hosts[plan["host_id"]], plan["execution_id"])
         rows = runner.read_permission_rows(directory)
@@ -3307,7 +3355,8 @@ class Service:
         open_ids = [str(row.get("request_id")) for row in asks
                     if runner.permission_decision_row(rows, row.get("request_id")) is None]
         utterance = plan["utterance"].strip().strip("。.!！?？")
-        if len(open_ids) > 1 and not utterance.endswith(request_id):
+        aliases = {request_id, plan.get("selector")} - {None, ""}
+        if len(open_ids) > 1 and not any(utterance.endswith(alias) for alias in aliases):
             return {"error": "permission_ambiguous",
                     "advice": "同时有多项许可。用户没有点名请求编号，不会猜测，也不会默认允许。"}
         if plan["decision"] == "approve" and runner._allow_once_option(ask.get("options")) is None:
@@ -3389,13 +3438,19 @@ class Service:
                 return True
             work = self.store.get("work", current["work_id"])
             lines = ["执行器在等你确认工具许可。没有你的明确回复就不会放行。"]
+            shown = []
             for item in fresh[:8]:
                 title = item["title"] or "工具调用"
-                lines.append(f"请求 {item['request_id']}：{title}")
+                label = item["request_id"]
+                if project_room.is_room_work(work):
+                    label = project_room.permission_public_id(current, item["request_id"]) or label
+                shown.append(label)
+                lines.append(f"请求 {label}：{title}")
             if len(public) == 1:
                 lines.append("只回复「同意」或「拒绝」。多说一句、或者说得含糊，都不会放行。同意只放行这一次。")
             else:
-                lines.append("不止一项。回复「同意」或「拒绝」并带上请求编号，例如「同意 9001」。含糊的回复不会放行。")
+                example = shown[0] if shown else "9001"
+                lines.append(f"不止一项。回复「同意」或「拒绝」并带上请求编号，例如「同意 {example}」。含糊的回复不会放行。")
             content = "\n".join(lines)
             self.store.put("message", self._stamp_message({
                 "id": uid("msg"), "bot_id": work["owner_bot_id"], "work_id": work["id"],

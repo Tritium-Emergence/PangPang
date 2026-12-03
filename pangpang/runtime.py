@@ -473,6 +473,9 @@ class Runtime:
             fault_if_task_target(self.store, body.get("target_work_id"))
             target_work = self.store.get("work", body["target_work_id"])
             target = self.store.get("bot", body["target_bot_id"])
+            if not project_room.allows_peer_exchange(work, target_work):
+                raise Fault("invalid_peer_exchange", 400,
+                            advice="A project room takes no bot-to-bot messages.")
             if target.get("lifecycle") != "active":
                 raise Fault("bot_archived")
             if (target_work.get("owner_bot_id") != target["id"]

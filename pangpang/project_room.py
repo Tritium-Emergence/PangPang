@@ -163,6 +163,23 @@ def same_scope(current, target):
     return not is_room_work(target)
 
 
+def allows_peer_exchange(source_work, target_work):
+    """Peer messages never use a room as either endpoint."""
+    if not source_work or not target_work:
+        return False
+    return not is_room_work(source_work) and not is_room_work(target_work)
+
+
+def permission_public_id(task, request_id):
+    """Stable token-safe selector for one task's executor-local request id."""
+    request_id = str(request_id or "")
+    task_id = (task or {}).get("id") or ""
+    suffix = task_id.rsplit("-", 1)[-1][-12:] if task_id else ""
+    if not suffix or not request_id:
+        return request_id
+    return f"{suffix}-{request_id}"
+
+
 ROOM_FORBIDDEN_TOOLS = frozenset({
     "create_bot", "update_bot", "archive_bot", "setup_agent",
     "list_executors", "propose_executor", "rename_host",

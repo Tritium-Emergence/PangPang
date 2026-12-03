@@ -538,17 +538,18 @@ class ProjectRoomTests(unittest.TestCase):
                                       turn_id=lead_turn["id"], root_request_id=root)
         self.assertEqual(caught.exception.code, "root_nomination_budget")
 
-    def _running_member_task(self, work, asks=True):
+    def _running_member_task(self, work, asks=True, bot_id=None, request_id="9001", created=1):
+        actor = bot_id or self.member
         task = self.app.store.put("task", {
-            "id": uid("task"), "work_id": work["id"], "owner_bot_id": self.member,
-            "acting_bot_id": self.member, "status": "running", "host_id": "local",
-            "installation_id": "codex-local", "execution_id": uid("exec"), "created": 1,
-            "permission_asks": [{"request_id": "9001", "title": "run"}] if asks else []})
+            "id": uid("task"), "work_id": work["id"], "owner_bot_id": actor,
+            "acting_bot_id": actor, "status": "running", "host_id": "local",
+            "installation_id": "codex-local", "execution_id": uid("exec"), "created": created,
+            "permission_asks": [{"request_id": request_id, "title": "run"}] if asks else []})
         dep = self.app.store.put("dependency", {
             "id": uid("dep"), "source_work_id": work["id"], "kind": "task",
             "target_id": task["id"], "status": "pending", "created": 1})
         work = self.app.store.get("work", work["id"])
-        work["pending_dep_ids"] = [dep["id"]]
+        work["pending_dep_ids"] = list(work.get("pending_dep_ids") or []) + [dep["id"]]
         work["status"] = "waiting"
         self.app.store.put("work", work)
         return task, dep
@@ -829,6 +830,188 @@ class ProjectRoomTests(unittest.TestCase):
         with self.assertRaises(Fault) as caught:
             Runtime(self.app)._semantic_preflight(turn, "link_work", {"work_id": work["id"]})
         self.assertEqual(caught.exception.code, "work_forbidden")
+
+
+    def test_private_peer_preflight_excludes_rooms(self):
+        import json
+        from pangpang.semantic_gate import CandidateSetBuilder
+        project = self._project(members=[self.lead, self.member], title="密室口令紫藤")
+        sent = self.app.send_project(project["id"], {"text": "开始讨论"}, uid("key"))
+        work = self.app.store.get("work", sent["work_id"])
+        private = self.app.send(self.member, {"text": "私聊旧事"}, uid("key"))
+        turn = self.app.store.get("turn", private["turn_id"])
+        body = {
+            "target_bot_id": self.lead, "target_work_id": work["id"],
+            "text": "hello", "requires_response": False,
+        }
+        candidates, _, _ = CandidateSetBuilder(self.app)._peer_candidates(turn, work["id"])
+        blob = encode(candidates)
+        self.assertNotIn(work["id"], [row["id"] for row in candidates])
+        self.assertNotIn("密室口令紫藤", blob)
+        runtime = Runtime(self.app)
+        runtime.semantic_gate.mode = "enforce"
+        runtime.semantic_gate.judge = lambda state: self.fail(
+            "room peer target must be rejected before the semantic judge")
+        with self.assertRaises(Fault) as caught:
+            runtime._semantic_preflight(turn, "send_bot_message", body)
+        self.assertEqual(caught.exception.code, "invalid_peer_exchange")
+        with self.assertRaises(Fault) as caught:
+            runtime.semantic_builder.build(turn, "send_bot_message", body)
+        self.assertEqual(caught.exception.code, "invalid_peer_exchange")
+        call = {
+            "id": "peer-room", "type": "function",
+            "function": {"name": "send_bot_message",
+                         "arguments": json.dumps(body, ensure_ascii=False)},
+        }
+        result = runtime.durable_tool(turn, call)
+        self.assertEqual(result.get("error"), "invalid_peer_exchange")
+        history = encode(self.app.store.get("turn", turn["id"]).get("history") or [])
+        self.assertNotIn("密室口令紫藤", history)
+
+    def test_colliding_permission_ids_use_a_unique_selector(self):
+        from pathlib import Path
+        import time
+        from pangpang import runner
+        other = self.app.create_bot({"name": "助手", "role": "助"})["id"]
+        project, work, sent = self._room(members=[self.lead, self.member, other])
+        first = self.app.store.get("turn", sent["turn_id"])
+        first["status"] = "done"
+        self.app.store.put("turn", first)
+        member_task, member_dep = self._running_member_task(work)
+        other_task, other_dep = self._running_member_task(
+            work, bot_id=other, request_id="9001", created=2)
+        member_sel = project_room.permission_public_id(member_task, "9001")
+        other_sel = project_room.permission_public_id(other_task, "9001")
+        self.assertNotEqual(member_sel, other_sel)
+
+        self.app.execution.installations["codex-local"]["adapter"] = "acp"
+        ask = {
+            "id": 9001, "method": "session/request_permission", "title": "run",
+            "options": [
+                {"optionId": "allow-once", "kind": "allow_once"},
+                {"optionId": "allow-always", "kind": "allow_always"},
+                {"optionId": "reject-once", "kind": "reject_once"},
+            ],
+        }
+        dirs = {}
+        for task in (member_task, other_task):
+            host = self.app.execution.hosts[task["host_id"]]
+            directory = Path(self.app.execution.directory(host, task["execution_id"]))
+            directory.mkdir(parents=True, exist_ok=True)
+            runner.append_permission_ask(directory, ask)
+            dirs[task["id"]] = directory
+            self.assertTrue(self.app.announce_permission_prompts(task))
+        time.sleep(0.01)
+
+        ambiguous = self.app.send_project(project["id"], {"text": "同意 9001"}, uid("key"))
+        self.assertIsNone(ambiguous.get("turn_id"))
+        leftover = [m for m in self.app.store.find("message", work_id=work["id"])
+                    if m.get("content") == "同意 9001"]
+        self.assertTrue(leftover)
+        self.assertFalse(leftover[-1].get("consumed_by_turn_id"))
+
+        named = self.app.send_project(project["id"], {"text": "同意 " + member_sel}, uid("key"))
+        turn = self.app.store.get("turn", named["turn_id"])
+        self.assertEqual(turn["acting_bot_id"], self.member)
+        self.assertEqual(turn["bot_id"], self.member)
+        uttered = [m for m in self.app.store.find("message", work_id=work["id"])
+                   if m.get("content") == "同意 " + member_sel]
+        self.assertEqual(uttered[-1].get("consumed_by_turn_id"), turn["id"])
+
+        runtime = Runtime(self.app)
+        body = {"dep_id": member_dep["id"], "request_id": member_sel, "decision": "approve"}
+        resolved = self.app.resolve_permission(
+            self.member, work["id"], body, turn_id=turn["id"])
+        self.assertTrue(resolved.get("resolved"), resolved)
+        self.assertEqual(resolved.get("request_id"), "9001")
+        self.assertTrue(runner.permission_grants_allow(
+            runner.read_permission_rows(dirs[member_task["id"]]), "9001"))
+        self.assertFalse(runner.permission_grants_allow(
+            runner.read_permission_rows(dirs[other_task["id"]]), "9001"))
+
+    def test_consecutive_permission_replies_keep_each_member_decision(self):
+        other = self.app.create_bot({"name": "助手", "role": "助"})["id"]
+        project, work, sent = self._room(members=[self.lead, self.member, other])
+        first = self.app.store.get("turn", sent["turn_id"])
+        first["status"] = "done"
+        self.app.store.put("turn", first)
+        self._running_member_task(work)  # 9001
+        self._running_member_task(work, bot_id=other, request_id="9002", created=2)
+
+        first_reply = self.app.send_project(project["id"], {"text": "同意 9001"}, uid("key"))
+        first_turn = self.app.store.get("turn", first_reply["turn_id"])
+        self.assertEqual(first_turn["acting_bot_id"], self.member)
+        self.assertEqual(first_turn["status"], "queued")
+
+        second_reply = self.app.send_project(project["id"], {"text": "同意 9002"}, uid("key"))
+        self.assertIsNone(second_reply.get("turn_id"))
+        first_turn = self.app.store.get("turn", first_turn["id"])
+        self.assertEqual(first_turn["status"], "queued")
+        first_msg = [m for m in self.app.store.find("message", work_id=work["id"])
+                     if m.get("content") == "同意 9001"][-1]
+        second_msg = [m for m in self.app.store.find("message", work_id=work["id"])
+                      if m.get("content") == "同意 9002"][-1]
+        self.assertEqual(first_msg.get("consumed_by_turn_id"), first_turn["id"])
+        self.assertFalse(second_msg.get("consumed_by_turn_id"))
+
+        first_turn["status"] = "done"
+        self.app.store.put("turn", first_turn)
+        follow = self.app.ensure_work_turn(work["id"])
+        self.assertIsNotNone(follow)
+        self.assertEqual(follow["acting_bot_id"], other)
+        self.assertEqual(follow["bot_id"], other)
+        second_msg = self.app.store.get("message", second_msg["id"])
+        self.assertEqual(second_msg.get("consumed_by_turn_id"), follow["id"])
+        self.assertEqual(
+            {self.app.store.get("message", mid).get("content")
+             for mid in follow.get("message_ids") or []
+             if self.app.store.get("message", mid).get("kind") == "user"},
+            {"同意 9002"})
+        self.assertNotIn(first_msg["id"], follow.get("message_ids") or [])
+
+        # Both replies arriving while another room turn is running stay
+        # unconsumed, then each member is scheduled with only their decision.
+        running = self.app.store.get("turn", follow["id"])
+        running["status"] = "running"
+        self.app.store.put("turn", running)
+        # Reset prompts and release the previous messages so a fresh pair can wait.
+        # Use a new pair of later replies while this turn runs.
+        late_a = self.app.send_project(project["id"], {"text": "拒绝 9001"}, uid("key"))
+        late_b = self.app.send_project(project["id"], {"text": "拒绝 9002"}, uid("key"))
+        self.assertIsNone(late_a.get("turn_id"))
+        self.assertIsNone(late_b.get("turn_id"))
+        hold_a = [m for m in self.app.store.find("message", work_id=work["id"])
+                  if m.get("content") == "拒绝 9001"][-1]
+        hold_b = [m for m in self.app.store.find("message", work_id=work["id"])
+                  if m.get("content") == "拒绝 9002"][-1]
+        self.assertFalse(hold_a.get("consumed_by_turn_id"))
+        self.assertFalse(hold_b.get("consumed_by_turn_id"))
+        running["status"] = "done"
+        self.app.store.put("turn", running)
+        next_turn = self.app.ensure_work_turn(work["id"])
+        self.assertIsNotNone(next_turn)
+        consumed = {self.app.store.get("message", mid)["content"]
+                    for mid in next_turn.get("message_ids") or []
+                    if self.app.store.get("message", mid).get("kind") == "user"}
+        self.assertEqual(len(consumed), 1)
+        self.assertIn(list(consumed)[0], {"拒绝 9001", "拒绝 9002"})
+        actor = next_turn["acting_bot_id"]
+        self.assertEqual(actor, self.member if "9001" in list(consumed)[0] else other)
+        leftover = hold_a if hold_a["content"] not in consumed else hold_b
+        leftover = self.app.store.get("message", leftover["id"])
+        self.assertFalse(leftover.get("consumed_by_turn_id"))
+        next_turn["status"] = "done"
+        self.app.store.put("turn", next_turn)
+        last = self.app.ensure_work_turn(work["id"])
+        self.assertIsNotNone(last)
+        self.assertEqual(last["acting_bot_id"],
+                         other if actor == self.member else self.member)
+        leftover = self.app.store.get("message", leftover["id"])
+        self.assertEqual(leftover.get("consumed_by_turn_id"), last["id"])
+        last_user = {self.app.store.get("message", mid)["content"]
+                     for mid in last.get("message_ids") or []
+                     if self.app.store.get("message", mid).get("kind") == "user"}
+        self.assertEqual(last_user, {leftover["content"]})
 
 
 

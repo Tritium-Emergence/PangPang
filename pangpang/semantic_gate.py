@@ -348,6 +348,8 @@ class CandidateSetBuilder:
                 w = self.store.get("work", wid)
             except Fault:
                 continue
+            if not project_room.allows_peer_exchange(source_work, w):
+                continue
             item = self._project_work(w)
             direct_child = bool(
                 w.get("parent_work_id") == source_work["id"] and w.get("reply_to") == turn["bot_id"]
@@ -442,6 +444,9 @@ class CandidateSetBuilder:
             # its Work summary projected to the external gate.
             target_work = self.store.get("work", target_id)
             target_bot_id = body.get("target_bot_id")
+            if not project_room.allows_peer_exchange(work, target_work):
+                raise Fault("invalid_peer_exchange", 400,
+                            advice="A project room takes no bot-to-bot messages.")
             if (target_work.get("owner_bot_id") != target_bot_id
                     or target_bot_id == turn["bot_id"]):
                 raise Fault("invalid_peer_exchange", 400)
