@@ -245,26 +245,42 @@ export function mediaKind(name: string): string {
   return 'other';
 }
 
-export interface PreviewState {text: string; rev: number; done: boolean}
-export interface PreviewFrame {text?: string; delta?: string; rev?: number; base_rev?: number; done?: boolean}
+export interface PreviewState {text: string; rev: number; done: boolean; bot_id?: string}
+export interface PreviewFrame {text?: string; delta?: string; rev?: number; base_rev?: number; done?: boolean; bot_id?: string}
 
 // Ephemeral stream reducer. A `delta` extends the text this client already
 // holds at base_rev. A full `text` replaces it (reconnect, or a new assistant
 // message after a tool round). A gap drops the suffix instead of inventing
 // text; the durable snapshot is what remains after `done`.
+function withSpeaker(state: PreviewState, frame: PreviewFrame, cur?: PreviewState): PreviewState {
+  const bot_id = frame.bot_id || cur?.bot_id;
+  return bot_id ? {...state, bot_id} : state;
+}
+
 export function applyPreviewFrame(cur: PreviewState | undefined, frame: PreviewFrame): PreviewState | undefined {
   if (frame.done) {
     if (!cur) return undefined;
-    return cur.done ? cur : {...cur, done: true};
+    return cur.done ? cur : withSpeaker({...cur, done: true}, frame, cur);
   }
   if (typeof frame.rev !== 'number') return cur;
   if (cur && frame.rev <= cur.rev) return cur;
   if (typeof frame.delta === 'string') {
     if (!cur || frame.base_rev !== cur.rev) return cur;
-    return {text: cur.text + frame.delta, rev: frame.rev, done: false};
+    return withSpeaker({text: cur.text + frame.delta, rev: frame.rev, done: false}, frame, cur);
   }
-  if (typeof frame.text === 'string') return {text: frame.text, rev: frame.rev, done: false};
+  if (typeof frame.text === 'string') {
+    return withSpeaker({text: frame.text, rev: frame.rev, done: false}, frame, cur);
+  }
   return cur;
+}
+
+// A room preview is labelled by the stream's acting Bot, then the snapshot
+// turn if it has arrived. Never invent the lead (or any other) author.
+export function roomPreviewSpeaker(
+  previewBotId: string | undefined,
+  snapshotTurnBotId: string | undefined,
+): string | undefined {
+  return previewBotId || snapshotTurnBotId;
 }
 
 // message.changed does not alter the dashboard snapshot. Any other event,

@@ -38,8 +38,14 @@ def live_stream_frame(turn_id, entry, sent_text, sent_rev, *, deltas=False):
     text = entry.get("text") or ""
     rev = entry.get("rev")
     if deltas and sent_text and text.startswith(sent_text):
-        return {"turn_id": turn_id, "rev": rev, "delta": text[len(sent_text):], "base_rev": sent_rev}
-    return {"turn_id": turn_id, "rev": rev, "text": text}
+        frame = {"turn_id": turn_id, "rev": rev, "delta": text[len(sent_text):], "base_rev": sent_rev}
+    else:
+        frame = {"turn_id": turn_id, "rev": rev, "text": text}
+    # The speaker is the turn's acting Bot, already stored on the delta entry.
+    # The UI must not invent a lead (or any other) author when this is absent.
+    if entry.get("bot_id"):
+        frame["bot_id"] = entry["bot_id"]
+    return frame
 
 
 def public_config(value):

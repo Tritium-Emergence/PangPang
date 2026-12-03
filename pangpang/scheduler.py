@@ -184,6 +184,10 @@ class TurnScheduler:
         elif turn.get("mode") == "work_exchange":
             if int(turn.get("priority", 2)) != 1:
                 return False
+        elif turn.get("mode") == "nomination":
+            # A chair nomination may run while the room is waiting on a task,
+            # so the nominee can cancel or steer their own pending work.
+            pass
         elif work.get("pending_dep_ids"):
             return False
         return True

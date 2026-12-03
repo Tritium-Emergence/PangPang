@@ -7,7 +7,7 @@ import {api} from '../api';
 import {RunPreview} from './RunPreview';
 import {ApprovalButtons} from './ApprovalButtons';
 import {clock, dateTime} from '../display';
-import {CHAT_PROGRESS_REFRESH_MS, botAwaitingApproval, chatActivityLine, chatProgressRefreshDue, chatStatusSentence, pendingApprovalHint, pickChatProgressTask, splitPinnedTimeline, visibleChatMessages} from '../pure';
+import {CHAT_PROGRESS_REFRESH_MS, botAwaitingApproval, chatActivityLine, chatProgressRefreshDue, chatStatusSentence, pendingApprovalHint, pickChatProgressTask, roomPreviewSpeaker, splitPinnedTimeline, visibleChatMessages} from '../pure';
 import {conversationActivity, currentWorkId} from '../scope';
 
 // Chat log. RCB-critical:
@@ -183,10 +183,12 @@ export function Chat({store, botId}: {store: Store; botId: string}) {
         </div>: null}
         {livePreviews.map(([turnId, p]) => {
           // The speaker is the turn's acting Bot, never the previously selected one.
-          const speaker = project ? (snap.turns.find((t) => t.id === turnId)?.bot_id || project.owner_bot_id) : botId;
+          const speaker = project
+            ? roomPreviewSpeaker(p.bot_id, snap.turns.find((t) => t.id === turnId)?.bot_id)
+            : botId;
           return (
           <div key={'preview-' + turnId} data-testid="stream-preview" data-turn={turnId} className="my-2 max-w-[80%]">
-            <div className="text-xs text-muted">{botName(speaker)}{project && speaker === project.owner_bot_id ? ' · ' + t('msg.leadTag') : ''}</div>
+            <div className="text-xs text-muted">{speaker ? botName(speaker) : ''}{project && speaker && speaker === project.owner_bot_id ? ' · ' + t('msg.leadTag') : ''}</div>
             <div className="body mt-1 whitespace-pre-wrap rounded-2xl bg-raised px-4 py-2 text-ink shadow-sm">{p.text}</div>
           </div>
           );

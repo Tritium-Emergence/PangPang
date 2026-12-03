@@ -1,7 +1,7 @@
 import type {Store} from '../store';
 import type {AttentionState, Task} from '../types';
 import {useTranslation} from 'react-i18next';
-import {conversationActivity, currentWorkId} from '../scope';
+import {conversationActivity, inspectorWorkId} from '../scope';
 import {api} from '../api';
 import {RunPreview} from './RunPreview';
 import {ApprovalButtons} from './ApprovalButtons';
@@ -33,8 +33,7 @@ export function Inspector({store, botId, goto}: {store: Store; botId?: string; g
   const project = store.selectedProjectId
     ? (snap.projects || []).find((item) => item.id === store.selectedProjectId)
     : undefined;
-  // In a room the current Work is the room's own, whatever 1:1 Work this tab last pinned.
-  const curId = project?.room_work_id || store.continueTarget?.id || currentWorkId(botId, store.messages);
+  const curId = inspectorWorkId(project, store.continueTarget?.id, botId, store.messages);
   const activity = conversationActivity(snap, botId, curId);
   const current = (snap.work || []).find((w) => w.id === curId);
 

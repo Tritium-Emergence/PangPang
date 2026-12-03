@@ -1634,6 +1634,7 @@ class Service:
             return None
         turn_mode = ("interrupt" if (pending and has_user)
                      else "work_exchange" if (pending and has_work_exchange)
+                     else "nomination" if (pending and has_nomination)
                      else mode)
         msg_ids = [m["id"] for m in inbox]
         priority = min(self._message_priority(m) for m in inbox)
@@ -4892,14 +4893,22 @@ class Service:
                 return None
             question = "\n".join(parts)
             authorization = turn.get("authorization")
-            # A fresh root (fresh budget) but persist the INHERITED authorization on it,
-            # so the next turn woken by the handoff's result re-reads the SAME limits
-            # from the root (service._ensure_work_turn reads root.authorization) — the
-            # constraint must not silently widen one hop later.
-            root_id = self._new_root("recovery", turn["id"])["id"]
-            root = self.store.get("root_request", root_id)
-            root["authorization"] = self._authority(work, authorization)
-            self.store.put("root_request", root)
+            actor = project_room.acting_id(turn) or work["owner_bot_id"]
+            # A 1:1 recovery gets a fresh root (fresh budget) but persists the
+            # INHERITED authorization on it. A room recovery keeps the request's
+            # existing root and the turn's acting principal: a new root would
+            # reset nomination/model counters, and dispatching as the lead
+            # would use the lead's executors and affinity.
+            if project_room.is_room_work(work):
+                root_id = (turn.get("accounted_root_request_id")
+                           or turn.get("trigger_root_request_id"))
+                if not root_id:
+                    return None
+            else:
+                root_id = self._new_root("recovery", turn["id"])["id"]
+                root = self.store.get("root_request", root_id)
+                root["authorization"] = self._authority(work, authorization)
+                self.store.put("root_request", root)
             # Claim: present-but-pending blocks any second dispatch. Filled in below.
             turn["recovery_dispatched"] = None
             turn["recovery_root_id"] = root_id
@@ -4908,12 +4917,12 @@ class Service:
         # PHASE 2 (outside the claim txn): submit_task runs in its OWN atomic. A Fault
         # (no executor / backpressure / constraint conflict) rolls back ITS writes
         # cleanly, leaving no orphan task. Then record the outcome in a fresh txn.
-        owner, work_id = work["owner_bot_id"], work["id"]
+        work_id = work["id"]
         prompt = (question + "\n\n(This is a system handoff: last round the supervisor did not finish within budget. "
                   "Find the facts needed to answer this question in your own context and answer it; "
                   "use the \"Work progress\" background for reference, and do not redo already-completed historical tasks.)")
         try:
-            handoff = self.submit_task(owner, work_id, {"prompt": prompt},
+            handoff = self.submit_task(actor, work_id, {"prompt": prompt},
                                        root_request_id=root_id, route_quality=turn.get("route_quality"),
                                        authorization=authorization)
         except Fault as error:

@@ -713,6 +713,73 @@ class ProjectRoomTests(unittest.TestCase):
             self.assertEqual(lead_turn["acting_bot_id"], self.lead)
             self.assertEqual(lead_turn.get("accounted_root_request_id"), root)
 
+    def test_room_recovery_keeps_the_nominee_and_the_request_root(self):
+        self.app.probe("codex-local")
+        project, work, sent = self._room()
+        # User reply to a pending permission is a user-triggered nominee turn.
+        first = self.app.store.get("turn", sent["turn_id"])
+        first["status"] = "done"
+        self.app.store.put("turn", first)
+        self._running_member_task(work)
+        reply = self.app.send_project(project["id"], {"text": "同意"}, uid("key"))
+        turn = self.app.store.get("turn", reply["turn_id"])
+        self.assertEqual(turn["acting_bot_id"], self.member)
+        root = turn.get("accounted_root_request_id") or turn.get("trigger_root_request_id")
+        self.assertTrue(root)
+        turn.update(status="blocked", error="turn_budget")
+        self.app.store.put("turn", turn)
+        # Distinct allowlists: only the nominee may use the local executor.
+        for inst in self.app.execution.installations.values():
+            inst["allowed_bots"] = [self.member]
+        task_id = self.app.try_recovery_handoff(turn)
+        self.assertIsNotNone(task_id)
+        task = self.app.store.get("task", task_id)
+        self.assertEqual(project_room.task_principal(task), self.member)
+        self.assertEqual(task.get("root_request_id"), root)
+        self.assertEqual(self.app.store.get("turn", turn["id"]).get("recovery_root_id"), root)
+
+    def test_nominee_can_be_scheduled_to_cancel_a_pending_room_task(self):
+        from pangpang.runtime import Runtime
+        project, work, sent = self._room()
+        first = self.app.store.get("turn", sent["turn_id"])
+        first["status"] = "done"
+        self.app.store.put("turn", first)
+        task, dep = self._running_member_task(work, asks=False)
+        lead_turn = self.app.store.put("turn", {
+            "id": uid("turn"), "bot_id": self.lead, "acting_bot_id": self.lead,
+            "work_id": work["id"], "status": "running", "history": [],
+            "accounted_root_request_id": first.get("accounted_root_request_id"),
+            "created": 1, "rounds": 0,
+        })
+        self.app.nominate_speaker(
+            self.lead, work["id"], {"bot_id": self.member, "question": "请取消你的任务"},
+            turn_id=lead_turn["id"],
+            root_request_id=lead_turn.get("accounted_root_request_id"))
+        lead_turn = self.app.store.get("turn", lead_turn["id"])
+        lead_turn["status"] = "done"
+        self.app.store.put("turn", lead_turn)
+        nominee = self.app.ensure_work_turn(work["id"])
+        self.assertIsNotNone(nominee)
+        self.assertEqual(nominee["acting_bot_id"], self.member)
+        self.assertEqual(nominee["mode"], "nomination")
+        self.assertTrue(work.get("pending_dep_ids") or self.app.store.get("work", work["id"]).get("pending_dep_ids"))
+        self.assertTrue(Runtime(self.app).scheduler._is_runnable(nominee, 10 ** 20))
+        nominee["status"] = "running"
+        self.app.store.put("turn", nominee)
+        cancelled = self.app.cancel_dependency(self.member, nominee["id"], dep["id"])
+        self.assertIsInstance(cancelled, dict)
+
+    def test_live_room_frame_carries_the_acting_bot(self):
+        from pangpang.http import live_stream_frame
+        project, work, turn = self._room_turn()
+        self.app.record_delta(turn["id"], 1, "成员正在说", 1)
+        entry = next(iter(self.app.snapshot_deltas(work_id=work["id"]).values()))
+        self.assertEqual(entry.get("bot_id"), self.member)
+        frame = live_stream_frame(turn["id"], entry, "", -1, deltas=True)
+        self.assertEqual(frame.get("bot_id"), self.member)
+        self.assertNotEqual(frame.get("bot_id"), work["owner_bot_id"])
+
+
 
 if __name__ == "__main__":
     unittest.main()

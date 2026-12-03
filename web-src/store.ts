@@ -14,7 +14,7 @@ import type {Snapshot, Message} from './types';
 // burst of /events during an active turn collapses into one in-flight refresh + one
 // replay (not N concurrent snapshot fetches).
 
-export interface Preview {text: string; rev: number; done: boolean}
+export interface Preview {text: string; rev: number; done: boolean; bot_id?: string}
 export interface ContinueTarget {id: string; goal: string}
 export interface Attachment {id: string; name: string; preview?: string; uploading?: boolean}
 
