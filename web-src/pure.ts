@@ -283,6 +283,24 @@ export function roomPreviewSpeaker(
   return previewBotId || snapshotTurnBotId;
 }
 
+// 1:1 progress fallback never selects a project room. A room's own chat
+// still uses its room Work explicitly and does not call this.
+export function privateProgressWork<T extends {id?: string; owner_bot_id?: string; attention?: string; room?: boolean; created?: number}>(
+  works: T[], botId: string, current?: T,
+): T | undefined {
+  if (current?.attention === 'working' && !current.room) return current;
+  return works.filter((w) => w.owner_bot_id === botId && w.attention === 'working' && !w.room)
+    .sort((a, b) => (b.created || 0) - (a.created || 0))[0];
+}
+
+export function privateActiveTurns<T extends {bot_id?: string; work_id?: string; status?: string}, W extends {id?: string; room?: boolean}>(
+  turns: T[], works: W[], botId: string,
+): T[] {
+  const rooms = new Set((works || []).filter((w) => w.room).map((w) => w.id));
+  return turns.filter((t) => t.bot_id === botId && !rooms.has(t.work_id) && ['queued', 'running', 'starting'].includes(t.status || ''));
+}
+
+
 // message.changed does not alter the dashboard snapshot. Any other event,
 // including a missing type or a reset, still requires the full snapshot.
 export function mergeRefreshScope(pending: 'all' | 'messages', eventType: string | undefined): 'all' | 'messages' {

@@ -7,7 +7,7 @@ import {api} from '../api';
 import {RunPreview} from './RunPreview';
 import {ApprovalButtons} from './ApprovalButtons';
 import {clock, dateTime} from '../display';
-import {CHAT_PROGRESS_REFRESH_MS, botAwaitingApproval, chatActivityLine, chatProgressRefreshDue, chatStatusSentence, pendingApprovalHint, pickChatProgressTask, roomPreviewSpeaker, splitPinnedTimeline, visibleChatMessages} from '../pure';
+import {CHAT_PROGRESS_REFRESH_MS, botAwaitingApproval, chatActivityLine, chatProgressRefreshDue, chatStatusSentence, pendingApprovalHint, pickChatProgressTask, privateActiveTurns, privateProgressWork, roomPreviewSpeaker, splitPinnedTimeline, visibleChatMessages} from '../pure';
 import {conversationActivity, currentWorkId} from '../scope';
 
 // Chat log. RCB-critical:
@@ -108,9 +108,11 @@ export function Chat({store, botId}: {store: Store; botId: string}) {
   const current = snap.work.find((w) => w.id === curId);
   // A tab may still be reading a delivered conversation while this Bot works on
   // another job. This display fallback does not alter Inspector/action scope.
-  const progressWork = current?.attention === 'working' ? current: project ? undefined : snap.work.filter((w) => w.owner_bot_id === botId && w.attention === 'working').sort((a, b) => (b.created || 0) - (a.created || 0))[0];
+  const progressWork = current?.attention === 'working' ? current : project ? undefined : privateProgressWork(snap.work, botId, current);
   const activity = conversationActivity(snap, botId, progressWork?.id || curId);
-  const active = snap.turns.filter((t) => (project ? t.work_id === project.room_work_id : t.bot_id === botId) && ['queued', 'running', 'starting'].includes(t.status || ''));
+  const active = project
+    ? snap.turns.filter((t) => t.work_id === project.room_work_id && ['queued', 'running', 'starting'].includes(t.status || ''))
+    : privateActiveTurns(snap.turns, snap.work, botId);
   const exchange = activity.exchange; // scope.ts owns the in-scope predicate
   const delegated = snap.work.find((w) => activity.scope.has(w.id) && w.owner_bot_id !== botId && w.attention === 'working');
   const recovering = snap.turns.some((t) => activity.scope.has(t.work_id || '') && t.recovery_dispatched && activity.tasks.some((task) => task.id === t.recovery_dispatched));

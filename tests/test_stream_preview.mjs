@@ -74,3 +74,19 @@ test('an unbound project has no Inspector work and cannot use a private hint', (
     globalThis.sessionStorage = previous;
   }
 });
+
+import {privateActiveTurns, privateProgressWork} from '../web-src/pure.ts';
+
+test('private chat progress never selects a project room', () => {
+  const delivered = {id: 'work-private', owner_bot_id: 'bot-lead', attention: 'settled', room: false, created: 1};
+  const room = {id: 'work-room', owner_bot_id: 'bot-lead', attention: 'working', room: true, created: 3, goal: '房间目标'};
+  assert.equal(privateProgressWork([delivered, room], 'bot-lead', delivered), undefined);
+  const other = {id: 'work-other', owner_bot_id: 'bot-lead', attention: 'working', room: false, created: 2};
+  assert.equal(privateProgressWork([delivered, room, other], 'bot-lead', delivered), other);
+  const turns = [
+    {id: 't-room', bot_id: 'bot-lead', work_id: 'work-room', status: 'running'},
+    {id: 't-priv', bot_id: 'bot-lead', work_id: 'work-private', status: 'queued'},
+  ];
+  const active = privateActiveTurns(turns, [delivered, room], 'bot-lead');
+  assert.deepEqual(active.map((t) => t.id), ['t-priv']);
+});

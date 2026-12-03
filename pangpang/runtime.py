@@ -448,6 +448,8 @@ class Runtime:
             target = self.store.get("work", body["work_id"])
             if target.get("owner_bot_id") != bot_id:
                 raise Fault("work_forbidden", 403)
+            if project_room.is_room_work(work) or project_room.is_room_work(target):
+                raise Fault("work_forbidden", 403)
             if target.get("status") in {"linked", "cancelled", "failed"}:
                 raise Fault("target_work_terminal")
             return

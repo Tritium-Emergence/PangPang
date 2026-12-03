@@ -8,7 +8,7 @@ from pangpang.context import projection
 from pangpang.history import search, visible_work
 from pangpang.runtime import Runtime
 from pangpang.service import Service
-from pangpang.store import Fault, uid
+from pangpang.store import Fault, uid, encode
 from pangpang import project_room
 
 
@@ -778,6 +778,57 @@ class ProjectRoomTests(unittest.TestCase):
         frame = live_stream_frame(turn["id"], entry, "", -1, deltas=True)
         self.assertEqual(frame.get("bot_id"), self.member)
         self.assertNotEqual(frame.get("bot_id"), work["owner_bot_id"])
+
+
+    def test_named_permission_reply_picks_the_right_member_among_two(self):
+        other = self.app.create_bot({"name": "助手", "role": "助"})["id"]
+        project, work, sent = self._room(members=[self.lead, self.member, other])
+        first = self.app.store.get("turn", sent["turn_id"])
+        first["status"] = "done"
+        self.app.store.put("turn", first)
+        self._running_member_task(work)  # request 9001
+        other_task = self.app.store.put("task", {
+            "id": uid("task"), "work_id": work["id"], "owner_bot_id": other,
+            "acting_bot_id": other, "status": "running", "host_id": "local",
+            "installation_id": "codex-local", "execution_id": uid("exec"), "created": 2,
+            "permission_asks": [{"request_id": "9002", "title": "run"}]})
+        other_dep = self.app.store.put("dependency", {
+            "id": uid("dep"), "source_work_id": work["id"], "kind": "task",
+            "target_id": other_task["id"], "status": "pending", "created": 2})
+        work = self.app.store.get("work", work["id"])
+        work["pending_dep_ids"] = list(work.get("pending_dep_ids") or []) + [other_dep["id"]]
+        work["status"] = "waiting"
+        self.app.store.put("work", work)
+        ambiguous = self.app.send_project(project["id"], {"text": "同意"}, uid("key"))
+        self.assertIsNone(ambiguous.get("turn_id"))
+        leftover = [m for m in self.app.store.find("message", work_id=work["id"])
+                    if m.get("content") == "同意"]
+        self.assertTrue(leftover)
+        self.assertFalse(leftover[-1].get("consumed_by_turn_id"))
+        named = self.app.send_project(project["id"], {"text": "同意 9001"}, uid("key"))
+        turn = self.app.store.get("turn", named["turn_id"])
+        self.assertEqual(turn["acting_bot_id"], self.member)
+        self.assertEqual(turn["bot_id"], self.member)
+        uttered = [m for m in self.app.store.find("message", work_id=work["id"])
+                   if m.get("content") == "同意 9001"]
+        self.assertTrue(uttered)
+        self.assertEqual(uttered[-1].get("consumed_by_turn_id"), turn["id"])
+
+    def test_private_link_candidates_exclude_rooms(self):
+        from pangpang.semantic_gate import CandidateSetBuilder
+        project = self._project(members=[self.lead, self.member], title="密室口令紫藤")
+        sent = self.app.send_project(project["id"], {"text": "开始讨论"}, uid("key"))
+        work = self.app.store.get("work", sent["work_id"])
+        private = self.app.send(self.lead, {"text": "私聊旧事"}, uid("key"))
+        turn = self.app.store.get("turn", private["turn_id"])
+        candidates, _, _ = CandidateSetBuilder(self.app)._link_candidates(turn)
+        blob = encode(candidates)
+        self.assertNotIn(work["id"], [row["id"] for row in candidates])
+        self.assertNotIn("密室口令紫藤", blob)
+        Runtime(self.app)._semantic_preflight(turn, "link_work", {"work_id": private["work_id"]})
+        with self.assertRaises(Fault) as caught:
+            Runtime(self.app)._semantic_preflight(turn, "link_work", {"work_id": work["id"]})
+        self.assertEqual(caught.exception.code, "work_forbidden")
 
 
 

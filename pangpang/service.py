@@ -1545,10 +1545,25 @@ class Service:
             return work["owner_bot_id"], list(inbox)
         lead = work["owner_bot_id"]
         # A user reply goes to the member whose running task is asking for a
-        # permission: only that principal may resolve it.
-        user_dest = (self._permission_actor(work) if has_user else None) or lead
+        # permission: only that principal may resolve it. If several members are
+        # asking, the utterance must uniquely name one request; an ambiguous
+        # decision is left unconsumed rather than given to the lead, who cannot
+        # approve for anyone.
+        utterance = next((m.get("content") for m in reversed(inbox)
+                          if m.get("wake_intent") == "user"
+                          and isinstance(m.get("content"), str)), None) if has_user else None
+        permission_target = self._permission_actor(work, utterance) if has_user else None
+        permission_like = False
+        if has_user and permission_target is None and utterance and self._permission_asks(work):
+            permission_like = runner.classify_permission_utterance(utterance) is not None
+        if permission_target:
+            user_dest = permission_target
+        elif permission_like:
+            user_dest = None
+        else:
+            user_dest = lead if has_user else None
         if has_user:
-            chosen = user_dest
+            chosen = user_dest or lead
         else:
             tagged = next((m.get("acting_bot_id") for m in reversed(inbox) if m.get("acting_bot_id")), None)
             chosen = tagged or lead
@@ -1562,18 +1577,19 @@ class Service:
                 dest = lead
             else:
                 dest = chosen
-            if dest == chosen:
+            if dest is not None and dest == chosen:
                 taken.append(message)
         if not taken:
+            if permission_like:
+                return lead, []
             chosen = lead
             taken = [m for m in inbox if (m.get("acting_bot_id") or lead) == lead
                      or m.get("wake_intent") == "user"]
         return chosen, taken
 
-    def _permission_actor(self, work):
-        """The one principal whose pending task has an open permission prompt, or
-        None when no prompt is open or more than one principal is asking."""
-        principals = set()
+    def _permission_asks(self, work):
+        """Open permission prompts on this Work, keyed by task principal."""
+        asks = {}
         for dep_id in work.get("pending_dep_ids") or []:
             try:
                 dep = self.store.get("dependency", dep_id)
@@ -1582,9 +1598,24 @@ class Service:
                 task = self.store.get("task", dep["target_id"])
             except Fault:
                 continue
-            if task.get("permission_asks"):
-                principals.add(project_room.task_principal(task))
-        return principals.pop() if len(principals) == 1 else None
+            principal = project_room.task_principal(task)
+            ids = {str(item.get("request_id") or "") for item in (task.get("permission_asks") or [])}
+            ids.discard("")
+            if principal and ids:
+                asks.setdefault(principal, set()).update(ids)
+        return asks
+
+    def _permission_actor(self, work, utterance=None):
+        """The principal uniquely identified by open permission prompts, or None."""
+        asks = self._permission_asks(work)
+        if not asks:
+            return None
+        if len(asks) == 1:
+            return next(iter(asks))
+        import re
+        tokens = set(re.findall(r"[A-Za-z0-9_-]+", utterance or ""))
+        matched = {principal for principal, ids in asks.items() if ids & tokens}
+        return matched.pop() if len(matched) == 1 else None
 
     def ensure_work_turn(self, work_id, *, mode="normal"):
         """The single turn-scheduling authority. Coalesces the current

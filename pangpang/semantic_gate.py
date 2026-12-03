@@ -18,6 +18,7 @@ from .logs import get_logger
 from .env_compat import env_value, with_legacy_names
 from .coordinator_env import COORDINATOR_ENV_ALLOWLIST
 from .store import Fault, assert_no_txn_io, digest, encode
+from . import project_room
 
 
 log = get_logger("semantic_gate")
@@ -299,6 +300,7 @@ class CandidateSetBuilder:
         candidates = [
             self._project_work(w) for w in rows
             if w["id"] != turn["work_id"] and w.get("status") not in {"linked", "cancelled", "failed"}
+            and not project_room.is_room_work(w)
         ]
         candidates.sort(key=lambda x: x["id"])
         return candidates, complete, len(candidates)
