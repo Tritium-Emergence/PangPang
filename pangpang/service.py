@@ -1761,11 +1761,25 @@ class Service:
             turn["cancel_requested"] = True
             # A cancelled request must not leave a committed nomination behind
             # to wake another member.
-            for message in self._work_inbox(turn["work_id"]):
-                if (message.get("wake_intent") == "nomination"
-                        and message.get("nominated_by_turn_id") == turn_id):
+            for message in self.store.find("message", work_id=turn["work_id"],
+                                           wake_intent="nomination", newest=True, limit=100):
+                if message.get("nominated_by_turn_id") != turn_id:
+                    continue
+                taken_by = message.get("consumed_by_turn_id")
+                if not taken_by:
                     message["consumed_by_turn_id"] = "withdrawn"
                     self.store.put("message", message)
+                    continue
+                try:
+                    nominee_turn = self.store.get("turn", taken_by)
+                except Fault:
+                    continue
+                if nominee_turn["status"] == "queued":
+                    nominee_turn.update(status="cancelled", cancel_requested=True)
+                    self.store.put("turn", nominee_turn)
+                elif nominee_turn["status"] == "running":
+                    nominee_turn["cancel_requested"] = True
+                    self.store.put("turn", nominee_turn)
             if turn["status"] == "queued":
                 turn["status"] = "cancelled"
                 turn = self.store.put("turn", turn)
@@ -2335,7 +2349,8 @@ class Service:
         except Fault:
             work = None
         # Missing and foreign Works fail identically so callers cannot probe ids.
-        if work is None or work.get("owner_bot_id") != bot_id:
+        if (work is None or work.get("owner_bot_id") != bot_id
+                or project_room.is_room_work(work)):
             raise Fault("continue_work_forbidden", 403)
         if work.get("kind") != "conversation" or work.get("parent_work_id"):
             raise Fault("continue_work_not_continuable", 409)
@@ -2456,6 +2471,7 @@ class Service:
         recent = [w for w in self.store.find("work", owner_bot_id=bot_id,
                                               newest=True, limit=24)
                   if w.get("kind") == "conversation" and not w.get("parent_work_id")
+                  and not project_room.is_room_work(w)
                   and w["id"] != (hint or {}).get("id")
                   and not w.get("cancel_requested")
                   and w.get("status") not in {"cancelled", "linked", "failed"}][:7]
@@ -2753,6 +2769,10 @@ class Service:
                 candidate = self.store.get("work", target_work_id)
                 if candidate["owner_bot_id"] != bot_id:
                     raise Fault("wrong_work_owner", 403)
+                if (project_room.is_room_work(candidate)
+                        and body.get("project_id") != candidate.get("project_id")):
+                    # Only the project endpoint enters a room.
+                    raise Fault("project_forbidden", 403)
                 forked = {"cancelled", "linked", "failed"}
                 # An explicit continuation honours the full terminal contract, so a
                 # delivered Work is forked too, never revived. A user correction
@@ -2896,6 +2916,8 @@ class Service:
                 return target
             if current["owner_bot_id"] != turn["bot_id"] or target["owner_bot_id"] != turn["bot_id"]:
                 raise Fault("work_forbidden", 403)
+            if project_room.is_room_work(current) or project_room.is_room_work(target):
+                raise Fault("work_forbidden", 403)
             # A linked/cancelled/failed target cannot be reopened; a delivered
             # Work can be continued (the user is resuming an earlier conversation).
             if target["status"] in {"linked", "cancelled", "failed"}:
@@ -3009,6 +3031,9 @@ class Service:
             target = self.active_bot(body.get("target_bot_id", target_work["owner_bot_id"]))
             if source_work["owner_bot_id"] != source_id or target_work["owner_bot_id"] != target["id"] or target["id"] == source_id:
                 raise Fault("invalid_peer_exchange", 400)
+            if project_room.is_room_work(source_work) or project_room.is_room_work(target_work):
+                raise Fault("invalid_peer_exchange", 400,
+                            advice="A project room takes no bot-to-bot messages.")
             # Admission recheck: a cancelled source cannot create new
             # downstream work; a cancelled target cannot accept a requires-response
             # exchange (the source would otherwise wait forever).

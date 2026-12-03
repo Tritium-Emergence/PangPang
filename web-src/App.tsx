@@ -76,7 +76,11 @@ export function App() {
   // 待处理 navigation: a Work opens its Bot's chat with that Work current in the right
   // pane (approve / stop / recover there); anything else opens the Work pane.
   const goto: Goto = {
-    work: (w) => { store.select(w.owner_bot_id); store.setContinueTarget({id: w.id, goal: w.goal || ''}); setPane('chat'); },
+    work: (w) => {
+      const room = w.room ? (store.snapshot?.projects || []).find((p) => p.room_work_id === w.id) : undefined;
+      if (room) { store.selectProject(room.id); setPane('chat'); return; }
+      store.select(w.owner_bot_id); store.setContinueTarget({id: w.id, goal: w.goal || ''}); setPane('chat');
+    },
     pane: () => setPane('work'),
   };
 
@@ -90,6 +94,9 @@ export function App() {
     ? (store.snapshot.projects || []).find((p) => p.id === store.selectedProjectId)
     : undefined;
   const botName = (id?: string) => store.snapshot!.bots.find((b) => b.id === id)?.name || id || '';
+  // Inside a project room the pane acts for the room's lead, never for whichever
+  // Bot happened to be selected before entering.
+  const paneBot = (project && store.snapshot.bots.find((b) => b.id === project.owner_bot_id)) || bot;
   const memberNames = project
     ? (project.member_bot_ids?.length ? project.member_bot_ids : [project.owner_bot_id]).filter(Boolean).map((id) => botName(id!)).join(' · ')
     : '';
@@ -125,10 +132,10 @@ export function App() {
             <button className="notice-x ml-auto" onClick={() => store.setNotice(null)}>×</button>
           </div>
 ): null}
-        {pane === 'chat' && bot ? (
+        {pane === 'chat' && paneBot ? (
           <>
-            <Chat key={project ? 'room:' + project.id : 'chat:' + bot.id} store={store} botId={bot.id} />
-            <Composer key={project ? 'room-composer:' + project.id : 'composer:' + bot.id} store={store} botId={bot.id} />
+            <Chat key={project ? 'room:' + project.id : 'chat:' + paneBot.id} store={store} botId={paneBot.id} />
+            <Composer key={project ? 'room-composer:' + project.id : 'composer:' + paneBot.id} store={store} botId={paneBot.id} />
           </>
 ): pane === 'work' ? (
           <WorkPane store={store} />
@@ -136,7 +143,7 @@ export function App() {
           <HostsView store={store} />
 )}
       </main>
-      <Inspector store={store} botId={bot?.id} goto={goto} />
+      <Inspector store={store} botId={paneBot?.id} goto={goto} />
     </div>
 );
 }

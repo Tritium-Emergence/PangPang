@@ -440,7 +440,8 @@ class Runtime:
         """
         bot_id = current["bot_id"]
         work = self.store.get("work", current["work_id"])
-        if work.get("owner_bot_id") != bot_id:
+        from . import project_room
+        if not project_room.may_act_on_work(bot_id, work, self.service._project_for_work(work)):
             raise Fault("wrong_work_owner", 403)
 
         if name == "link_work":

@@ -636,6 +636,83 @@ class ProjectRoomTests(unittest.TestCase):
         index.assert_called_with(self.app, project["id"])
         self.assertIn("project_memory", packet)
 
+    def test_private_routing_never_selects_or_enters_a_room(self):
+        project, work, sent = self._room()
+        routing = self.app.resolve_continuation(self.lead, {"text": "继续聊那个话题"})
+        self.assertNotIn(work["id"], [row["work_id"] for row in routing["candidate_snapshot"]])
+        with self.assertRaises(Fault) as caught:
+            self.app.resolve_continuation(self.lead, {"text": "继续", "continue_work_id": work["id"]})
+        self.assertEqual(caught.exception.code, "continue_work_forbidden")
+        # Even a resolved target cannot commit a private message into a room.
+        with self.assertRaises(Fault) as caught:
+            self.app.send(self.lead, {"text": "私聊", "work_id": work["id"]}, uid("key"))
+        self.assertEqual(caught.exception.code, "project_forbidden")
+
+    def test_bot_peer_messages_and_links_cannot_cross_a_room_boundary(self):
+        project, work, sent = self._room()
+        private = self.app.send(self.member, {"text": "私聊"}, uid("key"))
+        refs_before = list(self.app.store.get("work", work["id"]).get("refs", []))
+        artifact = self.app.store.put("artifact", {
+            "id": uid("artifact"), "owner_bot_id": self.member, "work_id": private["work_id"],
+            "path": "private.txt", "digest": "d", "size": 1})
+        with self.assertRaises(Fault) as caught:
+            self.app.send_bot_message(self.member, private["work_id"], {
+                "target_work_id": work["id"], "target_bot_id": self.lead,
+                "text": "带上这个", "refs": [artifact["id"]]})
+        self.assertEqual(caught.exception.code, "invalid_peer_exchange")
+        self.assertEqual(self.app.store.get("work", work["id"]).get("refs", []), refs_before)
+        with self.assertRaises(Fault) as caught:
+            self.app.send_bot_message(self.lead, work["id"], {
+                "target_work_id": private["work_id"], "target_bot_id": self.member, "text": "出去"})
+        self.assertEqual(caught.exception.code, "invalid_peer_exchange")
+        lead_private = self.app.send(self.lead, {"text": "另一件事"}, uid("key"))
+        with self.assertRaises(Fault) as caught:
+            self.app.link_work(lead_private["turn_id"], work["id"])
+        self.assertEqual(caught.exception.code, "work_forbidden")
+
+    def test_semantic_preflight_admits_the_nominee_not_an_outsider(self):
+        project, work, nominee_turn = self._room_turn()
+        rt = Runtime(self.app)
+        _, dep = self._running_member_task(work, asks=False)
+        body = {"dep_id": dep["id"]}
+        rt._semantic_preflight(nominee_turn, "cancel_dependency", body)
+        outsider = self.app.create_bot({"name": "外人", "role": "客"})["id"]
+        with self.assertRaises(Fault) as caught:
+            rt._semantic_preflight(dict(nominee_turn, bot_id=outsider, acting_bot_id=outsider),
+                                   "cancel_dependency", body)
+        self.assertEqual(caught.exception.code, "wrong_work_owner")
+
+    def test_cancelling_the_lead_turn_also_stops_an_already_queued_nominee(self):
+        project, work, sent = self._room()
+        lead_turn_id = sent["turn_id"]
+        _, nominee_turn = self._nominate(project, work, sent)
+        self.assertEqual(nominee_turn["status"], "queued")
+        self.app.cancel_turn(lead_turn_id)
+        self.assertEqual(self.app.store.get("turn", nominee_turn["id"])["status"], "cancelled")
+        self.assertIsNone(self.app.ensure_work_turn(work["id"]))
+
+    def test_three_nomination_round_trips_fit_the_request_budget(self):
+        project, work, sent = self._room()
+        lead_turn = self.app.store.get("turn", sent["turn_id"])
+        for round_number in range(3):
+            lead_turn["status"] = "running"
+            self.app.store.put("turn", lead_turn)
+            root = lead_turn.get("accounted_root_request_id")
+            self.app.nominate_speaker(self.lead, work["id"],
+                                      {"bot_id": self.member, "question": "第%d问" % round_number},
+                                      turn_id=lead_turn["id"], root_request_id=root)
+            lead_turn["status"] = "done"
+            self.app.store.put("turn", lead_turn)
+            nominee_turn = self.app.ensure_work_turn(work["id"])
+            self.assertEqual(nominee_turn["acting_bot_id"], self.member)
+            nominee_turn["status"] = "running"
+            self.app.store.put("turn", nominee_turn)
+            self.app.finish_turn(nominee_turn, "第%d答" % round_number)
+            lead_turn = next(t for t in self.app.store.find("turn", work_id=work["id"])
+                             if t["status"] == "queued")
+            self.assertEqual(lead_turn["acting_bot_id"], self.lead)
+            self.assertEqual(lead_turn.get("accounted_root_request_id"), root)
+
 
 if __name__ == "__main__":
     unittest.main()

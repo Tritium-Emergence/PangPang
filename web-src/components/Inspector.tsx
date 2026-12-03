@@ -30,7 +30,11 @@ export function Inspector({store, botId, goto}: {store: Store; botId?: string; g
   const snap = store.snapshot!;
   if (!botId) return <aside className="hidden w-72 shrink-0 flex-col border-l border-line bg-raised lg:flex"><AttentionPanel snap={snap} goto={goto} /></aside>;
 
-  const curId = store.continueTarget?.id || currentWorkId(botId, store.messages);
+  const project = store.selectedProjectId
+    ? (snap.projects || []).find((item) => item.id === store.selectedProjectId)
+    : undefined;
+  // In a room the current Work is the room's own, whatever 1:1 Work this tab last pinned.
+  const curId = project?.room_work_id || store.continueTarget?.id || currentWorkId(botId, store.messages);
   const activity = conversationActivity(snap, botId, curId);
   const current = (snap.work || []).find((w) => w.id === curId);
 

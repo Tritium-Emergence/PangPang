@@ -94,7 +94,7 @@ export function Chat({store, botId}: {store: Store; botId: string}) {
   }, []);
 
   const botName = (id?: string) => snap.bots.find((b) => b.id === id)?.name || id || t('chat.botFallback');
-  const pendingSends = store.pendingSends.filter((p) => p.botId === botId);
+  const pendingSends = store.pendingSends.filter((p) => p.botId === (project ? 'room:' + project.id : botId));
   const {flow, pinned} = splitPinnedTimeline([
     ...visible.map((m) => ({key: 'message-' + m.id, at: m.created || 0, node: <MessageBubble m={m} snap={snap} botName={botName} roomLeadId={project?.owner_bot_id} onReply={(workId) => {
       if (project) return;
@@ -104,13 +104,13 @@ export function Chat({store, botId}: {store: Store; botId: string}) {
     ...taskCards.map((task) => ({key: 'approval-' + task.id, at: task.created || 0, pin: true as const, node: <TaskCard task={task} store={store} />})),
     ...pendingSends.map((p) => ({key: 'pending-' + p.id, at: p.created || 0, node: <div data-testid="pending-msg"><MessageBubble m={{id: p.id, kind: 'user', from: 'user', content: p.text, created: p.created}} snap={snap} botName={botName} /></div>})),
   ]);
-  const curId = currentWorkId(botId, store.messages);
+  const curId = project ? project.room_work_id : currentWorkId(botId, store.messages);
   const current = snap.work.find((w) => w.id === curId);
   // A tab may still be reading a delivered conversation while this Bot works on
   // another job. This display fallback does not alter Inspector/action scope.
-  const progressWork = current?.attention === 'working' ? current: snap.work.filter((w) => w.owner_bot_id === botId && w.attention === 'working').sort((a, b) => (b.created || 0) - (a.created || 0))[0];
+  const progressWork = current?.attention === 'working' ? current: project ? undefined : snap.work.filter((w) => w.owner_bot_id === botId && w.attention === 'working').sort((a, b) => (b.created || 0) - (a.created || 0))[0];
   const activity = conversationActivity(snap, botId, progressWork?.id || curId);
-  const active = snap.turns.filter((t) => t.bot_id === botId && ['queued', 'running', 'starting'].includes(t.status || ''));
+  const active = snap.turns.filter((t) => (project ? t.work_id === project.room_work_id : t.bot_id === botId) && ['queued', 'running', 'starting'].includes(t.status || ''));
   const exchange = activity.exchange; // scope.ts owns the in-scope predicate
   const delegated = snap.work.find((w) => activity.scope.has(w.id) && w.owner_bot_id !== botId && w.attention === 'working');
   const recovering = snap.turns.some((t) => activity.scope.has(t.work_id || '') && t.recovery_dispatched && activity.tasks.some((task) => task.id === t.recovery_dispatched));
@@ -181,12 +181,16 @@ export function Chat({store, botId}: {store: Store; botId: string}) {
           <div className="source text-xs text-muted">{botName(botId)}{!active.length && progressWork ? ` · ${progressWork.goal}`: ''}</div>
           <div className="body mt-1 rounded-2xl bg-raised px-4 py-2 text-muted shadow-sm">{progress}</div>
         </div>: null}
-        {livePreviews.map(([turnId, p]) => (
+        {livePreviews.map(([turnId, p]) => {
+          // The speaker is the turn's acting Bot, never the previously selected one.
+          const speaker = project ? (snap.turns.find((t) => t.id === turnId)?.bot_id || project.owner_bot_id) : botId;
+          return (
           <div key={'preview-' + turnId} data-testid="stream-preview" data-turn={turnId} className="my-2 max-w-[80%]">
-            <div className="text-xs text-muted">{botName(botId)}</div>
+            <div className="text-xs text-muted">{botName(speaker)}{project && speaker === project.owner_bot_id ? ' · ' + t('msg.leadTag') : ''}</div>
             <div className="body mt-1 whitespace-pre-wrap rounded-2xl bg-raised px-4 py-2 text-ink shadow-sm">{p.text}</div>
           </div>
-))}
+          );
+        })}
       </div>
       {/* Outside the live region: the clock changes on each poll and must not be announced. */}
       {progress && progressLine ? <div data-testid="chat-progress-line" aria-hidden="true" className="-mt-1 mb-2 max-w-[80%] px-4 text-xs text-muted">{progressLine}</div>: null}
