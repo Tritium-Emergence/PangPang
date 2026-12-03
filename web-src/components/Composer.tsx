@@ -171,7 +171,10 @@ export function Composer({store, botId}: {store: Store; botId: string}) {
           r.onerror = () => bad(new Error('invalid_upload')); r.readAsDataURL(f);
         });
         if (!mine()) return;
-        const a = await api<any>(`bots/${botId}/uploads`, {host_id: host, name: f.name || 'pasted.png', data});
+        const a = await api<any>(`bots/${botId}/uploads`, {
+          host_id: host, name: f.name || 'pasted.png', data,
+          ...(projectId ? {project_id: projectId}: {}),
+        });
         if (!mine()) return;
         const preview = /^image\//.test(f.type) ? `data:${f.type};base64,${data}`: undefined;
         setAttached((prev) => prev.map((x) => x.id === tmp ? {id: a.id, name: a.name || f.name || 'file', preview}: x));

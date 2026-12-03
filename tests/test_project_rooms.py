@@ -1085,6 +1085,97 @@ class ProjectRoomTests(unittest.TestCase):
         self.assertEqual(last_user, {leftover["content"]})
 
 
+    def test_permission_classification_freezes_while_a_room_turn_is_running(self):
+        other = self.app.create_bot({"name": "助手", "role": "助"})["id"]
+        project, work, sent = self._room(members=[self.lead, self.member, other])
+        first = self.app.store.get("turn", sent["turn_id"])
+        first["status"] = "running"
+        self.app.store.put("turn", first)
+        self._running_member_task(work)
+        self._running_member_task(work, bot_id=other, request_id="9001", created=2)
+        held = self.app.send_project(project["id"], {"text": "同意 9001"}, uid("key"))
+        self.assertIsNone(held.get("turn_id"))
+        held_msg = [m for m in self.app.store.find("message", work_id=work["id"])
+                    if m.get("content") == "同意 9001"][-1]
+        self.assertTrue(held_msg.get("permission_hold"))
+        member_task = [t for t in self.app.store.find("task", work_id=work["id"])
+                       if t.get("acting_bot_id") == self.member][-1]
+        member_task["permission_asks"] = []
+        self.app.store.put("task", member_task)
+        first["status"] = "done"
+        self.app.store.put("turn", first)
+        follow = self.app.ensure_work_turn(work["id"])
+        held_msg = self.app.store.get("message", held_msg["id"])
+        self.assertTrue(held_msg.get("permission_hold"))
+        self.assertFalse(held_msg.get("consumed_by_turn_id"))
+        if follow:
+            self.assertNotIn(held_msg["id"], follow.get("message_ids") or [])
+
+    def test_held_permission_reply_does_not_block_task_result_wakeup(self):
+        other = self.app.create_bot({"name": "助手", "role": "助"})["id"]
+        project, work, sent = self._room(members=[self.lead, self.member, other])
+        first = self.app.store.get("turn", sent["turn_id"])
+        first["status"] = "done"
+        self.app.store.put("turn", first)
+        self._running_member_task(work)
+        self._running_member_task(work, bot_id=other, request_id="9001", created=2)
+        held = self.app.send_project(project["id"], {"text": "同意 9001"}, uid("key"))
+        self.assertIsNone(held.get("turn_id"))
+        held_msg = [m for m in self.app.store.find("message", work_id=work["id"])
+                    if m.get("content") == "同意 9001"][-1]
+        self.assertTrue(held_msg.get("permission_hold"))
+        waiting = self.app.store.get("work", work["id"])
+        waiting["pending_dep_ids"] = []
+        waiting["status"] = "active"
+        self.app.store.put("work", waiting)
+        result = self.app._stamp_message({
+            "id": uid("msg"), "bot_id": self.lead, "work_id": work["id"],
+            "kind": "execution_result", "from": self.member, "acting_bot_id": self.member,
+            "content": "任务已完成", "created": 9, "inbox_eligible": True,
+        })
+        result["wake_intent"] = "dependency_result"
+        result = self.app.store.put("message", result)
+        follow = self.app.ensure_work_turn(work["id"])
+        self.assertIsNotNone(follow)
+        self.assertEqual(follow["acting_bot_id"], self.member)
+        self.assertIn(result["id"], follow.get("message_ids") or [])
+        held_msg = self.app.store.get("message", held_msg["id"])
+        self.assertTrue(held_msg.get("permission_hold"))
+        self.assertFalse(held_msg.get("consumed_by_turn_id"))
+        self.assertNotIn(held_msg["id"], follow.get("message_ids") or [])
+
+    def test_room_upload_is_absent_from_private_catalog_and_evidence(self):
+        import base64
+        project, work, sent = self._room()
+        workspace = self.root / "inbox-ws"
+        workspace.mkdir()
+        self.app.execution.hosts["local"]["allowed_roots"] = [str(workspace)]
+        raw = b"confidential-room-doc"
+        artifact = self.app.upload_file(self.lead, {
+            "host_id": "local", "name": "secret.txt",
+            "data": base64.b64encode(raw).decode(),
+            "project_id": project["id"],
+        })
+        self.assertEqual(artifact.get("work_id"), work["id"])
+        self.assertEqual(self.app.evidence(self.lead, artifact["id"], work)["id"], artifact["id"])
+        private = self.app.send(self.lead, {"text": "私聊"}, uid("key"))
+        private_work = self.app.store.get("work", private["work_id"])
+        private_turn = self.app.store.get("turn", private["turn_id"])
+        catalog = Runtime(self.app).invoke(private_turn, "catalog", {})
+        self.assertNotIn(artifact["id"], [row.get("id") for row in catalog.get("recent_artifacts") or []])
+        with self.assertRaises(Fault) as caught:
+            self.app.read_evidence(self.lead, artifact["id"], private_work)
+        self.assertEqual(caught.exception.code, "evidence_forbidden")
+        outsider = self.app.create_bot({"name": "外人", "role": "客"})["id"]
+        with self.assertRaises(Fault) as caught:
+            self.app.upload_file(outsider, {
+                "host_id": "local", "name": "nope.txt",
+                "data": base64.b64encode(raw).decode(),
+                "project_id": project["id"],
+            })
+        self.assertEqual(caught.exception.code, "project_forbidden")
+
+
 
 if __name__ == "__main__":
     unittest.main()

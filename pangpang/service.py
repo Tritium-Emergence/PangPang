@@ -1525,11 +1525,17 @@ class Service:
         rows.sort(key=lambda m: (m.get("sequence", 0), m.get("created", 0)))
         return rows
 
+    @staticmethod
+    def _scheduling_inbox(inbox):
+        """Held permission replies stay on the transcript but do not wake a turn."""
+        return [m for m in inbox if not m.get("permission_hold")]
+
     def _inbox_wakes(self, work, inbox):
         """Whether the unconsumed inbox warrants scheduling a turn now. A direct
         delegator update is server-authorized for this existing child Work and may
         wake it while it is waiting; ordinary peer traffic still cannot break the
         dependency join. FYIs never wake alone."""
+        inbox = self._scheduling_inbox(inbox)
         if not inbox:
             return False
         pending = bool(work.get("pending_dep_ids"))
@@ -1726,7 +1732,7 @@ class Service:
             if project_room.lead_departed(self, project):
                 self._close_departed_room(work, project)
                 return None
-        inbox = self._work_inbox(work_id)
+        inbox = self._scheduling_inbox(self._work_inbox(work_id))
         if not inbox:
             return None
         pending = bool(work.get("pending_dep_ids"))
@@ -2189,6 +2195,11 @@ class Service:
                 self.store.put("root_request", root_record)
             self._stamp_message(message, root_request_id=root)
             message = self.store.put("message", message)
+            # Freeze a room permission classification at admission, even if a
+            # running turn makes scheduling return before inbox routing.
+            if (source == "user" and kind == "user"
+                    and project_room.is_room_work(work)):
+                self._user_permission_dest(work, message, work["owner_bot_id"])
             # Coalescing authority decides whether/which turn consumes this message.
             turn = self.ensure_work_turn(work["id"])
             turn_id = turn["id"] if turn else None
@@ -6560,7 +6571,13 @@ class Service:
         info = self.execution.inspect_file(h, name[:200], "receive", body["data"])
         if info.get("digest") != hashlib.sha256(raw).hexdigest():
             raise Fault("transfer_digest_mismatch")
-        artifact = dict(info, id=uid("artifact"), owner_bot_id=bot_id, host_id=h["id"], work_id=None,
+        work_id = None
+        project_id = body.get("project_id")
+        if project_id:
+            project = self.store.get("project", project_id)
+            project_room.assert_member(project, bot_id)
+            work_id = self._ensure_room_work(project)["id"]
+        artifact = dict(info, id=uid("artifact"), owner_bot_id=bot_id, host_id=h["id"], work_id=work_id,
                         source="user_upload", name=Path(info["path"]).name, size=len(raw))
         self._keep_model_image(artifact, raw)
         return self.store.put("artifact", artifact)
