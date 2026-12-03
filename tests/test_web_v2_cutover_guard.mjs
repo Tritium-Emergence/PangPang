@@ -14,8 +14,9 @@ test('cutover control-plane entrypoints are all wired in React', () => {
   for (const p of [
     'routines/','/run',"'pause'","'resume'",
     'tasks/','/retry','/reconcile','/resolve',
-    'claims/','/resolve','artifacts/','/copy','projects',
+    'claims/','/resolve','artifacts/','/copy',
   ]) assert.ok(work.includes(p), 'WorkPane missing '+p);
+  assert.ok(side.includes('projects'), 'Sidebar missing projects');
   for (const p of ['installations/','devices/','/revoke']) assert.ok(hosts.includes(p), 'HostsView missing '+p);
   assert.ok(hosts.includes('setup/upgrade-plan') || hosts.includes("setup/upgrade"), 'HostsView missing cloud upgrade API');
   assert.ok(hosts.includes('hosts.cloudServer') || hosts.includes('cloudServer'), 'HostsView missing cloud version label');

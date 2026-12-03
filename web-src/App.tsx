@@ -76,7 +76,11 @@ export function App() {
   // 待处理 navigation: a Work opens its Bot's chat with that Work current in the right
   // pane (approve / stop / recover there); anything else opens the Work pane.
   const goto: Goto = {
-    work: (w) => { store.select(w.owner_bot_id); store.setContinueTarget({id: w.id, goal: w.goal || ''}); setPane('chat'); },
+    work: (w) => {
+      const room = w.room ? (store.snapshot?.projects || []).find((p) => p.room_work_id === w.id) : undefined;
+      if (room) { store.selectProject(room.id); setPane('chat'); return; }
+      store.select(w.owner_bot_id); store.setContinueTarget({id: w.id, goal: w.goal || ''}); setPane('chat');
+    },
     pane: () => setPane('work'),
   };
 
@@ -86,6 +90,16 @@ export function App() {
   const bot = store.snapshot.bots.find((b) => b.id === store.selected)
     || store.snapshot.bots.find((b) => b.lifecycle !== 'archived')
     || store.snapshot.bots[0];
+  const project = store.selectedProjectId
+    ? (store.snapshot.projects || []).find((p) => p.id === store.selectedProjectId)
+    : undefined;
+  const botName = (id?: string) => store.snapshot!.bots.find((b) => b.id === id)?.name || id || '';
+  // Inside a project room the pane acts for the room's lead, never for whichever
+  // Bot happened to be selected before entering.
+  const paneBot = (project && store.snapshot.bots.find((b) => b.id === project.owner_bot_id)) || bot;
+  const memberNames = project
+    ? (project.member_bot_ids?.length ? project.member_bot_ids : [project.owner_bot_id]).filter(Boolean).map((id) => botName(id!)).join(' · ')
+    : '';
 
   return (
     <div id="shell" className="shell-root flex overflow-hidden text-ink">
@@ -98,8 +112,9 @@ export function App() {
             onClick={() => setNavOpen((v) => !v)}
           >☰</button>
           <div className="min-w-0 flex-1">
-            <h2 id="bot-name" className="truncate text-lg font-semibold">{bot?.name || t('header.defaultBotName')}</h2>
-            {bot?.role ? <p id="bot-role" className="truncate text-sm text-muted">{bot.role}</p>: null}
+            <h2 id="bot-name" className="truncate text-lg font-semibold">{project ? project.title : (bot?.name || t('header.defaultBotName'))}</h2>
+            {project ? <p id="bot-role" className="truncate text-sm text-muted">{t('workpane.lead')} {botName(project.owner_bot_id)}{memberNames ? ' · ' + memberNames : ''}</p>
+              : bot?.role ? <p id="bot-role" className="truncate text-sm text-muted">{bot.role}</p>: null}
           </div>
           <span id="connection" className="hidden text-xs text-muted sm:inline">
             {store.connection === 'connected' ? t('header.connected'): store.connection === 'reconnecting' ? t('header.reconnecting'): t('header.connectingDot')}
@@ -117,10 +132,10 @@ export function App() {
             <button className="notice-x ml-auto" onClick={() => store.setNotice(null)}>×</button>
           </div>
 ): null}
-        {pane === 'chat' && bot ? (
+        {pane === 'chat' && paneBot ? (
           <>
-            <Chat key={'chat:' + bot.id} store={store} botId={bot.id} />
-            <Composer key={'composer:' + bot.id} store={store} botId={bot.id} />
+            <Chat key={project ? 'room:' + project.id : 'chat:' + paneBot.id} store={store} botId={paneBot.id} />
+            <Composer key={project ? 'room-composer:' + project.id : 'composer:' + paneBot.id} store={store} botId={paneBot.id} />
           </>
 ): pane === 'work' ? (
           <WorkPane store={store} />
@@ -128,7 +143,7 @@ export function App() {
           <HostsView store={store} />
 )}
       </main>
-      <Inspector store={store} botId={bot?.id} goto={goto} />
+      <Inspector store={store} botId={paneBot?.id} goto={goto} />
     </div>
 );
 }

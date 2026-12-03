@@ -14,7 +14,7 @@ import type {Snapshot, Message} from './types';
 // burst of /events during an active turn collapses into one in-flight refresh + one
 // replay (not N concurrent snapshot fetches).
 
-export interface Preview {text: string; rev: number; done: boolean}
+export interface Preview {text: string; rev: number; done: boolean; bot_id?: string}
 export interface ContinueTarget {id: string; goal: string}
 export interface Attachment {id: string; name: string; preview?: string; uploading?: boolean}
 
@@ -36,6 +36,9 @@ export interface Store {
   selectionToken: () => number;
   selectionCurrent: (token: number) => boolean;
   select: (botId: string) => void;
+  selectedProjectId: string | null;
+  liveProject: () => string | null;
+  selectProject: (projectId: string) => void;
   refresh: (scope?: RefreshScope) => Promise<void>;
   login: (token: string) => Promise<void>;
   logout: () => Promise<void>;
@@ -59,6 +62,7 @@ export function useStore(): Store {
   const [pendingSends, setPendingSends] = useState<PendingSend[]>([]);
   const [authed, setAuthed] = useState(true);
   const [selected, setSelected] = useState('bot-main');
+  const [selectedProjectId, setSelectedProjectId] = useState<string | null>(null);
   const [connection, setConnection] = useState<Store['connection']>('connecting');
   const [notice, setNotice] = useState<string | null>(null);
   const [continueTarget, setContinueTarget] = useState<ContinueTarget | null>(null);
@@ -68,6 +72,8 @@ export function useStore(): Store {
   // without resubscribing on every selection change.
   const selectedRef = useRef(selected);
   selectedRef.current = selected;
+  const selectedProjectIdRef = useRef<string | null>(selectedProjectId);
+  selectedProjectIdRef.current = selectedProjectId;
   // Monotonic selection generation (bumped on every switch) — the true epoch.
   const generation = useRef(0);
 
@@ -81,15 +87,20 @@ export function useStore(): Store {
   // previous bot can never overwrite the current one (bot-switch race). Also prunes
   // previews whose durable final message has landed (retain-until-persisted handoff).
   const loadMessages = useCallback(async (bot: string, snap?: Snapshot) => {
-    const msgs = await api<Message[]>(`bots/${bot}/messages`);
+    const projectId = selectedProjectIdRef.current;
+    const msgs = projectId
+      ? await api<Message[]>(`projects/${projectId}/messages`)
+      : await api<Message[]>(`bots/${bot}/messages`);
     if (selectedRef.current !== bot) return; // selection moved on — drop stale result
+    if ((selectedProjectIdRef.current || null) !== (projectId || null)) return;
     setMessages(msgs);
+    const pendingScope = projectId ? 'room:' + projectId : bot;
     setPendingSends((prev) => {
-      const mine = prev.filter((p) => p.botId === bot);
+      const mine = prev.filter((p) => p.botId === pendingScope);
       if (!mine.length) return prev;
       const kept = reconcilePendingSends(mine, msgs);
       if (kept.length === mine.length) return prev;
-      return prev.filter((p) => p.botId !== bot).concat(kept);
+      return prev.filter((p) => p.botId !== pendingScope).concat(kept);
     });
     const persisted = new Set(msgs.filter((m) => m.kind === 'assistant' && m.turn_id).map((m) => m.turn_id));
     // A preview is only legitimately pending while its turn is still active. Prune it
@@ -143,12 +154,15 @@ export function useStore(): Store {
   }, [loadMessages]);
 
   const select = useCallback((botId: string) => {
-    if (selectedRef.current === botId) return;
+    const leavingRoom = !!selectedProjectIdRef.current;
+    if (selectedRef.current === botId && !leavingRoom) return;
+    selectedProjectIdRef.current = null;
     selectedRef.current = botId; // live bot id (SSE effects read this)
     generation.current += 1; // bump the monotonic epoch (A→B→A yields 3 generations)
     // Clear per-bot ephemeral state in the SAME batch as the selection change so the new
     // bot is never painted with the previous bot's messages/previews/attachments/target
     // even for one frame (they belong to the bot they were chosen for, a prior bug).
+    setSelectedProjectId(null);
     setSelected(botId);
     setMessages([]);
     setPreviews(new Map());
@@ -162,6 +176,17 @@ export function useStore(): Store {
     setPendingSends((prev) => prev.some((item) => item.id === id) ? prev.filter((item) => item.id !== id) : prev);
   }, []);
   const liveSelected = useCallback(() => selectedRef.current, []);
+  const liveProject = useCallback(() => selectedProjectIdRef.current, []);
+  const selectProject = useCallback((projectId: string) => {
+    if (selectedProjectIdRef.current === projectId) return;
+    selectedProjectIdRef.current = projectId;
+    generation.current += 1;
+    setSelectedProjectId(projectId);
+    setMessages([]);
+    setPreviews(new Map());
+    setContinueTarget(null);
+    setAttached(() => []);
+  }, []);
   const selectionToken = useCallback(() => generation.current, []);
   const selectionCurrent = useCallback((token: number) => generation.current === token, []);
 
@@ -170,9 +195,9 @@ export function useStore(): Store {
   // login/refresh path loads bot-main).
   const firstSel = useRef(true);
   useEffect(() => {
-    if (firstSel.current) { firstSel.current = false; return; }
+    if (firstSel.current) { firstSel.current = false; if (!selectedProjectId) return; }
     if (authed) void loadMessages(selected);
-  }, [selected, authed, loadMessages]);
+  }, [selected, selectedProjectId, authed, loadMessages]);
 
   const login = useCallback(async (token: string) => {
     await api('login', {token});
@@ -208,13 +233,16 @@ export function useStore(): Store {
     return () => { window.clearTimeout(timer); es.close(); };
   }, [authed, refresh]);
 
-  // Per-bot token delta stream: ephemeral preview only. Re-subscribes when the selected
-  // bot changes (a different stream), but NOT on snapshot renders.
+  // Per-bot or per-room token delta stream: ephemeral preview only. Re-subscribes when
+  // the selected bot or project room changes, but NOT on snapshot renders.
   useEffect(() => {
     if (!authed) return;
     const bot = selected;
+    const projectId = selectedProjectId;
     let refreshTimer: number | undefined;
-    const es = new EventSource('/api/v1/bots/' + bot + '/stream?deltas=1');
+    const es = new EventSource(projectId
+      ? '/api/v1/projects/' + projectId + '/stream?deltas=1'
+      : '/api/v1/bots/' + bot + '/stream?deltas=1');
     es.onmessage = (e) => {
       let m: any;
       try { m = JSON.parse(e.data); } catch { return; }
@@ -242,10 +270,10 @@ export function useStore(): Store {
     };
     es.onerror = () => {};
     return () => { window.clearTimeout(refreshTimer); es.close(); };
-  }, [authed, selected, refresh]);
+  }, [authed, selected, selectedProjectId, refresh]);
 
   // initial load
   useEffect(() => { void refresh(); }, [refresh]);
 
-  return {snapshot, messages, previews, pendingSends, pushPendingSend, dropPendingSend, authed, selected, liveSelected, selectionToken, selectionCurrent, select, refresh, login, logout, connection, notice, setNotice, continueTarget, setContinueTarget, attached, setAttached};
+  return {snapshot, messages, previews, pendingSends, pushPendingSend, dropPendingSend, authed, selected, selectedProjectId, liveSelected, liveProject, selectionToken, selectionCurrent, select, selectProject, refresh, login, logout, connection, notice, setNotice, continueTarget, setContinueTarget, attached, setAttached};
 }

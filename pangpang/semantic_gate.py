@@ -18,6 +18,7 @@ from .logs import get_logger
 from .env_compat import env_value, with_legacy_names
 from .coordinator_env import COORDINATOR_ENV_ALLOWLIST
 from .store import Fault, assert_no_txn_io, digest, encode
+from . import project_room
 
 
 log = get_logger("semantic_gate")
@@ -299,6 +300,7 @@ class CandidateSetBuilder:
         candidates = [
             self._project_work(w) for w in rows
             if w["id"] != turn["work_id"] and w.get("status") not in {"linked", "cancelled", "failed"}
+            and not project_room.is_room_work(w)
         ]
         candidates.sort(key=lambda x: x["id"])
         return candidates, complete, len(candidates)
@@ -345,6 +347,8 @@ class CandidateSetBuilder:
             try:
                 w = self.store.get("work", wid)
             except Fault:
+                continue
+            if not project_room.allows_peer_exchange(source_work, w):
                 continue
             item = self._project_work(w)
             direct_child = bool(
@@ -440,6 +444,9 @@ class CandidateSetBuilder:
             # its Work summary projected to the external gate.
             target_work = self.store.get("work", target_id)
             target_bot_id = body.get("target_bot_id")
+            if not project_room.allows_peer_exchange(work, target_work):
+                raise Fault("invalid_peer_exchange", 400,
+                            advice="A project room takes no bot-to-bot messages.")
             if (target_work.get("owner_bot_id") != target_bot_id
                     or target_bot_id == turn["bot_id"]):
                 raise Fault("invalid_peer_exchange", 400)

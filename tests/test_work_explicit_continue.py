@@ -331,12 +331,13 @@ const fs = require('fs'), vm = require('vm');
 const src = fs.readFileSync(process.argv[1], 'utf8');
 const code = src.slice(src.indexOf('const select = useCallback('), src.indexOf('const liveSelected = useCallback('));
 const ctx = vm.createContext({
-  selectedRef: {current: 'bot-a'}, generation: {current: 0},
+  selectedRef: {current: 'bot-a'}, selectedProjectIdRef: {current: null}, generation: {current: 0},
   selected: 'bot-a', attached: ['art-1'], target: 'work-a',
   messages: ['old-message'], previews: new Map([['old', 'preview']]),
   useCallback(fn) {return fn;},
 });
 ctx.setSelected = (id) => {ctx.selected = id;};
+ctx.setSelectedProjectId = (id) => {ctx.selectedProjectIdRef.current = id;};
 ctx.setMessages = (value) => {ctx.messages = value;};
 ctx.setPreviews = (value) => {ctx.previews = value;};
 ctx.setContinueTarget = (value) => {ctx.target = value;};

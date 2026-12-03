@@ -1725,6 +1725,10 @@ def classify_permission_utterance(text, request_id=None):
             named = _exact_permission_word(head)
             if named is not None:
                 return named
+        return _exact_permission_word(token)
+    parts = token.split()
+    if len(parts) == 2 and parts[1] and _exact_permission_word(parts[0]):
+        return _exact_permission_word(parts[0])
     return _exact_permission_word(token)
 
 

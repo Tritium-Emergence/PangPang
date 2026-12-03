@@ -1,7 +1,7 @@
 import {useEffect, useRef, useState, useLayoutEffect} from 'react';
 import {useTranslation} from 'react-i18next';
 import type {Store} from '../store';
-import type {BotProposal, Notification, Routine, Task, Work, Artifact} from '../types';
+import type {BotProposal, Routine, Task, Work, Artifact} from '../types';
 import {api} from '../api';
 import {RunPreview} from './RunPreview';
 import {ApprovalButtons} from './ApprovalButtons';
@@ -12,7 +12,7 @@ import {Facts, Created, Value} from './Facts';
 import {Modal} from './Modal';
 
 // Work pane. Mirrors the containers the studio tests anchor on: #work-view with
-// #projects-grid / #routines / #work-grid / #recovery / #tasks / #artifacts. Attention
+// #routines / #work-grid / #recovery / #tasks / #artifacts. Attention
 // labels for work come from work.attention (server,) — never derived here.
 
 // Viewport-anchored pager: record the scroll-parent-relative top of the
@@ -152,22 +152,7 @@ export function WorkPane({store}: {store: Store}) {
   const routineRef = useRef<HTMLDivElement>(null), taskRef = useRef<HTMLDivElement>(null), artifactRef = useRef<HTMLDivElement>(null);
   const [detail, setDetail] = useState<Work | null>(null);
 
-  const works = [...(snap.work || [])].filter((w) => w.kind !== 'dreaming').reverse();
-  // Group once: the project cards below need per-project Works twice each, and scanning
-  // the whole (up to 1000-row) window per card made the grid O(projects x works) on
-  // every snapshot refresh.
-  const projectWork = new Map<string, Work[]>();
-  for (const w of works) if (w.project_id) (projectWork.get(w.project_id) || projectWork.set(w.project_id, []).get(w.project_id)!).push(w);
-  const workById = new Map((snap.work || []).map((w) => [w.id, w]));
-  const dreamNotes = new Map<string, Notification[]>();
-  for (const note of snap.notifications || []) {
-    if (note.read || note.kind !== 'result' || !note.work_id) continue;
-    const dream = workById.get(note.work_id);
-    if (!dream || dream.kind !== 'dreaming' || !dream.project_id) continue;
-    const list = dreamNotes.get(dream.project_id) || [];
-    list.push(note);
-    dreamNotes.set(dream.project_id, list);
-  }
+  const works = [...(snap.work || [])].filter((w) => w.kind !== 'dreaming' && !w.room).reverse();
   const wp = usePager<Work>(works, workGridRef);
   const unknownTasks = (snap.tasks || []).filter((t) => t.status === 'unknown');
   const tasks = [...(snap.tasks || [])].filter((t) => !(t.dreaming && (t.status === 'succeeded' || t.status === 'cancelled'))).reverse();
@@ -179,42 +164,6 @@ export function WorkPane({store}: {store: Store}) {
 
   return (
     <section id="work-view" className="scroll-none flex-1 overflow-auto p-5">
-      <div className="flex items-center justify-between">
-        <h3 className="text-sm font-semibold tracking-widest text-muted">{tr('workpane.projectsOverview')}</h3>
-        <button id="new-project" className="rounded-lg border border-line px-3 py-1 text-xs" onClick={async () => {
-          const title = prompt(tr('workpane.projectNamePrompt'))?.trim();
-          if (!title) return;
-          try { await api('projects', {bot_id: store.selected, title}); await store.refresh(); }
-          catch (e: any) { store.setNotice(e?.message || tr('workpane.createProjectFailed')); }
-        }}>＋ {tr('workpane.newProject')}</button>
-      </div>
-      <div id="projects-grid" className="mt-2 grid grid-cols-2 gap-3">
-        {(snap.projects || []).length === 0 ? <div className="panel col-span-full rounded-xl border border-line bg-raised p-4 text-sm text-muted">{tr('workpane.noProjects')}</div>: null}
-        {[...(snap.projects || [])].reverse().map((p) => (
-          <div key={p.id} className="panel rounded-xl border border-line bg-raised p-4">
-            <h4 className="font-medium">{p.title}</h4>
-            <p className="text-xs text-muted">{botName(p.owner_bot_id)} · {tr('workpane.projectWorkCount', {n: projectWork.get(p.id)?.length || 0})}</p>
-            {p.goal ? <p className="mt-1 text-sm">{p.goal}</p>: null}
-            <p className="text-xs text-muted">{tr('workpane.projectAttentionCount', {n: (projectWork.get(p.id) || []).filter((w) => ['needs_attention', 'blocked', 'working', 'unknown'].includes(w.attention || 'unknown')).length})}</p>
-            {p.dream_alert?.kind === 'failed' ? <p className="mt-1 text-xs text-warn">{p.dream_alert.text || tr('workpane.dreamFailed')}</p> : null}
-            {p.dream_alert?.kind === 'needs_approval' ? <p className="mt-1 text-xs text-warn">{tr('workpane.dreamNeedsApproval')}</p> : null}
-            {(dreamNotes.get(p.id) || []).map((note) => (
-              <div key={note.id} data-dream-note={note.id} className="mt-2 rounded-lg border border-line bg-surface px-2 py-1.5">
-                <p className="text-xs">{tr('workpane.dreamPublished')}</p>
-                <button className="mt-1 text-xs text-brand" onClick={async () => {
-                  try { await api(`notifications/${note.id}/read`, {}); await store.refresh(); }
-                  catch (e: unknown) { store.setNotice(friendlyError(e)); }
-                }}>{tr('workpane.dreamMarkRead')}</button>
-              </div>
-            ))}
-            {p.dreamed_at ? <button className="mt-1 block text-xs text-brand" data-dream-rollback={p.id} onClick={async () => {
-              try { await api(`projects/${p.id}/rollback-memory`, {}); store.setNotice(tr('workpane.dreamRolledBack')); await store.refresh(); }
-              catch (e: unknown) { store.setNotice(friendlyError(e)); }
-            }}>{tr('workpane.dreamRollback')}</button> : null}
-          </div>
-))}
-      </div>
-
       {(snap.bot_proposals || []).some((p) => p.approval_state === 'pending') ? (
         <>
           <h3 className="mt-6 text-sm font-semibold tracking-widest text-muted">{tr('workpane.botProposals')}</h3>

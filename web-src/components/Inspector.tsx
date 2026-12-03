@@ -1,7 +1,7 @@
 import type {Store} from '../store';
 import type {AttentionState, Task} from '../types';
 import {useTranslation} from 'react-i18next';
-import {conversationActivity, currentWorkId} from '../scope';
+import {conversationActivity, inspectorWorkId} from '../scope';
 import {api} from '../api';
 import {RunPreview} from './RunPreview';
 import {ApprovalButtons} from './ApprovalButtons';
@@ -30,7 +30,10 @@ export function Inspector({store, botId, goto}: {store: Store; botId?: string; g
   const snap = store.snapshot!;
   if (!botId) return <aside className="hidden w-72 shrink-0 flex-col border-l border-line bg-raised lg:flex"><AttentionPanel snap={snap} goto={goto} /></aside>;
 
-  const curId = store.continueTarget?.id || currentWorkId(botId, store.messages);
+  const project = store.selectedProjectId
+    ? (snap.projects || []).find((item) => item.id === store.selectedProjectId)
+    : undefined;
+  const curId = inspectorWorkId(project, store.continueTarget?.id, botId, store.messages);
   const activity = conversationActivity(snap, botId, curId);
   const current = (snap.work || []).find((w) => w.id === curId);
 

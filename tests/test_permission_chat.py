@@ -100,6 +100,8 @@ class CatalogTests(unittest.TestCase):
         self.assertEqual(runner.classify_permission_utterance("同意"), "approve")
         self.assertEqual(runner.classify_permission_utterance("拒绝"), "deny")
         self.assertEqual(runner.classify_permission_utterance("同意 9001", request_id="9001"), "approve")
+        self.assertEqual(runner.classify_permission_utterance("同意 9001"), "approve")
+        self.assertIsNone(runner.classify_permission_utterance("同意 9002", request_id="9001"))
 
     def test_vendors_without_the_bridge_still_ignore_prompts(self):
         state = {"result_text": None, "confirmed": set()}

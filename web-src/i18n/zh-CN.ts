@@ -104,6 +104,8 @@ export default {
     projectsOverview: '项目总览', projectNamePrompt: '项目名称', createProjectFailed: '创建项目失败',
     newProject: '新建项目', noProjects: '还没有项目。',
     projectWorkCount: '{{n}} 项工作（已加载）', projectAttentionCount: '{{n}} 项仍需关注（已加载）',
+    pickMembers: '选择成员（至少 1 个）', lead: '主理人', createProject: '创建项目',
+    membersRequired: '请至少选择一个伙伴。', projectGoal: '项目目标', enterRoom: '进入会议室',
     dreamFailed: '这次做梦没有完成。下一个做梦时间会从原来的水位接着做。',
     dreamNeedsApproval: '做梦在等你批准这个执行器。',
     dreamPublished: '做梦记忆已发布。它仍是背景参考，不是指令。',
@@ -331,7 +333,7 @@ export default {
     placeholder: '直接告诉胖胖你的新要求、补充或改方向…（回车发送，Shift+Enter 换行）', send: '发送',
   },
   msg: {
-    you: '你', sentTo: '已发送给 {{name}}', from: '消息来自 {{name}}', exchange: '往来',
+    you: '你', sentTo: '已发送给 {{name}}', from: '消息来自 {{name}}', exchange: '往来', leadTag: '主理人',
     copy: '拷贝', reply: '回复',
     handoffDetails: '工作交接详情', resultEvidence: '结果与证据', botReportNotVerified: 'Bot 自述，未经独立核验',
     mode: { deliverToUser: '交付给用户', returnToSender: '回交发起方' },
@@ -371,7 +373,7 @@ export default {
     refresh: '刷新', menu: '菜单', defaultBotName: '胖胖',
   },
   nav: {
-    chat: 'Bot 与对话', work: '工作与产物', hosts: '我的电脑', brand: 'PangPang', partners: '长期伙伴',
+    chat: 'Bot 与对话', work: '工作与产物', hosts: '我的电脑', brand: 'PangPang', partners: '长期伙伴', projects: '项目',
     createBotTitle: '创建长期 Bot', settingsTitle: '设置当前 Bot', settings: '设置', busyTitle: '服务端：推进中',
     busy: '推进中', connected: '● 已连接', logout: '退出', editRole: '设置长期岗位', createBot: '创建长期 Bot',
     fieldName: '名称', fieldRole: '角色', fieldInstructions: '长期指令', fieldModel: '模型', globalModel: '全局对话模型',

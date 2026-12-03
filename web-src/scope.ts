@@ -54,3 +54,15 @@ export function currentWorkId(bot: string, messages: {from?: string; work_id?: s
   const lastUser = [...messages].reverse().find((m) => m.from === 'user' && m.work_id);
   return lastUser?.work_id || null;
 }
+
+// When a project is selected, Inspector/Stop act only on that room Work.
+// An unbound room has no current Work yet: never fall back to a 1:1 hint.
+export function inspectorWorkId(
+  project: {room_work_id?: string} | null | undefined,
+  continueTargetId: string | null | undefined,
+  botId: string,
+  messages: {from?: string; work_id?: string}[],
+): string | null {
+  if (project) return project.room_work_id || null;
+  return continueTargetId || currentWorkId(botId, messages);
+}
