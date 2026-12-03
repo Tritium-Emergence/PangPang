@@ -86,6 +86,13 @@ export function App() {
   const bot = store.snapshot.bots.find((b) => b.id === store.selected)
     || store.snapshot.bots.find((b) => b.lifecycle !== 'archived')
     || store.snapshot.bots[0];
+  const project = store.selectedProjectId
+    ? (store.snapshot.projects || []).find((p) => p.id === store.selectedProjectId)
+    : undefined;
+  const botName = (id?: string) => store.snapshot!.bots.find((b) => b.id === id)?.name || id || '';
+  const memberNames = project
+    ? (project.member_bot_ids?.length ? project.member_bot_ids : [project.owner_bot_id]).filter(Boolean).map((id) => botName(id!)).join(' · ')
+    : '';
 
   return (
     <div id="shell" className="shell-root flex overflow-hidden text-ink">
@@ -98,8 +105,9 @@ export function App() {
             onClick={() => setNavOpen((v) => !v)}
           >☰</button>
           <div className="min-w-0 flex-1">
-            <h2 id="bot-name" className="truncate text-lg font-semibold">{bot?.name || t('header.defaultBotName')}</h2>
-            {bot?.role ? <p id="bot-role" className="truncate text-sm text-muted">{bot.role}</p>: null}
+            <h2 id="bot-name" className="truncate text-lg font-semibold">{project ? project.title : (bot?.name || t('header.defaultBotName'))}</h2>
+            {project ? <p id="bot-role" className="truncate text-sm text-muted">{t('workpane.lead')} {botName(project.owner_bot_id)}{memberNames ? ' · ' + memberNames : ''}</p>
+              : bot?.role ? <p id="bot-role" className="truncate text-sm text-muted">{bot.role}</p>: null}
           </div>
           <span id="connection" className="hidden text-xs text-muted sm:inline">
             {store.connection === 'connected' ? t('header.connected'): store.connection === 'reconnecting' ? t('header.reconnecting'): t('header.connectingDot')}
@@ -119,8 +127,8 @@ export function App() {
 ): null}
         {pane === 'chat' && bot ? (
           <>
-            <Chat key={'chat:' + bot.id} store={store} botId={bot.id} />
-            <Composer key={'composer:' + bot.id} store={store} botId={bot.id} />
+            <Chat key={project ? 'room:' + project.id : 'chat:' + bot.id} store={store} botId={bot.id} />
+            <Composer key={project ? 'room-composer:' + project.id : 'composer:' + bot.id} store={store} botId={bot.id} />
           </>
 ): pane === 'work' ? (
           <WorkPane store={store} />

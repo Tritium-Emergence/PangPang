@@ -191,6 +191,9 @@ def serve(service, token, host="127.0.0.1", port=8790, origin=None):
                 if len(parts) == 3 and parts[0] == "bots" and parts[2] == "stream":
                     self.bot_stream(parts[1], query)
                     return
+                if len(parts) == 3 and parts[0] == "projects" and parts[2] == "stream":
+                    self.project_stream(parts[1], query)
+                    return
                 if path == "/api/v1/diagnostics":
                     # Operator-only observability aggregation. authenticate()
                     # above already gated this to the logged-in operator; a Bot has
@@ -344,6 +347,10 @@ def serve(service, token, host="127.0.0.1", port=8790, origin=None):
                     self.respond(project_hosts(list(service.execution.hosts.values()))); return
                 if parts == ["projects"]:
                     self.respond(service.store.find("project")); return
+                if len(parts) == 3 and parts[0] == "projects" and parts[2] == "messages":
+                    offset = max(0, int(query.get("offset", [0])[0]))
+                    limit = min(200, max(1, int(query.get("limit", [200])[0])))
+                    self.respond(service.list_project_messages(parts[1], offset=offset, limit=limit)); return
                 if parts == ["routines"]:
                     self.respond([service.routine_review(r) for r in service.store.find("routine")]); return
                 if len(parts) == 3 and parts[0] == "hosts" and parts[2] == "executors":
@@ -358,7 +365,7 @@ def serve(service, token, host="127.0.0.1", port=8790, origin=None):
                     else:
                         offset = max(0, int(query.get("offset", [0])[0]))
                         limit = min(200, max(1, int(query.get("limit", [200])[0])))
-                        result = list(reversed(service.store.find("message", bot_id=parts[1], after=offset, limit=limit, newest=True)))
+                        result = service.list_bot_messages(parts[1], offset=offset, limit=limit)
                     self.respond(result); return
                 if parts == ["artifacts"]:
                     # Long-lived artifact browser: bounded server keyset pagination.
@@ -481,6 +488,34 @@ def serve(service, token, host="127.0.0.1", port=8790, origin=None):
                 self.wfile.flush()
                 time.sleep(0.12)
 
+
+        def project_stream(self, project_id, query=None):
+            """Live token stream for one project room, regardless of who is speaking."""
+            work = service._ensure_room_work(service.store.get("project", project_id))
+            self.send_response(200)
+            self.security_headers()
+            self.send_header("Content-Type", "text/event-stream")
+            self.send_header("Connection", "close")
+            self.end_headers()
+            self.close_connection = True
+            sent = {}
+            deltas = stream_deltas_requested(query)
+            for _ in range(150):
+                snap = service.snapshot_deltas(work_id=work["id"])
+                for (turn_id, _attempt), entry in snap.items():
+                    prior = sent.get((turn_id, _attempt), {"rev": -1, "done": False, "text": ""})
+                    if entry["rev"] > prior["rev"]:
+                        payload = live_stream_frame(turn_id, entry, prior.get("text") or "", prior.get("rev", -1), deltas=deltas)
+                        self.wfile.write(f"data: {encode(payload)}\n\n".encode())
+                        prior = {"rev": entry["rev"], "done": prior["done"], "text": entry.get("text") or ""}
+                    if entry.get("done") and not prior["done"]:
+                        self.wfile.write(f"data: {encode({'turn_id': turn_id, 'done': True})}\n\n".encode())
+                        prior["done"] = True
+                    sent[(turn_id, _attempt)] = prior
+                self.wfile.write(b": heartbeat\n\n")
+                self.wfile.flush()
+                time.sleep(0.12)
+
         def do_POST(self):
             try:
                 path = urlsplit(self.path).path
@@ -574,7 +609,9 @@ def serve(service, token, host="127.0.0.1", port=8790, origin=None):
                     if parts == ["bots"]:
                         return service.create_bot(body)
                     if parts == ["projects"]:
-                        return service.create_project(body["bot_id"], body)
+                        return service.create_project(body.get("bot_id") or body.get("lead_bot_id"), body)
+                    if len(parts) == 3 and parts[0] == "projects" and parts[2] == "messages":
+                        return service.send_project(parts[1], body, key)
                     if len(parts) == 3 and parts[0] == "projects" and parts[2] == "rollback-memory":
                         if not key:
                             raise Fault("idempotency_key_required", 400)

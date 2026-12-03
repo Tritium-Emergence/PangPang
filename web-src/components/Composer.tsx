@@ -62,7 +62,11 @@ export function Composer({store, botId}: {store: Store; botId: string}) {
     setSending(true);
     const ct = continueTarget; // snapshot the one-shot target for this attempt
     const token = store.selectionToken(); // capture the selection epoch at send start
-    const mine = () => store.liveSelected() === botId && store.selectionCurrent(token);
+    const projectId = store.selectedProjectId;
+    const sendIdentity = projectId ? 'room:' + projectId : botId;
+    const mine = () => (projectId
+      ? store.liveProject() === projectId
+      : store.liveSelected() === botId && !store.liveProject()) && store.selectionCurrent(token);
     const sentAttached = attached.slice();
     const sentIds = new Set(sentAttached.map((a) => a.id));
     const pendingId = 'pending-' + crypto.randomUUID();
@@ -71,7 +75,7 @@ export function Composer({store, botId}: {store: Store; botId: string}) {
     // (sessionStorage) happens before React applies the queued state, and the
     // rollback has to see the empty composer rather than the pre-clear draft.
     store.pushPendingSend({
-      id: pendingId, botId, text: sentText.trim(), created: Date.now() / 1000,
+      id: pendingId, botId: sendIdentity, text: sentText.trim(), created: Date.now() / 1000,
       knownIds: store.messages.map((m) => m.id),
     });
     setText((draft) => draft === sentText ? '': draft);
@@ -84,23 +88,27 @@ export function Composer({store, botId}: {store: Store; botId: string}) {
         : prev.filter((a) => !sentIds.has(a.id))
     ));
     try {
-      const body: Record<string, unknown> = {text: sentText, refs: sentAttached.map((a) => a.id), stream_id: streamId(botId)};
-      const cw = sessionStorage.getItem(workKey(botId));
-      if (cw) body.work_hint_id = cw;
-      const lastSeen = sessionStorage.getItem(lastSeenKey(botId));
-      if (lastSeen) body.last_seen_event_id = lastSeen;
-      if (ct) body.continue_work_id = ct.id;
-      if (ct && movePrevious) body.correct_to_work_id = ct.id;
-      const requestKey = await sendKeyFor(botId, {
-        text: sentText, refs: sentAttached.map((a) => a.id), continueWorkId: ct?.id || null,
-        correctToWorkId: ct && movePrevious ? ct.id : null,
+      const streamKey = projectId ? 'room:' + projectId : botId;
+      const body: Record<string, unknown> = {text: sentText, refs: sentAttached.map((a) => a.id), stream_id: streamId(streamKey)};
+      if (!projectId) {
+        const cw = sessionStorage.getItem(workKey(botId));
+        if (cw) body.work_hint_id = cw;
+        const lastSeen = sessionStorage.getItem(lastSeenKey(botId));
+        if (lastSeen) body.last_seen_event_id = lastSeen;
+        if (ct) body.continue_work_id = ct.id;
+        if (ct && movePrevious) body.correct_to_work_id = ct.id;
+      }
+      const requestKey = await sendKeyFor(sendIdentity, {
+        text: sentText, refs: sentAttached.map((a) => a.id), continueWorkId: projectId ? null : (ct?.id || null),
+        correctToWorkId: !projectId && ct && movePrevious ? ct.id : null,
       }, sessionStorage, crypto.subtle, () => crypto.randomUUID());
-      const res = await api<any>(`bots/${botId}/messages`, body, requestKey);
+      const res = await api<any>(projectId ? `projects/${projectId}/messages` : `bots/${botId}/messages`, body, requestKey);
       const resolved = res?.resolved_work_id || res?.work_id;
       // Server-confirmed bookkeeping (per-bot sessionStorage) may complete regardless of
       // which bot is now selected — it is keyed by botId and pollutes no live UI state.
-      if (resolved) sessionStorage.setItem(workKey(botId), resolved);
-      clearPending(botId, sessionStorage); // confirmed: retire this bot's idempotency key
+      // A room send must not pin the room Work onto a member's 1:1 hint.
+      if (resolved && !projectId) sessionStorage.setItem(workKey(botId), resolved);
+      clearPending(sendIdentity, sessionStorage); // confirmed: retire this identity's idempotency key
       // Current-UI ephemeral mutations ONLY if this send still owns the live selection.
       if (mine()) {
         if (res?.route_quality === 'fallback') store.setNotice(t('composer.routeFallback'));
@@ -117,7 +125,7 @@ export function Composer({store, botId}: {store: Store; botId: string}) {
       // retires the key. Transient/ambiguous failures keep both so a retry reuses the key.
       if (ct && CONTINUE_INVALID.has(e?.message) && store.continueTarget === ct) {
         setContinueTarget(null);
-        clearPending(botId, sessionStorage);
+        clearPending(sendIdentity, sessionStorage);
       }
       store.setNotice(e?.message || t('composer.sendFailed'));
       const currentText = textRef.current;
@@ -144,7 +152,10 @@ export function Composer({store, botId}: {store: Store; botId: string}) {
     const host = (store.snapshot!.hosts || []).find((h) => h.transport === 'local')?.id;
     if (!host) { store.setNotice(t('composer.noServer')); return; }
     const token = store.selectionToken();
-    const mine = () => store.liveSelected() === botId && store.selectionCurrent(token);
+    const projectId = store.selectedProjectId;
+    const mine = () => (projectId
+      ? store.liveProject() === projectId
+      : store.liveSelected() === botId && !store.liveProject()) && store.selectionCurrent(token);
     const queue = Array.from(files).filter((f) => {
       if (f.size > 8 * 1024 * 1024) { store.setNotice(t('composer.fileTooLarge', {name: f.name})); return false; }
       return true;

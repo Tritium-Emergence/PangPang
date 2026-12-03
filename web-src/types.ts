@@ -21,6 +21,7 @@ export interface Work {
   continued_from?: string;
   project_id?: string;
   routine_id?: string;
+  room?: boolean;
 }
 
 export interface AttentionSummary {
@@ -190,6 +191,9 @@ export interface Project {
   id: string;
   title: string;
   owner_bot_id?: string;
+  member_bot_ids?: string[];
+  room_work_id?: string;
+  parent_id?: string | null;
   goal?: string;
   dreamed_at?: number;
   dream_alert?: {kind?: 'failed' | 'needs_approval' | string; text?: string; at?: number} | null;
@@ -279,6 +283,7 @@ export interface Message {
   kind: string;
   from?: string;
   to?: string;
+  acting_bot_id?: string;
   content: string | Record<string, unknown>;
   created?: number;
   turn_id?: string;

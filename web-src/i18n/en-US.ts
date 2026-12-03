@@ -115,6 +115,8 @@ export default {
     newProject: 'New project', noProjects: 'No projects yet.',
 
     projectWorkCount: 'Work items loaded: {{n}}', projectAttentionCount: '{{n}} still need attention (loaded)',
+    pickMembers: 'Select at least one member', lead: 'Lead', createProject: 'Create project',
+    membersRequired: 'Select at least one partner.', projectGoal: 'Project goal', enterRoom: 'Enter room',
     dreamFailed: 'Dreaming did not finish. The next scheduled time continues from the same place.',
     dreamNeedsApproval: 'Dreaming is waiting for approval of this executor.',
     dreamPublished: 'Dream memory was published. It is still a background reference, not an instruction.',
@@ -475,7 +477,7 @@ export default {
 
   msg: {
 
-    you: 'You', sentTo: 'Sent to {{name}}', from: 'Message from {{name}}', exchange: 'Exchange',
+    you: 'You', sentTo: 'Sent to {{name}}', from: 'Message from {{name}}', exchange: 'Exchange', leadTag: 'Lead',
 
     copy: 'Copy', reply: 'Reply',
 
@@ -544,7 +546,7 @@ export default {
 
   nav: {
 
-    chat: 'Bots & Chat', work: 'Work & Output', hosts: 'My Computers', brand: 'PangPang', partners: 'Long-term partners',
+    chat: 'Bots & Chat', work: 'Work & Output', hosts: 'My Computers', brand: 'PangPang', partners: 'Long-term partners', projects: 'Projects',
 
     createBotTitle: 'Create a long-term bot', settingsTitle: 'Edit current bot', settings: 'Settings', busyTitle: 'Server: in progress',
 

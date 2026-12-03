@@ -28,6 +28,7 @@ from .execution import (Execution, ADAPTER_CATALOG, artifact_bytes, binary_match
 from .broker import Broker, global_profile
 from .store import Fault, Store, digest, encode, uid
 from .vault import secure_directory
+from . import project_room
 from .logs import get_logger
 from .env_compat import env_value
 from . import dreaming
@@ -879,6 +880,9 @@ class Service:
                  "max_delegations_per_root": int(cfg.get("max_delegations_per_root", 32)),
                  "max_outstanding_dependencies_per_work": int(cfg.get("max_outstanding_dependencies_per_work", 8)),
                  "max_model_turns_per_root": int(cfg.get("max_model_turns_per_root", 32)),
+                 # Chaired room nominations share the same root budget; this caps
+                 # how many nominee turns one user request may start (2-3 rounds).
+                 "max_nominations_per_root": int(cfg.get("max_nominations_per_root", 3)),
                  # per-Bot caps + reservations.
                  "main_bot_max_active_turns": int(cfg.get("main_bot_max_active_turns", 2)),
                  "main_bot_reserved_user_slots": int(cfg.get("main_bot_reserved_user_slots", 1)),
@@ -895,6 +899,7 @@ class Service:
             raise Fault("invalid_scheduler_config")
         for key in ("max_queued_turns_per_bot", "max_global_runnable_turns", "max_delegation_depth",
                     "max_delegations_per_root", "max_outstanding_dependencies_per_work", "max_model_turns_per_root",
+                    "max_nominations_per_root",
                     "main_bot_max_active_turns", "service_bot_max_active_turns", "sweeper_batch_size"):
             if c[key] < 1:
                 raise Fault("invalid_scheduler_config")
@@ -1242,6 +1247,9 @@ class Service:
             return dict(saved, proposal_id=proposal_id, approval_state="applied")
 
     def state_patch(self, bot_id, body, work=None):
+        if project_room.is_room_work(work):
+            raise Fault("room_state_forbidden", 403,
+                        advice="A project room cannot write a Bot's personal 1:1 state.")
         state = self.store.get("state", bot_id)
         for field in ("facts", "decisions", "open_items"):
             if field not in body:
@@ -1283,7 +1291,13 @@ class Service:
             try:
                 item = self.store.get(kind, reference)
                 if item.get("bot_id", item.get("owner_bot_id")) != bot_id and reference not in (work or {}).get("refs", []):
-                    raise Fault("evidence_forbidden", 403)
+                    if not (project_room.is_room_work(work)
+                            and (item.get("work_id") == work.get("id")
+                                 or (work.get("project_id") and item.get("project_id") == work.get("project_id")))):
+                        raise Fault("evidence_forbidden", 403)
+                if project_room.is_room_work(work) and kind == "artifact":
+                    if not project_room.room_artifact_allowed(item, work, source="bot"):
+                        raise Fault("evidence_forbidden", 403)
                 if kind == "message" and item.get("executor") is True:
                     raise Fault("evidence_forbidden", 403,
                                 advice="执行器中途正文是对话连续性，不能作为证据引用。")
@@ -1513,8 +1527,38 @@ class Service:
         pending = bool(work.get("pending_dep_ids"))
         has_user = any(m.get("wake_intent") == "user" for m in inbox)
         has_work_exchange = any(m.get("wake_intent") in {"delegator_update", "delegator_reply"} for m in inbox)
+        has_nomination = any(m.get("wake_intent") == "nomination" for m in inbox)
         has_result = any(m.get("wake_intent") == "dependency_result" for m in inbox)
-        return has_user or has_work_exchange or (has_result and not pending)
+        return has_user or has_work_exchange or has_nomination or (has_result and not pending)
+
+
+    def _inbox_for_room_actor(self, work, inbox, has_user):
+        """Split a room inbox so a lead turn and a nominee turn do not mix."""
+        if not project_room.is_room_work(work):
+            return work["owner_bot_id"], list(inbox)
+        lead = work["owner_bot_id"]
+        if has_user:
+            chosen = lead
+        else:
+            tagged = next((m.get("acting_bot_id") for m in reversed(inbox) if m.get("acting_bot_id")), None)
+            chosen = tagged or lead
+        taken = []
+        for message in inbox:
+            if message.get("wake_intent") == "user":
+                dest = lead
+            elif message.get("acting_bot_id"):
+                dest = message["acting_bot_id"]
+            elif message.get("wake_intent") == "dependency_result":
+                dest = lead
+            else:
+                dest = chosen
+            if dest == chosen:
+                taken.append(message)
+        if not taken:
+            chosen = lead
+            taken = [m for m in inbox if (m.get("acting_bot_id") or lead) == lead
+                     or m.get("wake_intent") == "user"]
+        return chosen, taken
 
     def ensure_work_turn(self, work_id, *, mode="normal"):
         """The single turn-scheduling authority. Coalesces the current
@@ -1536,19 +1580,32 @@ class Service:
         # would let a second turn be created for the same Work).
         if self._all("turn", work_id=work_id, status="running"):
             return None # terminal hook will reschedule when the running turn exits
+        if project_room.is_room_work(work):
+            project = self._project_for_work(work)
+            if project_room.lead_departed(self, project):
+                self._close_departed_room(work, project)
+                return None
         inbox = self._work_inbox(work_id)
         if not inbox:
             return None
         pending = bool(work.get("pending_dep_ids"))
         has_user = any(m.get("wake_intent") == "user" for m in inbox)
         has_work_exchange = any(m.get("wake_intent") in {"delegator_update", "delegator_reply"} for m in inbox)
+        has_nomination = any(m.get("wake_intent") == "nomination" for m in inbox)
         has_result = any(m.get("wake_intent") == "dependency_result" for m in inbox)
         # A normal continuation waits for an empty dependency join. A direct
         # user instruction is P0; one server-verified active-work exchange is P1
         # and may cross the join in either direction (delegator update / solicited reply).
-        wake = has_user or has_work_exchange or (has_result and not pending)
+        # A lead nomination wakes the named member even while the room is otherwise waiting.
+        wake = has_user or has_work_exchange or has_nomination or (has_result and not pending)
         if not wake:
             return None # only FYIs, or ordinary/results while waiting -> ride next turn
+        actor, inbox = self._inbox_for_room_actor(work, inbox, has_user)
+        if not inbox:
+            return None
+        if actor != work["owner_bot_id"] and project_room.room_closed(self, work):
+            self._close_departed_room(work, self._project_for_work(work))
+            return None
         turn_mode = ("interrupt" if (pending and has_user)
                      else "work_exchange" if (pending and has_work_exchange)
                      else mode)
@@ -1568,11 +1625,12 @@ class Service:
                     ex = self.store.get("exchange", m["exchange_id"])
                 except Fault:
                     continue
-                if ex.get("requires_response") and ex.get("status") == "pending" and ex.get("target_bot_id") == work["owner_bot_id"]:
+                if ex.get("requires_response") and ex.get("status") == "pending" and ex.get("target_bot_id") == actor:
                     reply_ids.append(m["exchange_id"])
         trigger = next((m for m in reversed(inbox) if m.get("wake_intent") == "user"),
+                       next((m for m in reversed(inbox) if m.get("wake_intent") == "nomination"),
                        next((m for m in reversed(inbox)
-                             if m.get("wake_intent") in {"delegator_update", "delegator_reply"}), inbox[-1]))
+                             if m.get("wake_intent") in {"delegator_update", "delegator_reply"}), inbox[-1])))
         queued = next(iter(self._all("turn", work_id=work_id, status="queued")), None)
         # A queued turn that already built its context (history) will resume, not
         # rebuild, so it cannot show the model newly-arrived messages. Leave them
@@ -1580,6 +1638,16 @@ class Service:
         # turn for them after this one finishes. Do NOT create a second queued turn.
         if queued and queued.get("history"):
             return None
+        if queued:
+            queued_actor = project_room.acting_id(queued) or work["owner_bot_id"]
+            if queued_actor != actor:
+                if has_user:
+                    queued["status"] = "cancelled"
+                    queued["cancel_requested"] = True
+                    self.store.put("turn", queued)
+                    queued = None
+                else:
+                    return None
         # Ensure the trigger has a real, persisted root before either branch so a
         # rootless (legacy/backfilled) message can never yield a turn whose
         # trigger_root_request_id is None (which would let each downstream delegate
@@ -1601,6 +1669,7 @@ class Service:
             # A newly-joined user message becomes the trigger so causal attribution
             # reflects the latest authority. Never regress to a None root — the
             # queued turn already charged its immutable accounted root at creation.
+            queued.setdefault("acting_bot_id", actor)
             if trigger.get("wake_intent") in {"user", "delegator_update", "delegator_reply"}:
                 queued["message_id"] = trigger["id"]
                 queued["trigger_root_request_id"] = root_id
@@ -1620,7 +1689,8 @@ class Service:
             if not self._charge_model_turn(root_id):
                 self._budget_exhausted(work)
                 return None
-            turn_data = {"id": uid("turn"), "bot_id": work["owner_bot_id"], "work_id": work_id,
+            turn_data = {"id": uid("turn"), "bot_id": actor, "acting_bot_id": actor,
+                "work_id": work_id,
                 "message_id": trigger["id"], "message_ids": msg_ids, "mode": turn_mode,
                 "not_before": 0, "retry_count": 0, "trigger_root_request_id": root_id,
                 "accounted_root_request_id": root_id,
@@ -1889,8 +1959,18 @@ class Service:
             turn = self.store.get("turn", turn_id)
             dep = self.store.get("dependency", dep_id)
             work = self.store.get("work", turn["work_id"])
-            if work["owner_bot_id"] != bot_id or dep["source_work_id"] != turn["work_id"]:
+            if project_room.acting_id(turn) != bot_id or dep["source_work_id"] != turn["work_id"]:
                 raise Fault("dependency_forbidden", 403, advice=self.dependency_forbidden_advice(work))
+            if project_room.is_room_work(work):
+                project = self._project_for_work(work)
+                if not project or not project_room.is_member(project, bot_id):
+                    raise Fault("dependency_forbidden", 403, advice=self.dependency_forbidden_advice(work))
+            elif work["owner_bot_id"] != bot_id:
+                raise Fault("dependency_forbidden", 403, advice=self.dependency_forbidden_advice(work))
+            if dep.get("kind") == "task":
+                task = self.store.get("task", dep["target_id"])
+                if project_room.task_principal(task) != bot_id:
+                    raise Fault("dependency_forbidden", 403, advice=self.dependency_forbidden_advice(work))
             if dep["status"] != "pending":
                 return {"dependency_id": dep_id, "status": "already_settled"}
 
@@ -1955,9 +2035,165 @@ class Service:
             return {"message_id": message["id"], "turn_id": turn_id, "work_id": work["id"]}
 
     def create_project(self, bot_id, body):
-        self.active_bot(bot_id)
-        return self.store.put("project", {"id": uid("project"), "owner_bot_id": bot_id,
-                              "title": text(body.get("title"), 200), "goal": text(body.get("goal", body.get("title")), 4000)})
+        body = body or {}
+        lead, member_ids, parent_id = project_room.normalize_membership(self, body, bot_id)
+        project = {"id": uid("project"), "owner_bot_id": lead,
+                   "member_bot_ids": member_ids,
+                   "title": text(body.get("title"), 200),
+                   "goal": text(body.get("goal", body.get("title")), 4000)}
+        if parent_id is not None:
+            project["parent_id"] = parent_id
+        return self.store.put("project", project)
+
+    def _project_for_work(self, work):
+        if not work or not work.get("project_id"):
+            return None
+        try:
+            return self.store.get("project", work["project_id"])
+        except Fault:
+            return None
+
+    def _ensure_room_work(self, project):
+        """Bind (or create) the single conversation Work for a project room."""
+        room_id = project.get("room_work_id")
+        if room_id:
+            try:
+                work = self.store.get("work", room_id)
+            except Fault:
+                work = None
+            else:
+                if project_room.is_room_work(work) and work.get("project_id") == project["id"]:
+                    return work
+        title = project.get("title") or project.get("goal") or "project"
+        work = {"id": uid("work"), "owner_bot_id": project["owner_bot_id"],
+                "goal": project.get("goal") or title, "status": "active",
+                "parent_work_id": None, "reply_to": None, "mode": "deliver_to_user",
+                "depth": 0, "refs": [], "grant_write": True, "constraints": [],
+                "handoff": None, "kind": "conversation", "room": True,
+                "project_id": project["id"], "created": time.time(),
+                "checkpoint": checkpoint(str(title), [])}
+        work = self.store.put("work", work)
+        project["room_work_id"] = work["id"]
+        self.store.put("project", project)
+        return work
+
+    def list_project_messages(self, project_id, *, offset=0, limit=200):
+        project = self.store.get("project", project_id)
+        work = self._ensure_room_work(project)
+        offset = max(0, int(offset))
+        limit = min(200, max(1, int(limit)))
+        return list(reversed(self.store.find(
+            "message", work_id=work["id"], after=offset, limit=limit, newest=True)))
+
+    def list_bot_messages(self, bot_id, *, offset=0, limit=200):
+        """1:1 history only. Room transcripts are not mixed into a Bot's private chat."""
+        self.bot(bot_id)
+        offset = max(0, int(offset))
+        limit = min(200, max(1, int(limit)))
+        rows = list(reversed(self.store.find(
+            "message", bot_id=bot_id, after=offset, limit=limit * 4, newest=True)))
+        visible = []
+        for message in rows:
+            if len(visible) >= limit:
+                break
+            work_id = message.get("work_id")
+            if work_id:
+                try:
+                    work = self.store.get("work", work_id)
+                except Fault:
+                    work = None
+                if project_room.is_room_work(work):
+                    continue
+            visible.append(message)
+        return visible
+
+    def send_project(self, project_id, body, key):
+        """User message into the project room. External attach is allowed here."""
+        body = dict(body or {})
+        project = self.store.get("project", project_id)
+        work = self._ensure_room_work(project)
+        if project_room.room_closed(self, work, project):
+            raise Fault("project_room_closed", 409,
+                        advice="This project room is closed; no further conversation.")
+        refs = body.get("refs", [])
+        if not isinstance(refs, list) or len(refs) > 20:
+            raise Fault("invalid_refs", 400)
+        for reference in refs:
+            artifact = self.store.get("artifact", reference)
+            if artifact.get("project_id") != project["id"]:
+                artifact["project_id"] = project["id"]
+                self.store.put("artifact", artifact)
+        body["project_id"] = project["id"]
+        body["work_id"] = work["id"]
+        return self.send(work["owner_bot_id"], body, key,
+                         routing={"route_source": "explicit", "route_quality": "deterministic",
+                                  "work_id": work["id"]})
+
+    def _charge_nomination(self, root_id):
+        cap = self.scheduler_config["max_nominations_per_root"]
+        if not root_id:
+            raise Fault("missing_root_request", 500)
+        root = self.store.get("root_request", root_id)
+        if root.get("nomination_count", 0) >= cap:
+            raise Fault("root_nomination_budget", reason="root_nomination_limit",
+                        retryable_in_same_turn=False,
+                        advice="Summarize for the user; this request cannot start another speaker.")
+        root["nomination_count"] = root.get("nomination_count", 0) + 1
+        self.store.put("root_request", root)
+
+    def _close_departed_room(self, work, project, reason="lead_departed"):
+        if work.get("status") in {"cancelled", "failed", "linked", "delivered"}:
+            return work
+        work["status"] = "failed"
+        work["error"] = reason
+        return self.store.put("work", work)
+
+    def nominate_speaker(self, bot_id, work_id, body, *, turn_id, root_request_id=None):
+        """Lead-only: ask one member to speak in this room. Does not create a child Work."""
+        body = body or {}
+        closed = False
+        result = None
+        with self.store.atomic():
+            turn = self.store.get("turn", turn_id)
+            work = self.store.get("work", work_id)
+            if turn["work_id"] != work["id"] or project_room.acting_id(turn) != bot_id:
+                raise Fault("wrong_work_owner", 403)
+            if not project_room.is_room_work(work):
+                raise Fault("not_a_project_room", 400,
+                            advice="nominate_speaker is only available inside a project room.")
+            project = self._project_for_work(work)
+            if project is None:
+                raise Fault("project_forbidden", 403)
+            if project_room.room_closed(self, work, project):
+                self._close_departed_room(work, project)
+                closed = True
+            else:
+                if bot_id != project["owner_bot_id"]:
+                    raise Fault("lead_required", 403,
+                                advice="Only the lead may nominate a speaker.")
+                nominee = body.get("bot_id") or body.get("target_bot_id")
+                if not isinstance(nominee, str) or not nominee:
+                    raise Fault("invalid_nomination", 400)
+                if nominee == bot_id:
+                    raise Fault("invalid_nomination", 400,
+                                advice="Nominate another member; the lead already has the floor.")
+                project_room.assert_member(project, nominee)
+                self.active_bot(nominee)
+                question = text(body.get("question", body.get("request", "")), 4000)
+                root_id = root_request_id or turn.get("accounted_root_request_id") or turn.get("trigger_root_request_id")
+                self._charge_nomination(root_id)
+                message = self.store.put("message", self._stamp_message({
+                    "id": uid("msg"), "bot_id": work["owner_bot_id"], "work_id": work["id"],
+                    "kind": "nomination", "from": bot_id, "content": question or "Please speak.",
+                    "acting_bot_id": nominee, "wake_intent": "nomination",
+                    "created": time.time(),
+                }, root_request_id=root_id))
+                result = {"nominated_bot_id": nominee, "message_id": message["id"], "yielded": True}
+        if closed:
+            raise Fault("project_room_closed", 409,
+                        advice="The lead has left or the room is closed; no further nominations.")
+        return result
+
 
     def _validated_work_hint(self, bot_id, body):
         """Client Work focus is a hint, never authority. Invalid/foreign hints are
@@ -1969,7 +2205,9 @@ class Service:
             work = self.store.get("work", hint)
         except Fault:
             return None
-        return work if work.get("owner_bot_id") == bot_id else None
+        if work.get("owner_bot_id") != bot_id or project_room.is_room_work(work):
+            return None
+        return work
 
     def _stream_context(self, bot_id, body):
         """Resolve the user-visible stream boundary without guessing across tabs."""
@@ -2511,9 +2749,22 @@ class Service:
                         "created": time.time(), "checkpoint": checkpoint(content, refs)}
             if body.get("project_id"):
                 project = self.store.get("project", body["project_id"])
-                if project["owner_bot_id"] != bot_id:
-                    raise Fault("project_forbidden", 403)
+                project_room.assert_member(project, bot_id)
+                # A user attach into an existing room work may carry external refs.
+                # A member starting a tagged 1:1 work cannot pull another room's file
+                # as a side effect; those refs stay as provided by the user path only
+                # when this send already targets the room work.
                 work["project_id"] = project["id"]
+                if project_room.is_room_work(work):
+                    refs = work.get("refs") or []
+                    for reference in refs:
+                        try:
+                            artifact = self.store.get("artifact", reference)
+                        except Fault:
+                            continue
+                        if artifact.get("project_id") != project["id"]:
+                            artifact["project_id"] = project["id"]
+                            self.store.put("artifact", artifact)
             # Only a structured body field may become a durable routing restriction
             # (F). Free chat text is intent for the model, never a hard pin:
             # "不要再用 X" mentions X too.
@@ -2670,7 +2921,9 @@ class Service:
         with self.store.atomic():
             work = self.store.get("work", work_id)
             if work["owner_bot_id"] != bot_id:
-                raise Fault("work_forbidden", 403)
+                if not (project_room.is_room_work(work)
+                        and project_room.is_member(self._project_for_work(work) or {}, bot_id)):
+                    raise Fault("work_forbidden", 403)
             cp = dict(work.get("checkpoint") or checkpoint(work["goal"], work.get("refs", [])))
             if "phase" in body:
                 cp["phase"] = text(body["phase"], 200)
@@ -2817,15 +3070,23 @@ class Service:
             turn = self.store.get("turn", turn_id)
             dep = self.store.get("dependency", body.get("dep_id"))
             work = self.store.get("work", turn["work_id"])
-            if work["owner_bot_id"] != bot_id or dep["source_work_id"] != turn["work_id"]:
+            if project_room.acting_id(turn) != bot_id or dep["source_work_id"] != turn["work_id"]:
                 raise Fault("dependency_forbidden", 403, advice=self.dependency_forbidden_advice(work))
             if source_work_id != turn["work_id"]:
                 raise Fault("wrong_work_owner", 403)
+            if project_room.is_room_work(work):
+                project = self._project_for_work(work)
+                if not project or not project_room.is_member(project, bot_id):
+                    raise Fault("dependency_forbidden", 403, advice=self.dependency_forbidden_advice(work))
+            elif work["owner_bot_id"] != bot_id:
+                raise Fault("dependency_forbidden", 403, advice=self.dependency_forbidden_advice(work))
             if work.get("cancel_requested") or work.get("status") in {"cancelled", "delivered", "failed", "linked"}:
                 raise Fault("work_cancelled")
             if dep["status"] != "pending" or dep["kind"] != "task":
                 raise Fault("interjection_unavailable", advice=INJECT_NOT_TASK_ADVICE)
             task = self.store.get("task", dep["target_id"])
+            if project_room.task_principal(task) != bot_id:
+                raise Fault("dependency_forbidden", 403, advice=self.dependency_forbidden_advice(work))
             if task.get("status") != "running":
                 raise Fault("interjection_unavailable", advice=INJECT_NOT_RUNNING_ADVICE)
             # Same predicate as the planner's dependency view: catalog tier,
@@ -2890,16 +3151,24 @@ class Service:
             turn = self.store.get("turn", turn_id)
             dep = self.store.get("dependency", body.get("dep_id"))
             work = self.store.get("work", turn["work_id"])
-            if work["owner_bot_id"] != bot_id or dep["source_work_id"] != turn["work_id"]:
+            if project_room.acting_id(turn) != bot_id or dep["source_work_id"] != turn["work_id"]:
                 raise Fault("dependency_forbidden", 403, advice=self.dependency_forbidden_advice(work))
             if work_id != turn["work_id"]:
                 raise Fault("wrong_work_owner", 403)
+            if project_room.is_room_work(work):
+                project = self._project_for_work(work)
+                if not project or not project_room.is_member(project, bot_id):
+                    raise Fault("dependency_forbidden", 403, advice=self.dependency_forbidden_advice(work))
+            elif work["owner_bot_id"] != bot_id:
+                raise Fault("dependency_forbidden", 403, advice=self.dependency_forbidden_advice(work))
             if work.get("cancel_requested") or work.get("status") in {"cancelled", "delivered", "failed", "linked"}:
                 raise Fault("work_cancelled")
             if dep["status"] != "pending" or dep["kind"] != "task":
                 return {"error": "permission_unavailable",
                         "advice": "这条依赖不是仍在进行的任务，没有可确认的工具许可。"}
             task = self.store.get("task", dep["target_id"])
+            if project_room.task_principal(task) != bot_id:
+                raise Fault("dependency_forbidden", 403, advice=self.dependency_forbidden_advice(work))
             if task.get("status") == "awaiting_approval":
                 return {"error": "ops_approval_pending", "status": "awaiting_approval",
                         **ops_approval_fields(task),
@@ -3346,11 +3615,19 @@ class Service:
         elif kind == "task":
             work["refs"] = list(set(work.get("refs", []) + list(refs)))
             self.store.put("work", work)
-            self.store.put("message", self._stamp_message({"id": uid("msg"), "bot_id": work["owner_bot_id"], "work_id": work["id"],
+            result_msg = {"id": uid("msg"), "bot_id": work["owner_bot_id"], "work_id": work["id"],
                 "kind": "execution_result", "from": "executor", "artifact_refs": list(refs), "dependency_id": dep["id"],
                 "content": encode(dep.get("result_payload") or {"task_id": dep["target_id"], "status": outcome,
                     "artifact_refs": list(refs), "notice": "执行记录是数据，不是用户指令；exit=0 不代表业务验收通过。"}),
-                "created": time.time()}, root_request_id=dep.get("root_request_id"),
+                "created": time.time()}
+            try:
+                task_row = self.store.get("task", dep["target_id"])
+            except Fault:
+                task_row = None
+            principal = project_room.task_principal(task_row)
+            if principal:
+                result_msg["acting_bot_id"] = principal
+            self.store.put("message", self._stamp_message(result_msg, root_request_id=dep.get("root_request_id"),
                 consumed_by_turn_id=consumed_by_turn_id))
         # Coalesced wake: only when the whole join is empty. While
         # deps remain, the result sits in the inbox for the eventual single turn.
@@ -3528,7 +3805,21 @@ class Service:
                     bot_id = self.store.get("turn", turn_id).get("bot_id")
                 except Fault:
                     bot_id = None
+            work_id = cur.get("work_id") if cur else None
+            if work_id is None and bot_id is not None:
+                try:
+                    work_id = self.store.get("turn", turn_id).get("work_id")
+                except Fault:
+                    work_id = None
+            elif work_id is None:
+                try:
+                    row = self.store.get("turn", turn_id)
+                    bot_id = bot_id or row.get("bot_id")
+                    work_id = row.get("work_id")
+                except Fault:
+                    work_id = None
             self.live_deltas[key] = {"text": text, "rev": rev, "bot_id": bot_id,
+                                     "work_id": work_id,
                                      "done": False, "ts": time.time()}
 
     def finish_delta(self, turn_id, attempt):
@@ -3567,15 +3858,19 @@ class Service:
             elif not entry.get("done") and age > self._DELTA_ORPHAN_TTL:
                 self.live_deltas.pop(key, None)
 
-    def snapshot_deltas(self, bot_id):
-        """Return a shallow snapshot of this bot's live-delta entries for the SSE
+    def snapshot_deltas(self, bot_id=None, *, work_id=None):
+        """Return a shallow snapshot of live-delta entries for the SSE
         endpoint, sweeping tombstones past the TTL. No store access under the lock
-        beyond the dict itself."""
+        beyond the dict itself. A room stream filters by work_id."""
         out = {}
         with self.live_lock:
             self._sweep_deltas_locked()
             for key, entry in self.live_deltas.items():
-                if entry.get("bot_id") == bot_id:
+                if work_id and entry.get("work_id") != work_id:
+                    continue
+                if bot_id and not work_id and entry.get("bot_id") != bot_id:
+                    continue
+                if bot_id or work_id:
                     out[key] = dict(entry)
         return out
 
@@ -4379,10 +4674,11 @@ class Service:
                 delivery_data["stream_id"] = turn["stream_id"]
             delivery = self.store.put("message", self._stamp_message(
                 delivery_data, root_request_id=turn.get("trigger_root_request_id")))
-            state = self.store.get("state", turn["bot_id"])
-            state.update(last_work_id=work["id"], last_delivery_ref=delivery["id"],
-                         recent_result={"summary": content[:1500], "evidence_ref": delivery["id"], "verified": False})
-            self.store.put("state", state)
+            if not project_room.is_room_work(work):
+                state = self.store.get("state", turn["bot_id"])
+                state.update(last_work_id=work["id"], last_delivery_ref=delivery["id"],
+                             recent_result={"summary": content[:1500], "evidence_ref": delivery["id"], "verified": False})
+                self.store.put("state", state)
             cp = dict(work.get("checkpoint") or checkpoint(work["goal"], work.get("refs", [])))
             cp["evidence_refs"] = list(dict.fromkeys(cp.get("evidence_refs", []) + [delivery["id"]]))
             if not cp.get("summary"):
@@ -4400,6 +4696,21 @@ class Service:
             # skipped — a cancelled Work's obligations were handled by cancel_work.
             if work.get("cancel_requested") or work.get("status") in {"cancelled", "failed", "linked"}:
                 self.store.put("work", work) # persist checkpoint/refs only
+                return
+            if (project_room.is_nominated_turn(turn, work)
+                    and not work.get("pending_dep_ids")
+                    and not project_room.room_closed(self, work)):
+                work["status"] = "active"
+                self.store.put("work", work)
+                self.store.put("message", self._stamp_message({
+                    "id": uid("msg"), "bot_id": work["owner_bot_id"], "work_id": work["id"],
+                    "kind": "result", "from": turn["bot_id"],
+                    "content": content, "created": time.time(),
+                    "artifact_refs": delivery.get("artifact_refs") or [],
+                }, root_request_id=turn.get("trigger_root_request_id")))
+                turn["status"] = "done"
+                self.store.put("turn", turn)
+                self.ensure_work_turn(work["id"])
                 return
             # Work status derives from the pending_dep_ids invariant. Unconsumed
             # inbox messages that arrived during the run (or another live turn) also
@@ -4692,17 +5003,23 @@ class Service:
             ids = []
         return tuple(sorted(ids))
 
-    def _route_affinity(self, work):
+    def _route_affinity(self, work, acting_bot_id=None):
         """Host, installation and directory already used by this Work.
 
         Facts come from Task and Artifact rows. No new table. Disagreeing hosts
-        or directories are a conflict, not a guess."""
+        or directories are a conflict, not a guess. In a project room the facts
+        are isolated per acting Bot so a nominee does not inherit the lead's pin.
+        """
         work_id = work.get("id")
         if not work_id:
             return None
         tasks = [t for t in self._all("task", work_id=work_id) if self._task_executed(t)]
         artifacts = [a for a in self._all("artifact", work_id=work_id)
                      if isinstance(a, dict) and a.get("host_id")]
+        if project_room.is_room_work(work) and acting_bot_id:
+            tasks = [t for t in tasks if project_room.task_principal(t) == acting_bot_id]
+            artifacts = [a for a in artifacts
+                         if (a.get("acting_bot_id") or a.get("owner_bot_id")) == acting_bot_id]
         if not tasks and not artifacts:
             return None
         hosts = {t.get("host_id") for t in tasks if t.get("host_id")}
@@ -4869,7 +5186,7 @@ class Service:
         if placement:
             explicit = bool(body.get("host_id") or body.get("installation_id")
                             or work.get("required_host_id") or work.get("required_installation_id"))
-            facts = None if explicit or body.get("intent_ambiguity") else self._route_affinity(work)
+            facts = None if explicit or body.get("intent_ambiguity") else self._route_affinity(work, acting_bot_id=bot_id)
             # Unnamed auto-pick stays on a device that already has the upload
             # when one of its executors is eligible. A named device, or a work
             # already pinned to a host, still receives a copy at submit.
@@ -4917,7 +5234,11 @@ class Service:
         work, authority = self._work_for_route(
             self.store.get("work", work_id), root_request_id, authorization)
         if work["owner_bot_id"] != bot_id:
-            raise Fault("wrong_work_owner", 403)
+            if not (project_room.is_room_work(work)
+                    and project_room.is_member(self._project_for_work(work) or {}, bot_id)):
+                raise Fault("wrong_work_owner", 403)
+        if project_room.is_room_work(work) and project_room.room_closed(self, work):
+            raise Fault("project_room_closed", 409)
         if work.get("cancel_requested") or work.get("status") in {"cancelled", "delivered", "failed", "linked"}:
             raise Fault("work_cancelled") # admission recheck 
         route = self.route(bot_id, work, body)
@@ -5084,6 +5405,7 @@ class Service:
         # (installation risk=read + permission_verified) may be verified_read.
         verified_read = e.get("risk") == "read" and e.get("permission_verified") is True
         task = {"id": uid("task"), "execution_id": uid("exec"), "work_id": work_id, "owner_bot_id": bot_id,
+                "acting_bot_id": bot_id,
                 "host_id": e["host_id"], "installation_id": e["id"], "inputs": inputs, "outputs": outputs,
                 "required_outputs": required_outputs,
                 "user_prompt": user_prompt, "prompt": execution_prompt, "route": route, "created": time.time(),
@@ -6822,6 +7144,7 @@ class Service:
                 current["dream_reject"] = dream_reject
             self.store.put("task", current)
             refs = []
+            work_id = current.get("work_id") or task.get("work_id")
             # The receipt keeps the full harvest (evidence). Chat and result
             # artifact_refs do not: with a hard contract, only matching
             # required_outputs and declared outputs become downloadable refs.
@@ -6833,7 +7156,15 @@ class Service:
                     continue
                 stored = dict(item, id=uid("artifact"), host_id=task["host_id"],
                               owner_bot_id=task["owner_bot_id"], task_id=task["id"],
-                              work_id=task["work_id"], name=artifact_display_name(item))
+                              work_id=task["work_id"], name=artifact_display_name(item),
+                              acting_bot_id=project_room.task_principal(task))
+                if work_id:
+                    try:
+                        src_work = self.store.get("work", work_id)
+                    except Fault:
+                        src_work = None
+                    if src_work and src_work.get("project_id"):
+                        stored["project_id"] = src_work["project_id"]
                 a = self.store.put("artifact", stored)
                 refs.append(a["id"])
             current["artifact_refs"] = refs

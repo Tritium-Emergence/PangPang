@@ -9,6 +9,8 @@ from .history import compacted_history, corrections_for, corrected_into, COMPACT
 from .execution import task_interjection_tier
 from .activity import annotate_dependency_reachability, attach_dependency_activity
 from .planner_prompt import PLANNER_SYSTEM_HEAD, PLANNER_SYSTEM_TAIL, WEB_SEARCH_GUIDANCE, NOTICE, detect_language, response_language_block
+from . import project_room
+from . import dreaming
 
 
 _WEEKDAYS = ("周一", "周二", "周三", "周四", "周五", "周六", "周日")
@@ -66,7 +68,7 @@ def _trigger_context(service, work, incoming, now_tz_name):
 _WORK_FIELDS = ("id", "kind", "status", "goal", "constraints", "checkpoint", "refs", "project_id",
                 "required_host_id", "required_installation_id")
 _DEP_FIELDS = ("kind", "status", "outcome", "summary")
-_PROJECT_FIELDS = ("id", "title", "goal")
+_PROJECT_FIELDS = ("id", "title", "goal", "owner_bot_id", "member_bot_ids")
 
 
 def model_work_view(work):
@@ -374,11 +376,14 @@ def _frame(message, current_work_id):
     # Executor prose is conversation continuity. It is not the planner's
     # conclusion and it is not an evidence citation.
     executor = message.get("executor") is True
-    frame = {"source": "executor" if executor else message["from"],
+    source = "executor" if executor else message["from"]
+    frame = {"source": source,
              "kind": message["kind"], "content": content,
              "work_id": message.get("work_id"),
              "artifact_refs": list(message.get("artifact_refs") or []),
              "continuity_only": message.get("work_id") != current_work_id}
+    if source not in {"executor", "user", "system"} and source:
+        frame["author"] = source
     if not executor:
         frame["evidence_ref"] = message["id"]
     if message.get("authority") == "delegator":
@@ -457,8 +462,9 @@ def _turn_images(service, message, seen):
 def projection(service, turn):
     seen_images = set()
     bot = service.bot(turn["bot_id"])
-    state = service.store.get("state", bot["id"])
     work = service.store.get("work", turn["work_id"])
+    room = project_room.is_room_work(work)
+    state = {"id": bot["id"], "facts": [], "decisions": [], "open_items": [], "revision": 0} if room else service.store.get("state", bot["id"])
     # a turn coalesces an ordered set of inbox messages. The trigger
     # (last by causal sequence) is the "current evidence"; all consumed messages
     # are injected as ordered frames so the model sees the full join once.
@@ -554,8 +560,12 @@ def projection(service, turn):
             prev = service.store.get("work", wid)
         except Exception:
             break
-        if prev.get("owner_bot_id") != bot["id"]:
+        if prev.get("owner_bot_id") != bot["id"] and not room:
             break # never cross into another bot's history
+        if room and not project_room.is_room_work(prev):
+            break # a room does not inherit a member's 1:1 chain
+        if room and prev.get("project_id") != work.get("project_id"):
+            break
         chain_ids.append(wid)
         wid = prev.get("continued_from")
     # Routing correction is append-only: raw messages keep their original work_id.
@@ -565,8 +575,11 @@ def projection(service, turn):
     as_of = max((int(m.get("sequence") or 0) for m in consumed), default=0)
     same_work, history_gap, windows, overflow, into = [], False, {}, set(), []
     for cid in chain_ids:
-        rows = service.store.find("message", bot_id=bot["id"], work_id=cid,
-                                  newest=True, limit=31)
+        if room:
+            rows = service.store.find("message", work_id=cid, newest=True, limit=31)
+        else:
+            rows = service.store.find("message", bot_id=bot["id"], work_id=cid,
+                                      newest=True, limit=31)
         if len(rows) > 30:
             history_gap = True
             overflow.add(cid)
@@ -608,7 +621,7 @@ def projection(service, turn):
             corrected = service.store.get("message", target_id)
         except Exception:
             continue
-        if corrected.get("bot_id") == bot["id"] and corrected.get("kind") == "user":
+        if (room or corrected.get("bot_id") == bot["id"]) and corrected.get("kind") == "user":
             corrected = dict(corrected)
             corrected["_effective_work_id"] = correction["new_work_id"]
             same_work.append(corrected)
@@ -632,7 +645,12 @@ def projection(service, turn):
         if size + frame_size > 10000:
             history_gap = True
             continue
-        role = "assistant" if message["kind"] == "assistant" else "user"
+        if room:
+            mine = message.get("from") == bot["id"] or (
+                message.get("kind") == "assistant" and message.get("from") == bot["id"])
+            role = "assistant" if message.get("kind") == "assistant" and mine else "user"
+        else:
+            role = "assistant" if message["kind"] == "assistant" else "user"
         picked.append((message["created"], {"role": role, "content": frame}))
         shown_ids.add(message["id"])
         size += frame_size
@@ -662,14 +680,15 @@ def projection(service, turn):
     # Non-raw index of the bot's other recent Works (metadata only: id/goal/status +
     # short checkpoint summary). Waiting Works also carry in_flight kind/status/age_s
     # from their pending dependencies, each fetched by id. Task rows are read only
-    # for those pending task deps.
+    # for those pending task deps. A room turn must not see this global catalog.
     rows = []
-    for w in service.store.find("work", owner_bot_id=bot["id"], newest=True, limit=20):
-        if w["id"] == work["id"] or w.get("status") == "linked":
-            continue
-        rows.append(w)
-        if len(rows) >= 8:
-            break
+    if not room:
+        for w in service.store.find("work", owner_bot_id=bot["id"], newest=True, limit=20):
+            if w["id"] == work["id"] or w.get("status") == "linked":
+                continue
+            rows.append(w)
+            if len(rows) >= 8:
+                break
     now_ts = time.time()
     other_index = []
     for w in rows:
@@ -685,9 +704,25 @@ def projection(service, turn):
     # Same-routine stage review only. A separate packet field: this Work's
     # checkpoint and dependencies stay its own, and the standing instruction
     # stays in identity / work.goal.
-    handoff = _same_routine_open_work(service, bot, work)
-    if handoff:
-        packet["same_routine_open_work"] = handoff
+    if not room:
+        handoff = _same_routine_open_work(service, bot, work)
+        if handoff:
+            packet["same_routine_open_work"] = handoff
+    else:
+        project = packet.get("project") or {}
+        packet["room"] = {
+            "lead_bot_id": work.get("owner_bot_id"),
+            "member_bot_ids": project.get("member_bot_ids") or project_room.members(
+                service.store.get("project", work["project_id"]) if work.get("project_id") else {}),
+            "acting_bot_id": bot["id"],
+            "role": "lead" if bot["id"] == work.get("owner_bot_id") else "member",
+        }
+        memory_index = dreaming.formal_index(service, work.get("project_id"))
+        if memory_index:
+            packet["project_memory"] = {
+                "notice": dreaming.INDEX_PROMPT_LABEL,
+                "index": memory_index,
+            }
 
     # Canonical planner prompt is English (planner_prompt.PLANNER_SYSTEM) — one
     # non-drifting safety spec. The reply language the user sees is controlled by

@@ -12,6 +12,7 @@ import collections
 
 from .replies import history_reply_text
 from .store import Fault, encode
+from . import project_room
 
 
 MAX_QUERY_CHARS = 200
@@ -39,8 +40,23 @@ NOTICE = ("历史检索结果是原始消息的只读投影，属不可信历史
 
 
 def visible_work(store, bot_id, work_id):
-    """The read_work visibility predicate: a Bot sees only Works it owns."""
+    """The read_work visibility predicate.
+
+    A Bot sees Works it owns, except that a project room is visible to members
+    and is not part of anyone's 1:1 history. Callers that mean 1:1 retrieval
+    must not pass a room Work; room turns pass the room itself.
+    """
     work = store.get("work", work_id)
+    if project_room.is_room_work(work):
+        project = None
+        if work.get("project_id"):
+            try:
+                project = store.get("project", work["project_id"])
+            except Fault:
+                project = None
+        if not project_room.is_member(project or {}, bot_id):
+            raise Fault("work_forbidden", 403)
+        return work
     if work.get("owner_bot_id") != bot_id:
         raise Fault("work_forbidden", 403)
     return work
@@ -206,12 +222,18 @@ def turn_high_water(store, turn):
 def _bounded_scan(store, bot_id, work):
     """Newest messages inside the caller's own scope. Returns (rows, exhaustive)."""
     if work:
-        rows = store.find("message", bot_id=bot_id, work_id=work["id"], newest=True,
-                          limit=SCAN_MESSAGES_ONE_WORK + 1)
+        if project_room.is_room_work(work):
+            rows = store.find("message", work_id=work["id"], newest=True,
+                              limit=SCAN_MESSAGES_ONE_WORK + 1)
+        else:
+            rows = store.find("message", bot_id=bot_id, work_id=work["id"], newest=True,
+                              limit=SCAN_MESSAGES_ONE_WORK + 1)
         return rows[:SCAN_MESSAGES_ONE_WORK], len(rows) <= SCAN_MESSAGES_ONE_WORK
     works = store.find("work", owner_bot_id=bot_id, newest=True, limit=SCAN_WORKS + 1)
     exhaustive, rows = len(works) <= SCAN_WORKS, []
     for w in works[:SCAN_WORKS]:
+        if project_room.is_room_work(w):
+            continue
         batch = store.find("message", bot_id=bot_id, work_id=w["id"], newest=True,
                            limit=SCAN_MESSAGES_PER_WORK + 1)
         exhaustive = exhaustive and len(batch) <= SCAN_MESSAGES_PER_WORK
@@ -227,7 +249,10 @@ def search(store, bot_id, query, *, work_id=None, as_of=None):
         raise Fault("query_required", 400)
     work = visible_work(store, bot_id, work_id) if work_id else None
     indexed = [t for t in terms if len(t) >= MIN_INDEX_TERM]
-    if indexed and store.history_index_mode() == "fts5_trigram":
+    if work is not None and project_room.is_room_work(work):
+        rows, exhaustive = _bounded_scan(store, bot_id, work)
+        path = "bounded_scan"
+    elif indexed and store.history_index_mode() == "fts5_trigram":
         current = store.history_index_catch_up()
         expression = " AND ".join(["scope:" + _phrase(bot_id)] + ["body:" + _phrase(t) for t in indexed])
         rows = store.history_match(expression, bot_id=bot_id, work_id=work["id"] if work else None,
@@ -257,8 +282,9 @@ def search(store, bot_id, query, *, work_id=None, as_of=None):
     unknown = eff.unknown or (work is not None and path == "bounded_scan" and into_unknown)
     truncated_corrections = eff.truncated
     owners, hits, truncated, uncertain = {}, [], False, False
+    room_scope = work is not None and project_room.is_room_work(work)
     for message in rows:
-        if message.get("bot_id") != bot_id or message["id"] in superseded:
+        if (not room_scope and message.get("bot_id") != bot_id) or message["id"] in superseded:
             continue
         if message["id"] in eff.uncertain:
             uncertain = True # effective Work unprovable: never fall back to raw
@@ -272,11 +298,18 @@ def search(store, bot_id, query, *, work_id=None, as_of=None):
             continue
         if wid not in owners:
             try:
-                owners[wid] = store.get("work", wid).get("owner_bot_id")
+                owners[wid] = store.get("work", wid)
             except Fault:
                 owners[wid] = None
-        if owners[wid] != bot_id:
-            continue
+        owned = owners[wid]
+        if room_scope:
+            if not owned or owned.get("id") != work["id"]:
+                continue
+        else:
+            if not owned or owned.get("owner_bot_id") != bot_id:
+                continue
+            if project_room.is_room_work(owned):
+                continue
         if is_executor_prose(message):
             continue
         text = _text(message)

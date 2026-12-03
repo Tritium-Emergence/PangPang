@@ -32,13 +32,20 @@ export function Chat({store, botId}: {store: Store; botId: string}) {
   // an approved task's record lives with the task (Inspector / Work), not as a
   // growing pile of history in the conversation. The card is pinned after every
   // message so a later line cannot bury the one-tap approve control.
-  const myWorkIds = new Set((snap.work || []).filter((w) => w.owner_bot_id === botId).map((w) => w.id));
+  const project = store.selectedProjectId
+    ? (snap.projects || []).find((item) => item.id === store.selectedProjectId)
+    : undefined;
+  const myWorkIds = new Set((snap.work || []).filter((w) => project
+    ? w.id === project.room_work_id
+    : (w.owner_bot_id === botId && !w.room)).map((w) => w.id));
   // Bot-wide, not the conversation's activity.tasks and not the live preview.
   const taskCards = botAwaitingApproval(snap.tasks || [], myWorkIds);
   const approvalHint = pendingApprovalHint(taskCards.length, t);
 
   // Unknown recovery cards (named action, not anonymous spinner).
-  const unknownTasks = (snap.tasks || []).filter((t) => t.owner_bot_id === botId && t.status === 'unknown');
+  const unknownTasks = (snap.tasks || []).filter((t) => t.status === 'unknown' && (project
+    ? t.work_id === project.room_work_id
+    : (t.owner_bot_id === botId && !(snap.work || []).find((w) => w.id === t.work_id && w.room))));
 
   // Streaming previews whose final message is not yet persisted.
   const persistedTurnIds = new Set(store.messages.filter((m) => m.kind === 'assistant' && m.turn_id).map((m) => m.turn_id));
@@ -89,7 +96,8 @@ export function Chat({store, botId}: {store: Store; botId: string}) {
   const botName = (id?: string) => snap.bots.find((b) => b.id === id)?.name || id || t('chat.botFallback');
   const pendingSends = store.pendingSends.filter((p) => p.botId === botId);
   const {flow, pinned} = splitPinnedTimeline([
-    ...visible.map((m) => ({key: 'message-' + m.id, at: m.created || 0, node: <MessageBubble m={m} snap={snap} botName={botName} onReply={(workId) => {
+    ...visible.map((m) => ({key: 'message-' + m.id, at: m.created || 0, node: <MessageBubble m={m} snap={snap} botName={botName} roomLeadId={project?.owner_bot_id} onReply={(workId) => {
+      if (project) return;
       const goal = snap.work.find((w) => w.id === workId)?.goal || '';
       store.setContinueTarget({id: workId, goal});
     }} />})),

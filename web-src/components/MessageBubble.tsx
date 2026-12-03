@@ -12,12 +12,14 @@ import {Value, hasValue} from './Facts';
 // labelled sections; plain assistant/user text renders as safe markdown.
 // Copy writes that plain body. Reply binds the composer to this message's work
 // id — the id on the row, with no other candidate.
-export function MessageBubble({m, snap, botName, onReply}: {
+export function MessageBubble({m, snap, botName, onReply, roomLeadId}: {
   m: Message; snap: Snapshot; botName: (id?: string) => string;
   onReply?: (workId: string) => void;
+  roomLeadId?: string;
 }) {
   const {t} = useTranslation();
   const mine = m.from === 'user';
+  const speaker = m.from || m.acting_bot_id;
   const isAssistant = m.kind === 'assistant';
   const structured = ['handoff', 'result', 'execution_result'].includes(m.kind);
 
@@ -31,7 +33,7 @@ export function MessageBubble({m, snap, botName, onReply}: {
       {...(isAssistant ? {'data-testid': 'assistant-msg'}: {})}
       data-kind={m.kind}
     >
-      <div className="source text-xs text-muted">{mine ? t('msg.you'): botName(m.from)} {m.created ? <time title={dateTime(m.created)} dateTime={new Date(m.created * 1000).toISOString()}>{clock(m.created)}</time>: null}</div>
+      <div className="source text-xs text-muted">{mine ? t('msg.you'): botName(speaker)}{!mine && roomLeadId && speaker === roomLeadId ? ' · ' + t('msg.leadTag') : ''} {m.created ? <time title={dateTime(m.created)} dateTime={new Date(m.created * 1000).toISOString()}>{clock(m.created)}</time>: null}</div>
       {['peer_out', 'peer', 'peer_result'].includes(m.kind) ? <div className="exchange-label text-xs text-brand">{m.kind === 'peer_out' ? t('msg.sentTo', {name: botName(snap.exchanges.find((x) => x.id === m.exchange_id)?.target_bot_id || m.to)}): t('msg.from', {name: botName(m.from)})}</div>: null}
       <div className={`body mt-1 max-w-[80%] whitespace-pre-wrap rounded-2xl px-4 py-2 shadow-sm ${
         mine ? 'bg-brand text-white': 'bg-raised text-ink'

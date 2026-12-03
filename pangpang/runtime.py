@@ -30,6 +30,8 @@ TOOLS = [
     tool("inspect_bot", "View a staff Bot and your own status; does not read another Bot's private memory.", {"bot_id": S}, ["bot_id"]),
     tool("update_bot", "Supervisor proposes an edit to a Bot's name, role, or instructions. The standing persona does not change until the operator approves this exact version. Must use the revision returned by inspect/catalog. The returned id is the proposal, not a Bot id.", {"bot_id": S, "revision": I, "name": S, "role": S, "instructions": S}, ["bot_id", "revision"]),
     tool("archive_bot", "Supervisor proposes archiving a child Bot. The Bot stays active until the operator approves this exact version. Does not delete the record. The returned id is the proposal, not a Bot id.", {"bot_id": S}, ["bot_id"]),
+    tool("nominate_speaker", "In a project room, the lead nominates one member to speak in this same conversation. The nominee uses its own persona, skills and tools. Do not delegate a child Work for this; do not speak as that Bot. After nominating, end this round and wait for the nominee. Then summarize or nominate again.",
+         {"bot_id": S, "question": S}, ["bot_id"]),
     tool("delegate", "Create/hand off a new Work to another long-running Bot. Do not re-delegate to append to another long-running Bot's existing Work — use send_bot_message; do not delegate to append to your own executor task. To send one line to a running task (an addition, or a correction of the not-yet-done part when target.interjection_tier is 1 or 2), use send_bot_message's dep_id; do not treat a task id as a Work. Submit asynchronously and end this round.",
          {"target_bot_id": S, "goal": S, "request": S, "mode": {"type": "string", "enum": ["return_to_sender", "deliver_to_user"]},
           "facts": {"type": "array", "items": {"type": "object", "properties": {"text": S, "evidence_ref": S}, "required": ["text", "evidence_ref"], "additionalProperties": False}},
@@ -148,9 +150,25 @@ class Runtime:
         return projection(self.service, turn)
 
     def tools_for(self, turn):
+        from . import project_room
         main = self.service.bot(turn["bot_id"])["kind"] == "main"
         hidden = set() if main else {"create_bot", "update_bot", "archive_bot", "setup_agent",
                                      "list_executors", "propose_executor", "rename_host"}
+        hidden.add("nominate_speaker")
+        work = None
+        work_id = turn.get("work_id")
+        if work_id:
+            try:
+                work = self.store.get("work", work_id)
+            except Fault:
+                work = None
+        if project_room.is_room_work(work):
+            hidden.update({"create_bot", "update_bot", "archive_bot", "setup_agent",
+                           "list_executors", "propose_executor", "rename_host",
+                           "delegate", "send_bot_message", "propose_state_patch",
+                           "read_state", "list_routines", "link_work"})
+            if project_room.is_lead_turn(turn, work):
+                hidden.discard("nominate_speaker")
         return [t for t in TOOLS if t["function"]["name"] not in hidden]
 
     def final_round(self, turn):
@@ -788,15 +806,31 @@ class Runtime:
         return self.store.journal_once(scope, call["id"], call, result)
 
     def invoke(self, turn, name, body):
+        from . import project_room
         bot_id = turn["bot_id"]
         work = self.store.get("work", turn["work_id"])
         service = self.service
+        room = project_room.is_room_work(work)
+        if name == "nominate_speaker":
+            return service.nominate_speaker(
+                bot_id, work["id"], body, turn_id=turn["id"],
+                root_request_id=turn.get("accounted_root_request_id"))
         if name == "read_state":
+            if room:
+                raise Fault("room_state_forbidden", 403,
+                            advice="A project room cannot read a Bot's personal 1:1 state.")
             state = self.store.get("state", bot_id)
             self.store.put("state_read", {"id": turn["id"], "state_revision": state["revision"]})
             return state
         if name == "find_work":
             query = body.get("query", "").lower().strip()
+            if room:
+                haystack = encode({"goal": work.get("goal"), "checkpoint": work.get("checkpoint", {})}).lower()
+                matches = []
+                if not query or query in haystack or all(part in haystack for part in query.split()):
+                    matches.append({"id": work["id"], "goal": work["goal"], "status": work["status"],
+                                    "checkpoint": work.get("checkpoint"), "project_id": work.get("project_id")})
+                return {"work": matches}
             # A non-empty query paginates past the newest 100 (older matching Works
             # must be retrievable now that cross-Work continuity is model-driven, not
             # passively injected); stop as soon as 10 matches are collected. An empty
@@ -808,6 +842,11 @@ class Runtime:
                     break
                 for w in page:
                     if w.get("status") == "linked":
+                        continue
+                    if room:
+                        if w["id"] != work["id"]:
+                            continue
+                    elif project_room.is_room_work(w):
                         continue
                     haystack = encode({"goal": w.get("goal"), "checkpoint": w.get("checkpoint", {})}).lower()
                     if not query or query in haystack or all(part in haystack for part in query.split()):
@@ -876,6 +915,17 @@ class Runtime:
             return service.propose_executor(bot_id, work["id"], body)
         if name == "catalog":
             from .context import model_project_view
+            if room:
+                project = service._project_for_work(work) or {}
+                member_ids = set(project_room.members(project))
+                room_arts = [a for a in service.store.find("artifact", work_id=work["id"], newest=True, limit=10)]
+                return {"bots": [self.bot_view(bot_id, b) for b in service.store.find("bot") if b["id"] in member_ids],
+                        "projects": [model_project_view(project)] if project else [],
+                        "recent_artifacts": [{"id": a["id"], "path": a.get("path"), "host_id": a.get("host_id"),
+                                              "digest": a.get("digest"), "size": a.get("size"), "source": a.get("source")}
+                                             for a in room_arts],
+                        "recent_work": [{"id": work["id"], "goal": work["goal"], "status": work["status"],
+                                         "checkpoint": work.get("checkpoint")}]}
             return {"setup": service.onboarding.status(bot_id), "bots": [self.bot_view(bot_id, b) for b in service.store.find("bot")],
                     "hosts": [{"id": h["id"], "name": h.get("name", h["id"]), "os": h.get("os"), "transport": h["transport"]} for h in service.execution.hosts.values()],
                     "installations": [{"id": e["id"], "host_id": e["host_id"], "adapter": e["adapter"], "cwd": e["cwd"],
@@ -894,8 +944,12 @@ class Runtime:
                                           "digest": a.get("digest"), "size": a.get("size"), "source": a.get("source")}
                                          for a in self.store.find("artifact", owner_bot_id=bot_id, newest=True, limit=10)],
                     "recent_work": [{"id": w["id"], "goal": w["goal"], "status": w["status"], "checkpoint": w.get("checkpoint")}
-                                    for w in self.store.find("work", owner_bot_id=bot_id, newest=True, limit=8) if w.get("status") != "linked"]}
+                                    for w in self.store.find("work", owner_bot_id=bot_id, newest=True, limit=8)
+                                    if w.get("status") != "linked" and not project_room.is_room_work(w)]}
         if name in {"create_bot", "update_bot", "archive_bot"}:
+            if room:
+                raise Fault("room_persona_forbidden", 403,
+                            advice="A project room cannot change a Bot's global persona.")
             if service.bot(bot_id)["kind"] != "main":
                 raise Fault("main_bot_required", 403)
             if name == "create_bot":
