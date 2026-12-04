@@ -3,7 +3,7 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
 import {
-  addDays, addMonths, calendarDays, calendarGrid, dateInZone, isTargetDate, mondayIndex,
+  addDays, addMonths, calendarDays, calendarGrid, dateInZone, eventsOnDay, isTargetDate, mondayIndex,
 } from '../web-src/projectCalendar.ts';
 
 
@@ -11,9 +11,11 @@ test('month starts Monday and includes all days', () => {
   // 2026-12-04 is a Friday.
   assert.equal(mondayIndex('2026-12-04'), 4);
   const days = calendarDays('2026-12');
-  assert.equal(days.length, 42);
+  assert.equal(days.length, 35);
   assert.equal(days[0], '2026-11-30');
-  assert.equal(days[41], '2027-01-10');
+  assert.equal(days[34], '2027-01-03');
+  assert.equal(calendarDays('2021-02').length, 28);
+  assert.equal(calendarDays('2026-03').length, 42);
   assert.ok(days.includes('2026-12-04'));
   // A Monday starts the window; a Sunday is the last day of the first week.
   assert.equal(calendarDays('2026-06')[0], '2026-06-01');
@@ -58,7 +60,7 @@ test('a project with no date, or an invalid date, does not appear on the grid', 
     {id: 'bad', target_date: '2026-02-30'},
   ];
   const grid = calendarGrid(projects, '2026-12-04');
-  assert.equal(grid.length, 42);
+  assert.equal(grid.length, 35);
   assert.equal(grid.reduce((n, d) => n + d.cards.length, 0), 0);
   for (const bad of ['2026-12-04T00:00:00Z', '2026-02-30', '20261204', '', null, 20261204]) {
     assert.equal(isTargetDate(bad), false, String(bad));
@@ -72,7 +74,7 @@ test('a project with no date, or an invalid date, does not appear on the grid', 
 
 test('a date outside the month window is not shown and gets no extra lane', () => {
   const grid = calendarGrid([{id: 'far', target_date: '2027-03-01'}, {id: 'past', target_date: '2026-11-29'}], '2026-12-04');
-  assert.equal(grid.length, 42);
+  assert.equal(grid.length, 35);
   assert.equal(grid.reduce((n, d) => n + d.cards.length, 0), 0);
 });
 
@@ -99,7 +101,7 @@ test('month navigation covers leap years and supported year boundaries', () => {
   assert.equal(addMonths('2027-01', -1), '2026-12');
   for (const month of ['0001-01', '0099-12', '9999-12']) {
     const days = calendarDays(month);
-    assert.equal(days.length, 42);
+    assert.ok(days.length >= 28 && days.length <= 42 && days.length % 7 === 0);
     assert.ok(days.every(d => !d || isTargetDate(d)));
     assert.ok(days.includes(month + '-01'));
   }
@@ -111,4 +113,17 @@ test('month navigation covers leap years and supported year boundaries', () => {
   const grid = calendarGrid([{id:'far', target_date:'2027-03-01'}], '2026-12-04', '2027-03');
   assert.equal(grid.find(d => d.date === '2027-03-01').cards[0].project.id, 'far');
   assert.equal(grid.filter(d => d.inMonth).length, 31);
+});
+
+test('all-day inclusive spans and timed exclusive midnight ends stay on their wall-clock dates', () => {
+  const events = [
+    {id:'all',all_day:true,start:'2026-12-05',end:'2026-12-07'},
+    {id:'late',all_day:false,start:'2026-12-05T23:00',end:'2026-12-06T00:00'},
+    {id:'span',all_day:false,start:'2026-12-06T00:00',end:'2026-12-07T10:00'},
+  ];
+  assert.deepEqual(eventsOnDay(events,'2026-12-05').map(e=>e.id),['all','late']);
+  assert.deepEqual(eventsOnDay(events,'2026-12-06').map(e=>e.id),['all','span']);
+  assert.deepEqual(eventsOnDay(events,'2026-12-07').map(e=>e.id),['all','span']);
+  assert.deepEqual(eventsOnDay(events,'2026-12-08'),[]);
+  assert.deepEqual(eventsOnDay(events,''),[]);
 });

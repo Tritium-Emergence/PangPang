@@ -1,113 +1,117 @@
-import {useEffect, useState, type KeyboardEvent} from 'react';
+import {useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent} from 'react';
 import {useTranslation} from 'react-i18next';
 import type {Store} from '../store';
-import {addDays, addMonths, calendarGrid, dateInZone, dateLabel, isCalendarMonth, mondayIndex} from '../projectCalendar';
+import type {CalendarEvent} from '../types';
+import {addDays, addMonths, calendarGrid, dateInZone, dateLabel, eventsOnDay, isCalendarMonth, mondayIndex} from '../projectCalendar';
 import {PROJECT_STATUS_LABEL_KEY, type ProjectStatus} from '../projectStatus';
+import {CalendarEventEditor} from './CalendarEventEditor';
+import {Modal} from './Modal';
 
-const tones: Record<ProjectStatus, string> = {进行中: 'active', 暂停: 'paused', 阻塞: 'blocked', 完成: 'done', 归档: 'archived'};
+const tones: Record<ProjectStatus, string> = {进行中:'active', 暂停:'paused', 阻塞:'blocked', 完成:'done', 归档:'archived'};
 
-function useDeploymentToday() {
+export function ProjectCalendar({store}: {store: Store}) {
+  const {t, i18n} = useTranslation();
   const [today, setToday] = useState(() => dateInZone(Date.now()));
   useEffect(() => {
     const timer = window.setInterval(() => setToday(dateInZone(Date.now())), 60_000);
     return () => window.clearInterval(timer);
   }, []);
-  return today;
-}
-
-function openProjectRoom(store: Store, projectId: string, date?: string) {
-  store.selectProject(projectId, date);
-  (window as any).__gotoChat?.();
-}
-
-export function ProjectCalendar({store}: {store: Store}) {
-  const {t, i18n} = useTranslation();
-  const today = useDeploymentToday();
   const [month, setMonth] = useState(() => today.slice(0, 7));
   const [selected, setSelected] = useState(today);
-  const [projectId, setProjectId] = useState('');
-  const projects = store.snapshot!.projects || [];
-  const grid = calendarGrid(projects, today, month);
-  const agenda = grid.find((day) => day.date === selected)?.cards || [];
+  const focusDate = useRef<string | null>(null);
+  useLayoutEffect(() => {
+    if (focusDate.current) {
+      document.querySelector<HTMLButtonElement>('[data-calendar-date="' + focusDate.current + '"]')?.focus();
+      focusDate.current = null;
+    }
+  }, [month, selected]);
+  const [editor, setEditor] = useState<{date: string; event?: CalendarEvent} | null>(null);
+  const [agendaDate, setAgendaDate] = useState<string | null>(null);
+  const events = store.snapshot!.calendar_events || [];
+  const available = store.snapshot!.calendar_events !== undefined;
+  const grid = calendarGrid(store.snapshot!.projects || [], today, month);
   const locale = i18n.resolvedLanguage || 'zh-CN';
   const previous = addMonths(month, -1), next = addMonths(month, 1);
   const weekdays = t('overview.weekdays').split(' ');
-  const chooseDay = (date: string, focus = false) => {
-    if (!date) return;
-    setSelected(date);
-    setMonth(date.slice(0, 7));
-    if (focus) requestAnimationFrame(() => document.querySelector<HTMLButtonElement>('[data-calendar-date="' + date + '"]')?.focus());
+  const openProject = (id: string) => {store.selectProject(id); (window as any).__gotoChat?.();};
+  const create = (date: string) => {
+    if (!available) return;
+    setSelected(date); setEditor({date});
   };
   const chooseMonth = (value: string) => {
     if (!isCalendarMonth(value)) return;
-    setMonth(value);
-    setSelected(value === today.slice(0, 7) ? today : value + '-01');
+    setMonth(value); setSelected(value === today.slice(0, 7) ? today : value + '-01');
   };
   const moveDay = (event: KeyboardEvent<HTMLButtonElement>, date: string) => {
-    const delta: Record<string, number> = {ArrowLeft: -1, ArrowRight: 1, ArrowUp: -7, ArrowDown: 7,
-      Home: -mondayIndex(date), End: 6 - mondayIndex(date)};
+    const delta: Record<string, number> = {ArrowLeft:-1, ArrowRight:1, ArrowUp:-7, ArrowDown:7, Home:-mondayIndex(date), End:6-mondayIndex(date)};
     if (!(event.key in delta)) return;
     event.preventDefault();
     const destination = addDays(date, delta[event.key]);
     if (!destination) return;
-    chooseDay(destination, true);
+    focusDate.current = destination;
+    setSelected(destination); setMonth(destination.slice(0, 7));
   };
+  const eventTime = (event: CalendarEvent) => event.all_day ? t('calendar.allDay')
+    : event.start.slice(0, 10) === event.end.slice(0, 10) ? event.start.slice(11) + '–' + event.end.slice(11)
+      : event.start.replace('T', ' ') + ' – ' + event.end.replace('T', ' ');
+  const agendaEvents = agendaDate ? eventsOnDay(events, agendaDate) : [];
+  const agendaProjects = grid.find(day => day.date === agendaDate)?.cards || [];
   return <section id="overview-calendar" className="project-calendar mt-5" aria-label={t('overview.calendar')}>
-    <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
-      <h4 className="font-semibold">{t('overview.calendar')}</h4>
-      <div className="calendar-toolbar flex items-center gap-1">
-        <button type="button" className="calendar-nav" aria-label={t('overview.previousMonth')} disabled={!previous} onClick={() => chooseMonth(previous)}>‹</button>
-        <input type="month" aria-label={t('overview.chooseMonth')} min="0001-01" max="9999-12"
-          className="min-w-0 rounded-lg border border-line bg-surface px-2 py-1 text-sm" value={month} onChange={(e) => chooseMonth(e.target.value)} />
-        <button type="button" className="calendar-nav" aria-label={t('overview.nextMonth')} disabled={!next} onClick={() => chooseMonth(next)}>›</button>
-        <button type="button" className="calendar-nav px-2 text-xs" onClick={() => chooseDay(today)}>{t('overview.today')}</button>
-      </div>
+    <div className="calendar-heading">
+      <div><h4 className="font-semibold">{t('overview.calendar')}</h4><p className="text-xs text-muted">{t('calendar.todayDate', {date: dateLabel(today, locale)})}</p></div>
+      <button type="button" disabled={!available} onClick={event => {event.currentTarget.focus(); create(selected);}} className="rounded-lg bg-brand px-3 py-2 text-sm text-white disabled:opacity-40">+ {t('calendar.newEvent')}</button>
     </div>
-    <p className="mb-2 text-xs text-muted">{t('overview.calendarHint')}</p>
+    <div className="calendar-toolbar">
+      <div className="flex min-w-0 items-center gap-1">
+        <button type="button" className="calendar-nav" aria-label={t('overview.previousMonth')} disabled={!previous} onClick={() => chooseMonth(previous)}>‹</button>
+        <input type="month" aria-label={t('overview.chooseMonth')} min="0001-01" max="9999-12" value={month} onChange={e => chooseMonth(e.target.value)} className="min-w-0 rounded-lg border border-line bg-surface px-2 py-1 text-sm" />
+        <button type="button" className="calendar-nav" aria-label={t('overview.nextMonth')} disabled={!next} onClick={() => chooseMonth(next)}>›</button>
+        <button type="button" className="calendar-nav px-2 text-xs" onClick={() => chooseMonth(today.slice(0, 7))}>{t('overview.today')}</button>
+      </div>
+      <p className="text-xs text-muted">{t(available ? 'calendar.hint' : 'calendar.unavailable')}</p>
+    </div>
     <table className="calendar-grid" aria-label={dateLabel(month + '-01', locale, true)}>
       <thead><tr>{weekdays.map((label, i) => <th key={i} scope="col">{label}</th>)}</tr></thead>
-      <tbody>{Array.from({length: 6}, (_, week) => <tr key={week}>
-        {grid.slice(week * 7, week * 7 + 7).map((day, index) => day.date ? <td
-          key={day.date} data-calendar-day={day.date} data-today={day.today || undefined} data-selected={day.date === selected || undefined}
-          data-outside={!day.inMonth || undefined}
-          onClick={() => chooseDay(day.date, true)}>
-          <button type="button" className="calendar-date" data-calendar-date={day.date}
-            aria-label={t('overview.selectDay', {date: dateLabel(day.date, locale), count: day.cards.length})}
-            aria-pressed={day.date === selected} aria-current={day.today ? 'date' : undefined}
-            tabIndex={day.date === selected ? 0 : -1} onKeyDown={(event) => moveDay(event, day.date)}>
-            <span className={day.today ? 'calendar-number is-today' : 'calendar-number'}>{Number(day.date.slice(8))}</span>
-            {day.cards.length ? <span className="calendar-count">{day.cards.length}</span> : null}
-          </button>
-          <div className="calendar-cards">{day.cards.slice(0, 2).map(({project, status}) => <button
-            key={project.id} type="button" data-calendar-project={project.id}
-            title={project.title + ' · ' + t(PROJECT_STATUS_LABEL_KEY[status])}
-            className={'calendar-project calendar-tone-' + tones[status]}
-            onClick={(event) => { event.stopPropagation(); openProjectRoom(store, project.id); }}>
-            <span className="block truncate font-medium">{project.title}</span>
-            <span className="block truncate opacity-80" data-project-status={status}>{t(PROJECT_STATUS_LABEL_KEY[status])}</span>
-          </button>)}</div>
-          {day.cards.length > 2 ? <span className="calendar-more">{t('overview.moreProjects', {count: day.cards.length - 2})}</span> : null}
-        </td> : <td key={'blank-' + index} aria-hidden="true" />)}
+      <tbody>{Array.from({length:grid.length / 7}, (_, week) => <tr key={week}>
+        {grid.slice(week * 7, week * 7 + 7).map((day, index) => {
+          const dayEvents = eventsOnDay(events, day.date), total = dayEvents.length + day.cards.length;
+          return day.date ? <td key={day.date} data-calendar-day={day.date} data-today={day.today || undefined}
+            data-selected={day.date === selected || undefined} data-outside={!day.inMonth || undefined}>
+            <div className="calendar-cell" onClick={() => {document.querySelector<HTMLButtonElement>('[data-calendar-date="' + day.date + '"]')?.focus(); create(day.date);}}>
+              <div className="calendar-cell-head">
+                <button type="button" className="calendar-date" data-calendar-date={day.date} disabled={!available}
+                  aria-label={t('calendar.createOnDay', {date:dateLabel(day.date, locale)})} aria-current={day.today ? 'date' : undefined}
+                  tabIndex={day.date === selected ? 0 : -1} onKeyDown={event => moveDay(event, day.date)}>
+                  <span className={day.today ? 'calendar-number is-today' : 'calendar-number'}>{Number(day.date.slice(8))}</span>
+                  {day.today ? <span className="calendar-today-label">{t('overview.today')}</span> : null}
+                </button>
+                {total ? <button type="button" className="calendar-count" data-calendar-count={day.date} aria-label={t('calendar.showDay', {date:dateLabel(day.date, locale), count:total})}
+                  onClick={event => {event.stopPropagation(); event.currentTarget.focus(); setSelected(day.date); setAgendaDate(day.date);}}>{t('calendar.count', {count:total})}</button> : null}
+              </div>
+              <div className="calendar-cards">
+                {dayEvents.slice(0, 2).map(event => <button key={event.id} type="button" className="calendar-event-chip" data-calendar-event={event.id} title={eventTime(event) + ' · ' + event.title}
+                  onClick={e => {e.stopPropagation(); e.currentTarget.focus(); setSelected(day.date); setEditor({date:day.date, event});}}>
+                  {!event.all_day ? <span>{event.start.slice(0, 10) === day.date ? event.start.slice(11) : t('calendar.continues')} </span> : null}{event.title}
+                </button>)}
+                {day.cards.slice(0, Math.max(0, 2 - dayEvents.length)).map(({project, status}) => <button key={project.id} type="button" data-calendar-project={project.id}
+                  className={'calendar-event-chip calendar-tone-' + tones[status]} title={t('calendar.projectDate') + ' · ' + project.title + ' · ' + t(PROJECT_STATUS_LABEL_KEY[status])}
+                  onClick={event => {event.stopPropagation(); openProject(project.id);}}>{t('calendar.projectMarker')} · {project.title}</button>)}
+              </div>
+            </div>
+          </td> : <td key={'blank-' + index} aria-hidden="true" />;
+        })}
       </tr>)}</tbody>
     </table>
-    <div id="calendar-day-detail" className="mt-3 rounded-xl border border-line bg-surface p-3" data-date={selected}>
-      <h5 className="text-sm font-semibold">{dateLabel(selected, locale)}</h5>
-      {agenda.length ? <ul className="mt-2 space-y-1">{agenda.map(({project, status}) => <li key={project.id}>
-        <button type="button" data-calendar-agenda-project={project.id} className="flex w-full items-center justify-between gap-2 rounded-lg px-2 py-2 text-left text-sm hover:bg-raised"
-          onClick={() => openProjectRoom(store, project.id)}>
-          <span className="min-w-0 break-words">{project.title}</span>
-          <span className={'calendar-status shrink-0 calendar-tone-' + tones[status]} data-project-status={status}>{t(PROJECT_STATUS_LABEL_KEY[status])}</span>
-        </button>
-      </li>)}</ul> : <p className="mt-2 text-sm text-muted">{t('overview.noProjectsOnDay')}</p>}
-      {projects.length ? <div className="mt-3 flex flex-wrap items-center gap-2 border-t border-line pt-3">
-        <select aria-label={t('overview.chooseProject')} value={projectId} onChange={(e) => setProjectId(e.target.value)} className="min-w-0 max-w-full rounded-lg border border-line bg-raised px-2 py-2 text-sm">
-          <option value="">{t('overview.chooseProject')}</option>
-          {projects.map((project) => <option key={project.id} value={project.id}>{project.title}</option>)}
-        </select>
-        <button type="button" disabled={!projects.some((project) => project.id === projectId)}
-          className="rounded-lg border border-brand px-3 py-2 text-sm text-brand disabled:opacity-40"
-          onClick={() => openProjectRoom(store, projectId, selected)}>{t('overview.scheduleProject')}</button>
-      </div> : <p className="mt-3 text-xs text-muted">{t('overview.createProjectFirst')}</p>}
-    </div>
+    {agendaDate ? <Modal id="calendar-day-detail" title={dateLabel(agendaDate, locale)} onClose={() => setAgendaDate(null)} className="calendar-event-modal">
+      <div className="mb-3 flex items-center justify-between gap-3"><h3 className="font-semibold">{dateLabel(agendaDate, locale)}</h3><button type="button" aria-label={t('calendar.close')} onClick={() => setAgendaDate(null)}>×</button></div>
+      <ul className="space-y-2">{agendaEvents.map(event => <li key={event.id}><button type="button" className="calendar-agenda-event" data-calendar-agenda-event={event.id} onClick={e => {e.currentTarget.focus(); setEditor({date:agendaDate, event});}}>
+        <span className="block text-xs text-muted">{eventTime(event)}</span><span className="break-words font-medium">{event.title}</span>
+      </button></li>)}{agendaProjects.map(({project, status}) => <li key={project.id}><button type="button" className="calendar-agenda-event" data-calendar-agenda-project={project.id} onClick={() => openProject(project.id)}>
+        <span className="block text-xs text-muted">{t('calendar.projectDate')} · {t(PROJECT_STATUS_LABEL_KEY[status])}</span><span className="break-words font-medium">{project.title}</span>
+      </button></li>)}</ul>
+      {!agendaEvents.length && !agendaProjects.length ? <p className="text-sm text-muted">{t('calendar.emptyDay')}</p> : null}
+      <button type="button" disabled={!available} className="mt-4 rounded-lg bg-brand px-3 py-2 text-white" onClick={event => {event.currentTarget.focus(); create(agendaDate);}}>+ {t('calendar.newEvent')}</button>
+    </Modal> : null}
+    {editor ? <CalendarEventEditor store={store} date={editor.date} event={editor.event} onClose={() => setEditor(null)} /> : null}
   </section>;
 }
