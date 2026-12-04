@@ -9,6 +9,7 @@ import {friendlyError} from '../display';
 import {botAwaitingApproval, outOfScopeApprovals, progressPhaseText} from '../pure';
 import {RecoveryActions} from './WorkPane';
 import {AttentionPanel, type Goto} from './AttentionBar';
+import {FileInspector} from './FileInspector';
 
 // Right inspector: the CURRENT Work and its control/recovery actions. Attention
 // labels are read VERBATIM from work.attention (server projection) — never derived. The
@@ -28,6 +29,7 @@ const ATTN_TONE: Record<AttentionState, string> = {
 export function Inspector({store, botId, goto}: {store: Store; botId?: string; goto: Goto}) {
   const {t} = useTranslation();
   const snap = store.snapshot!;
+  if (store.previewArtifact) return <FileInspector key={store.previewArtifact.id} store={store} artifact={store.previewArtifact} />;
   if (!botId) return <aside className="hidden w-72 shrink-0 flex-col border-l border-line bg-raised lg:flex"><AttentionPanel snap={snap} goto={goto} /></aside>;
 
   const project = store.selectedProjectId

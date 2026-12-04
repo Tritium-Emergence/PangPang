@@ -5,6 +5,7 @@ import type {Store} from '../store';
 import {api} from '../api';
 import {SettingsDialog} from './Setup';
 import {clock, dateTime, friendlyError} from '../display';
+import {shortVersion} from '../fileDisplay';
 import {canUpgradeDevice as deviceUpgradeEligible, commitsDiffer, executionFactsFor, installationSetupTone, setupClickExpired} from '../pure';
 import type {DreamingSettings, Host, HostLimits, InstallBuild} from '../types';
 
@@ -508,21 +509,26 @@ export function HostsView({store}: {store: Store}) {
                   const probe = (snap.probes || []).find((p) => p.id === e.id);
                   const facts = executionFactsFor(snap.setup.capabilities, e.id as string);
                   const tone = installationSetupTone(facts, probe);
-                  const version = String(probe?.version || t('hosts.versionUnregistered'));
+                  const version = shortVersion(probe?.version);
                   const statusText = tone === 'ready'
-                    ? t('hosts.readyVerified', {version})
+                    ? t('hosts.executorReady')
                     : tone === 'discovered_not_verified'
-                      ? t('hosts.discoveredNotVerified', {version})
+                      ? t('hosts.executorDiscovered')
                       : probe
-                        ? t('hosts.unavailable', {reason: String(probe.reason || '').slice(0, 60)})
+                        ? t('hosts.executorUnavailable')
                         : t('hosts.notProbed');
                   const statusClass = tone === 'ready' ? 'text-good' : probe && tone !== 'discovered_not_verified' ? 'text-warn' : 'text-muted';
                   return (
                     <div key={e.id as string} className="panel rounded-lg border border-line p-3">
-                      <h4 className="text-sm font-medium">{e.id as string}</h4>
+                      <h4 className="text-sm font-medium">{String(e.adapter || e.id)}</h4>
                       <p className={`text-xs ${statusClass}`} data-execution-verified={tone === 'ready' ? 'true' : tone === 'discovered_not_verified' ? 'false' : undefined}>
-                        {statusText}
+                        {statusText}{version ? ' · ' + version : ''}
                       </p>
+                      <details className="mt-1 text-xs"><summary className="cursor-pointer text-muted">{t('workpane.viewDetail')}</summary>
+                        <p className="mt-1 break-all">{e.id}</p>
+                        <p className="whitespace-pre-wrap break-all">{probe?.version}</p>
+                        <p className="whitespace-pre-wrap break-all">{probe?.reason}</p>
+                      </details>
                       <button className="mt-1 text-xs text-brand" onClick={async () => { try { await api(`installations/${e.id}/probe`, {}); await store.refresh(); } catch (err: any) { store.setNotice(err?.message); } }}>{t('hosts.probeInstall')}</button>
                     </div>
 );
@@ -535,7 +541,8 @@ export function HostsView({store}: {store: Store}) {
                     {unregistered.map((x) => (
                       <div key={String(x.adapter)} className="panel rounded-lg border border-dashed border-line p-3">
                         <h4 className="text-sm font-medium">{String(x.adapter)}</h4>
-                        <p className="text-xs text-muted">{String(x.version || t('hosts.versionUnregistered'))}</p>
+                        <p className="text-xs text-muted">{shortVersion(x.version) || t('hosts.versionUnregistered')}</p>
+                        <details className="text-xs"><summary className="cursor-pointer text-muted">{t('workpane.viewDetail')}</summary><p className="whitespace-pre-wrap break-all">{String(x.version || '')}</p></details>
                         {pendingAdapters.has(String(x.adapter)) ? (
                           <p className="mt-1 text-xs text-warn">{t('hosts.registerPending')}</p>
 ): workingAdapters.has(String(x.adapter)) ? (

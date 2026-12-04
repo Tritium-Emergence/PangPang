@@ -5,9 +5,10 @@ import type {BotProposal, Routine, Task, Work, Artifact} from '../types';
 import {api} from '../api';
 import {RunPreview} from './RunPreview';
 import {ApprovalButtons} from './ApprovalButtons';
-import {activitySummary, artifactFileName, displayedReachability, operatorStatement, pageWindow, progressPhaseText} from '../pure';
+import {activitySummary, displayedReachability, operatorStatement, pageWindow, progressPhaseText} from '../pure';
 import {attentionLabel, taskLabel, exchangeLabel, dateTime, scheduleText, friendlyError, fileSize, checkpointView} from '../display';
-import {MediaPreview} from './MediaPreview';
+import {FileChip} from './FileChip';
+import {checkpointSummary} from '../fileDisplay';
 import {OverviewPanel} from './OverviewPanel';
 import {Facts, Created, Value} from './Facts';
 import {Modal} from './Modal';
@@ -195,7 +196,7 @@ export function WorkPane({store}: {store: Store}) {
             {w.attention === 'working' && progressPhaseText(w.progress_phase, tr) ? <p data-testid="work-progress-phase" data-progress-phase={w.progress_phase} className="mt-1 text-xs text-warn">{progressPhaseText(w.progress_phase, tr)}</p>: null}
             <p className="mt-1 line-clamp-2 text-sm">{w.goal}</p>
             <Created at={w.created} />
-            <Facts value={checkpointView(w.checkpoint, tr)} labels={checkpointLabels(tr)} />
+            <p className="mt-1 truncate text-xs text-muted" data-testid="checkpoint-summary">{checkpointSummary(checkpointView(w.checkpoint, tr))}</p>
             <div className="mt-2 flex flex-wrap gap-3">
             <button className="text-xs text-brand" onClick={() => setDetail(w)}>{tr('workpane.viewDetail')}</button>
             <button className="text-xs text-brand" onClick={() => { store.select(w.owner_bot_id); (window as any).__gotoChat?.(); }}>{tr('workpane.openBot')}</button>
@@ -241,23 +242,9 @@ export function WorkPane({store}: {store: Store}) {
       <h3 className="mt-6 text-sm font-semibold tracking-widest text-muted">{tr('workpane.artifacts')}</h3>
       <div id="artifacts" ref={artifactRef} className="mt-2 grid grid-cols-2 gap-3">
         {ap.items.map((a: Artifact) => (
-          <div key={a.id} data-artifact={a.id} className="panel artifact-card rounded-xl border border-line bg-raised p-4">
-            <h4 className="truncate font-medium">{artifactFileName(a)}</h4>
-            <p className="text-xs text-muted">{a.host_id} · {fileSize(a.size)}</p>
-            <MediaPreview artifact={a} />
-            <div className="mt-2 flex flex-wrap gap-2">
-              <button className="rounded-lg border border-line px-2 py-1 text-xs" onClick={() => {
-                store.setAttached((prev) => prev.some((x) => x.id === a.id) ? prev: [...prev, {id: a.id, name: artifactFileName(a)}]);
-                (window as any).__gotoChat?.();
-              }}>{tr('workpane.referenceInChat')}</button>
-              <Act ghost label={tr('workpane.copyToHost')} store={store} run={async () => {
-                const host = prompt(tr('workpane.targetHostPrompt'))?.trim();
-                if (!host) return;
-                const path = prompt(tr('workpane.targetPathPrompt'))?.trim();
-                if (!path) return;
-                await api(`artifacts/${a.id}/copy`, {host_id: host, path});
-              }} />
-            </div>
+          <div key={a.id} data-artifact={a.id} className="panel artifact-card rounded-xl border border-line bg-raised p-3">
+            <FileChip artifact={a} onOpen={store.setPreviewArtifact} />
+            <p className="mt-1 text-xs text-muted">{a.host_id} · {fileSize(a.size)}</p>
           </div>
 ))}
         <ArtifactPager page={ap.page} nextCursor={ap.nextCursor} loading={ap.loading} go={ap.go} />
@@ -352,41 +339,37 @@ function SupervisionFix({task, store}: {task: Task; store: Store}) {
 function BotProposalCard({p, store}: {p: BotProposal; store: Store}) {
   const {t: tr} = useTranslation();
   const [saving, setSaving] = useState(false);
+  const [review, setReview] = useState<BotProposal | null>(null);
   const kind = p.action === 'create' ? tr('workpane.botProposalCreate')
-    : p.action === 'archive' ? tr('workpane.botProposalArchive')
-    : tr('workpane.botProposalUpdate');
+    : p.action === 'archive' ? tr('workpane.botProposalArchive') : tr('workpane.botProposalUpdate');
   const targeted = p.action !== 'create' && !!p.bot_id;
-  return (
-    <div className="panel rounded-xl border border-line bg-raised p-4" data-bot-proposal-card={p.id} data-target-bot={p.bot_id || undefined} data-target-name={targeted ? (p.target_name || '') : undefined} data-proposed-name={p.name || ''}>
-      <h4 className="font-medium">{targeted ? (p.target_name || p.bot_id) : (p.name || p.id)}</h4>
-      {targeted ? <p className="break-all text-xs text-muted">{tr('workpane.botProposalTargetId', {id: p.bot_id})}</p> : null}
-      <p className="text-xs text-warn">{kind}</p>
-      <p className="mt-1 text-xs">{tr('workpane.botProposalNewName', {name: p.name || ''})}</p>
-      <p className="mt-1 text-xs">{tr('workpane.botRole')}{p.role}</p>
-      <p className="text-xs whitespace-pre-wrap">{tr('workpane.botInstructions')}{p.instructions}</p>
-      <p className="text-xs text-muted">{tr('workpane.botModel')}{p.model_profile_id}</p>
-      <p className="mt-1 text-xs text-warn">{tr('workpane.botProposalNote')}</p>
-      {p.action === 'update' ? <p className="mt-1 text-xs text-warn">{tr('workpane.botProposalReplaceNote')}</p> : null}
-      <div className="mt-2">
-        <button
-          className="rounded-lg bg-brand px-3 py-1.5 text-sm text-white disabled:opacity-50"
-          disabled={saving}
-          onClick={async () => {
-            setSaving(true);
-            try {
-              await api(`bot-proposals/${p.id}/approve`, {digest: p.approval_digest});
-              store.setNotice(null);
-              await store.refresh();
-            } catch (err) {
-              store.setNotice(friendlyError(err));
-            } finally {
-              setSaving(false);
-            }
-          }}
-        >{tr('workpane.approveBotVersion')}</button>
-      </div>
-    </div>
-  );
+  const title = targeted ? (p.target_name || p.bot_id) : (p.name || p.id);
+  return <div className="panel rounded-xl border border-line bg-raised p-4" data-bot-proposal-card={p.id} data-target-bot={p.bot_id || undefined} data-target-name={targeted ? (p.target_name || '') : undefined} data-proposed-name={p.name || ''}>
+    <h4 className="font-medium">{title}</h4>
+    <p className="text-xs text-warn">{kind}</p>
+    <button type="button" className="mt-2 rounded-lg border border-line px-3 py-1.5 text-sm" onClick={() => setReview({...p})}>{tr('workpane.reviewAndApprove')}</button>
+    {review ? <Modal id="bot-proposal-review" title={tr('workpane.botProposals')} onClose={() => setReview(null)}>
+      <h3 className="font-medium">{title} · {kind}</h3>
+      {targeted ? <p className="mt-2 break-all text-xs text-muted">{tr('workpane.botProposalTargetId', {id: review.bot_id})}</p> : null}
+      <p className="mt-2 text-sm">{tr('workpane.botProposalNewName', {name: review.name || ''})}</p>
+      <p className="mt-2 whitespace-pre-wrap break-words text-sm">{tr('workpane.botRole')}{review.role}</p>
+      <p className="mt-2 whitespace-pre-wrap break-words text-sm" data-testid="proposal-full-instructions">{tr('workpane.botInstructions')}{review.instructions}</p>
+      <p className="mt-2 text-xs text-muted">{tr('workpane.botModel')}{review.model_profile_id}</p>
+      <p className="mt-2 text-xs text-warn">{tr('workpane.botProposalNote')}</p>
+      {review.action === 'update' ? <p className="mt-1 text-xs text-warn">{tr('workpane.botProposalReplaceNote')}</p> : null}
+      <button type="button" className="mt-3 rounded-lg bg-brand px-3 py-1.5 text-sm text-white disabled:opacity-50" disabled={saving} onClick={async () => {
+        setSaving(true);
+        try {
+          await api('bot-proposals/' + review.id + '/approve', {digest: review.approval_digest});
+          store.setNotice(null);
+          await store.refresh();
+          setReview(null);
+        } catch (err) { store.setNotice(friendlyError(err)); }
+        finally { setSaving(false); }
+      }}>{tr('workpane.approveBotVersion')}</button>
+      <button type="button" className="ml-2 rounded-lg border border-line px-3 py-1.5 text-sm" onClick={() => setReview(null)}>{tr('workpane.close')}</button>
+    </Modal> : null}
+  </div>;
 }
 
 // Routine card. Authority is shown truthfully: grant_write defaults OFF and the UI
@@ -402,7 +385,12 @@ function RoutineCard({r, store}: {r: Routine; store: Store}) {
   return (
     <div className="panel routine rounded-xl border border-line bg-raised p-4">
       <h4 className="font-medium">{r.owner_policy?.name || r.owner_bot_id}</h4>
-      <p className="mt-1 text-sm">{r.instruction}</p>
+      <p className="mt-1 line-clamp-2 text-sm">{r.instruction}</p>
+      <details className="mt-1 text-xs"><summary className="cursor-pointer text-brand">{tr('workpane.viewDetail')}</summary>
+        <p className="mt-2 whitespace-pre-wrap break-words">{r.instruction}</p>
+        <p className="mt-2 whitespace-pre-wrap break-words">{tr('workpane.botRole')}{r.owner_policy?.role}</p>
+        <p className="whitespace-pre-wrap break-words">{tr('workpane.botInstructions')}{r.owner_policy?.instructions}</p>
+      </details>
       <p className="text-xs text-muted">{pending ? tr('workpane.pendingApproval'): r.active ? tr('workpane.pendingTrigger'): r.schedule?.type === 'one-shot' && (r.last_run_at || r.last_manual_run_at) ? tr('workpane.triggered'): tr('workpane.paused')}</p>
       <p className="mt-1 text-xs text-muted">{scheduleText(r, tr)}</p>
       <p className="text-xs text-muted">{tr('workpane.nextRun')}{dateTime(r.next_run_at)} · {tr('workpane.lastRun')}{dateTime(r.last_run_at || r.last_manual_run_at)}</p>
@@ -412,8 +400,6 @@ function RoutineCard({r, store}: {r: Routine; store: Store}) {
       {pending ? (
         <>
           <p className="mt-1 text-xs text-warn">{tr('workpane.pendingApprovalNote')}</p>
-          <p className="text-xs">{tr('workpane.botRole')}{r.owner_policy?.role}</p>
-          <p className="text-xs">{tr('workpane.botInstructions')}{r.owner_policy?.instructions}</p>
           <label className="mt-2 flex items-center gap-2 text-xs">
             <input type="checkbox" checked={grant} onChange={(e) => setGrant(e.target.checked)} />
             {tr('workpane.grantWriteLabel')}

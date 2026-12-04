@@ -96,7 +96,7 @@ export function Chat({store, botId}: {store: Store; botId: string}) {
   const botName = (id?: string) => snap.bots.find((b) => b.id === id)?.name || id || t('chat.botFallback');
   const pendingSends = store.pendingSends.filter((p) => p.botId === (project ? 'room:' + project.id : botId));
   const {flow, pinned} = splitPinnedTimeline([
-    ...visible.map((m) => ({key: 'message-' + m.id, at: m.created || 0, node: <MessageBubble m={m} snap={snap} botName={botName} roomLeadId={project?.owner_bot_id} onReply={(workId) => {
+    ...visible.map((m) => ({key: 'message-' + m.id, at: m.created || 0, node: <MessageBubble m={m} snap={snap} onOpenFile={store.setPreviewArtifact} botName={botName} roomLeadId={project?.owner_bot_id} onReply={(workId) => {
       if (project) return;
       const goal = snap.work.find((w) => w.id === workId)?.goal || '';
       store.setContinueTarget({id: workId, goal});

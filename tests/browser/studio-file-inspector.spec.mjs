@@ -1,0 +1,156 @@
+import {test, expect} from '@playwright/test';
+import {login, gotoWork} from './_studio.mjs';
+import {project, routeArtifacts, PNG} from './_parity.mjs';
+test.afterEach(async ({page}) => { await page.unrouteAll({behavior: 'wait'}); });
+
+const file = {id: 'inspector-file', name: 'sample.png', path: '/workspace/sample.png', size: PNG.length, host_id: 'local'};
+const textFile = {id: 'inspector-text', name: 'notes.txt', path: '/workspace/notes.txt', size: 80, host_id: 'local'};
+const doc = '<script>window.previewExecuted=true</script>\nDocument content';
+const long = 'Long detail '.repeat(80) + 'DETAIL END';
+
+async function seed(page, proposal = () => ({})) {
+  await project(page, (s) => {
+    s.artifacts = [file, textFile];
+    s.hosts = [{id: 'local', name: 'My laptop', transport: 'local'}];
+    s.installations = [{id: 'executor-local', adapter: 'codex', host_id: 'local'}];
+    s.probes = [{id: 'executor-local', available: true, version: 'CLI 2.1.310 https://private.test --flag-secret'}];
+    s.setup.capabilities = [];
+    s.work = [{id: 'compact-work', owner_bot_id: 'bot-main', kind: 'conversation', status: 'active', attention: 'settled', goal: 'Compact work', checkpoint: {summary: long}}];
+    s.routines = [{id: 'compact-routine', owner_bot_id: 'bot-main', instruction: long, active: true, approval_state: 'approved', schedule: {type: 'one-shot'}, owner_policy: {name: 'Routine A'}}];
+    s.bot_proposals = [{id: 'compact-proposal', action: 'update', bot_id: 'bot-main', target_name: 'Main', name: 'Main new', role: 'Helper', instructions: long, approval_digest: 'digest-a', approval_state: 'pending'}];
+    Object.assign(s.bot_proposals[0], proposal());
+  }, [{id: 'file-msg', bot_id: 'bot-main', kind: 'assistant', from: 'bot-main', work_id: 'compact-work', content: 'Files ready', artifact_refs: [file.id, textFile.id]}]);
+  await routeArtifacts(page, [file, textFile]);
+  for (const f of [file, textFile]) {
+    await page.route('**/api/v1/artifacts/' + f.id, (route) => route.fulfill({json: f}));
+    await page.route('**/api/v1/artifacts/' + f.id + '?download=1', (route) => route.fulfill({body: f.id === file.id ? PNG : doc, contentType: f.id === file.id ? 'image/png' : 'application/octet-stream'}));
+  }
+  await login(page);
+}
+
+test('chat chips open the existing inspector with metadata, download and reference actions', async ({page}) => {
+  await page.setViewportSize({width: 1440, height: 1000});
+  await seed(page);
+  const chip = page.locator('.msg-media [data-file-chip="inspector-file"]');
+  await expect(chip).toBeVisible();
+  await expect(page.locator('.bubble .media-preview, .bubble img')).toHaveCount(0);
+  await chip.click();
+  const preview = page.locator('#file-inspector');
+  await expect(preview).toBeVisible();
+  await expect(preview).toContainText('sample.png');
+  await expect(preview).toContainText('My laptop');
+  await expect(preview).toContainText(PNG.length + ' B');
+  await expect(preview.locator('img')).toBeVisible();
+  await expect(preview.locator('a[download]')).toHaveAttribute('href', '/api/v1/artifacts/inspector-file?download=1');
+  const download = page.waitForEvent('download');
+  await preview.locator('a[download]').click();
+  expect((await download).suggestedFilename()).toBe('sample.png');
+  let copied;
+  await page.route('**/api/v1/artifacts/inspector-file/copy', (route) => {
+    copied = route.request().postDataJSON();
+    return route.fulfill({json: {ok: true}});
+  });
+  const replies = ['other-pc', '/workspace/copied.png'];
+  const answer = (dialog) => dialog.accept(replies.shift());
+  page.on('dialog', answer);
+  await preview.getByRole('button', {name: '复制到其他主机', exact: true}).click();
+  await expect.poll(() => copied).toEqual({host_id: 'other-pc', path: '/workspace/copied.png'});
+  page.off('dialog', answer);
+  await preview.getByRole('button', {name: '引用到对话', exact: true}).click();
+  await expect(page.locator('#file-inspector')).toHaveCount(0);
+  await expect(page.locator('#work-inspector')).toBeVisible();
+  await page.locator('#attached').getByRole('button', {name: 'sample.png', exact: true}).click();
+  await expect(preview).toBeVisible();
+  await preview.getByRole('button', {name: '关闭文件预览'}).click();
+  await expect(page.locator('#work-inspector')).toBeVisible();
+});
+
+test('artifact cards stay compact and text documents are escaped in the inspector', async ({page}) => {
+  await page.setViewportSize({width: 1440, height: 1000});
+  await seed(page);
+  await gotoWork(page);
+  await expect(page.locator('#artifacts .media-preview')).toHaveCount(0);
+  await page.locator('#artifacts [data-file-chip="inspector-text"]').click();
+  await expect(page.getByTestId('document-preview')).toHaveText(doc);
+  expect(await page.evaluate(() => window.previewExecuted)).toBeUndefined();
+  await expect(page.locator('#file-inspector iframe')).toHaveCount(0);
+});
+
+for (const width of [1440, 390]) test('image details stay in the inspector at ' + width + 'px', async ({page}) => {
+  await page.setViewportSize({width, height: 900});
+  await seed(page);
+  await page.route('**/api/v1/artifacts/inspector-file?download=1', (route) => route.fulfill({
+    contentType: 'image/svg+xml', body: '<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="800"><rect width="1200" height="800" fill="steelblue"/></svg>'
+  }));
+  await page.locator('.msg-media [data-file-chip="inspector-file"]').click();
+  const preview = page.locator('#file-inspector');
+  const image = preview.getByRole('button', {name: '查看原始尺寸'});
+  await image.click();
+  await expect(preview.locator('.media-img')).toHaveCSS('max-width', 'none');
+  await expect(preview.locator('.media-img')).toHaveCSS('width', '1200px');
+  await page.keyboard.press('Escape');
+  await expect(preview).toBeVisible();
+  await expect(image).toBeFocused();
+  await page.keyboard.press('Enter');
+  await expect(preview.getByRole('button', {name: '适应侧栏'})).toHaveAttribute('aria-pressed', 'true');
+  await page.keyboard.press('Escape');
+  await expect(page.locator('#lightbox')).toHaveCount(0);
+  await preview.getByRole('button', {name: '关闭文件预览'}).click();
+  await expect(preview).toHaveCount(0);
+});
+
+test('mobile file preview is a right drawer with Escape and focus restoration', async ({page}) => {
+  await page.setViewportSize({width: 390, height: 844});
+  await seed(page);
+  const chip = page.locator('.msg-media [data-file-chip="inspector-file"]');
+  await chip.click();
+  const drawer = page.locator('#file-preview-drawer');
+  await expect(drawer).toBeVisible();
+  const box = await drawer.boundingBox();
+  expect(Math.round(box.x + box.width)).toBe(390);
+  expect(box.y).toBe(0);
+  await page.keyboard.press('Escape');
+  await expect(drawer).toHaveCount(0);
+  await expect(chip).toBeFocused();
+  await expect(page.locator('#work-inspector')).toBeHidden();
+});
+
+test('lists hide probe commands and checkpoints, proposal details precede approval', async ({page}) => {
+  await page.setViewportSize({width: 1440, height: 1000});
+  let revision = {};
+  await seed(page, () => revision);
+  await gotoWork(page);
+  await expect(page.locator('#overview-machines')).not.toContainText('https://private.test');
+  await expect(page.getByTestId('checkpoint-summary')).not.toContainText('DETAIL END');
+  await page.locator('#work-grid').getByRole('button', {name: '查看详情'}).click();
+  await expect(page.locator('#work-detail-dialog')).toContainText('DETAIL END');
+  await page.locator('#work-detail-close').click();
+  const routine = page.locator('#routines .routine');
+  const summary = routine.locator('p.line-clamp-2');
+  const dimensions = await summary.evaluate((el) => ({height: el.clientHeight, scroll: el.scrollHeight}));
+  expect(dimensions.height).toBeLessThan(dimensions.scroll);
+  await routine.locator('summary').click();
+  await expect(routine.locator('details p').first()).toHaveText(long);
+  let approved = false;
+  await page.route('**/api/v1/bot-proposals/compact-proposal/approve', (route) => {
+    approved = true;
+    expect(route.request().postDataJSON()).toEqual({digest: 'digest-a'});
+    return route.fulfill({json: {ok: true}});
+  });
+  await expect(page.locator('[data-bot-proposal-card]')).not.toContainText('DETAIL END');
+  await page.locator('[data-bot-proposal-card]').getByRole('button').click();
+  await expect(page.getByTestId('proposal-full-instructions')).toContainText(long);
+  revision = {instructions: 'Unreviewed replacement', approval_digest: 'digest-b', name: 'Main changed'};
+  await page.locator('#refresh').dispatchEvent('click');
+  await expect(page.locator('[data-bot-proposal-card]')).toHaveAttribute('data-proposed-name', 'Main changed');
+  await expect(page.getByTestId('proposal-full-instructions')).toContainText(long);
+  expect(approved).toBe(false);
+  await page.locator('#bot-proposal-review').getByRole('button', {name: '批准当前版本'}).click();
+  expect(approved).toBe(true);
+  await page.locator('[data-view="hosts"]').click();
+  const card = page.locator('.exec-grid .panel').first();
+  await expect(card.locator('p').first()).toContainText('2.1.310');
+  await expect(card.locator('details p').filter({hasText: 'https://private.test'})).toBeHidden();
+  await card.locator('summary').click();
+  await expect(card.locator('details p').filter({hasText: 'https://private.test'})).toBeVisible();
+});

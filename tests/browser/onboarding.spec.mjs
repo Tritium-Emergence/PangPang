@@ -28,7 +28,8 @@ test('first setup, real Pi bot creation, device configuration and sealed credent
   await expect(page.locator('[data-bot-proposal]')).toBeVisible({timeout:20000});
   await expect(page.locator('#bot-list')).not.toContainText('公众号主理');
   await page.locator('[data-bot-proposal]').click();
-  await page.locator('#bot-proposals').getByRole('button', {name: '批准当前版本'}).click();
+  await page.locator('#bot-proposals').getByRole('button', {name: '查看详情并批准'}).click();
+  await page.locator('#bot-proposal-review').getByRole('button', {name: '批准当前版本'}).click();
   await expect(page.locator('#bot-list')).toContainText('公众号主理',{timeout:20000});
   await page.locator('[data-view="chat"]').click();
   await page.locator('#message').fill('连接 Codex');

@@ -108,6 +108,8 @@ export default {
   },
 
   workpane: {
+    reviewAndApprove: 'Review and approve',
+
 
     prevPage: 'Prev', nextPage: 'Next',
 
@@ -348,7 +350,10 @@ export default {
 
   },
 
+  filePreview: {fullImage: 'View original size', fitImage: 'Fit to sidebar', title: 'File preview', close: 'Close file preview', type: 'Type', size: 'Size', host: 'Host', unknown: 'Not registered', copied: 'File copied', downloadView: 'A safe preview is unavailable. Download this file to view it.'},
   hosts: {
+    executorReady: 'Ready', executorDiscovered: 'Discovered, not verified', executorUnavailable: 'Unavailable',
+
 
     connectWorkspace: 'Connect your workspace',
 

@@ -1,7 +1,7 @@
 import {useCallback, useEffect, useRef, useState} from 'react';
 import {api, ApiError} from './api';
 import {applyPreviewFrame, mergeRefreshScope, mergeRefreshWant, reconcilePendingSends, refreshWant, type PendingSend, type RefreshScope, type RefreshWant} from './pure';
-import type {Snapshot, Message} from './types';
+import type {Snapshot, Message, Artifact} from './types';
 
 // THE single data coordinator: "one root data entry, no second domain
 // store"). It owns server truth plus ephemeral UI:
@@ -19,6 +19,8 @@ export interface ContinueTarget {id: string; goal: string}
 export interface Attachment {id: string; name: string; preview?: string; uploading?: boolean}
 
 export interface Store {
+  previewArtifact: Artifact | null;
+  setPreviewArtifact: (artifact: Artifact | null) => void;
   snapshot: Snapshot | null;
   messages: Message[];
   previews: Map<string, Preview>; // turn_id -> ephemeral streaming preview
@@ -56,6 +58,7 @@ export interface Store {
 }
 
 export function useStore(): Store {
+  const [previewArtifact, setPreviewArtifact] = useState<Artifact | null>(null);
   const [snapshot, setSnapshot] = useState<Snapshot | null>(null);
   const [messages, setMessages] = useState<Message[]>([]);
   const [previews, setPreviews] = useState<Map<string, Preview>>(new Map());
@@ -168,6 +171,7 @@ export function useStore(): Store {
     setPreviews(new Map());
     setContinueTarget(null);
     setAttached(() => []);
+    setPreviewArtifact(null);
   }, []);
   const pushPendingSend = useCallback((pending: PendingSend) => {
     setPendingSends((prev) => prev.some((item) => item.id === pending.id) ? prev : [...prev, pending]);
@@ -186,6 +190,7 @@ export function useStore(): Store {
     setPreviews(new Map());
     setContinueTarget(null);
     setAttached(() => []);
+    setPreviewArtifact(null);
   }, []);
   const selectionToken = useCallback(() => generation.current, []);
   const selectionCurrent = useCallback((token: number) => generation.current === token, []);
@@ -275,5 +280,5 @@ export function useStore(): Store {
   // initial load
   useEffect(() => { void refresh(); }, [refresh]);
 
-  return {snapshot, messages, previews, pendingSends, pushPendingSend, dropPendingSend, authed, selected, selectedProjectId, liveSelected, liveProject, selectionToken, selectionCurrent, select, selectProject, refresh, login, logout, connection, notice, setNotice, continueTarget, setContinueTarget, attached, setAttached};
+  return {previewArtifact, setPreviewArtifact, snapshot, messages, previews, pendingSends, pushPendingSend, dropPendingSend, authed, selected, selectedProjectId, liveSelected, liveProject, selectionToken, selectionCurrent, select, selectProject, refresh, login, logout, connection, notice, setNotice, continueTarget, setContinueTarget, attached, setAttached};
 }

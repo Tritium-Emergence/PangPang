@@ -207,8 +207,9 @@ export function Composer({store, botId}: {store: Store; botId: string}) {
       <div id="attached" className={`mt-2 flex-wrap gap-2 ${attached.length ? 'flex': 'hidden'}`}>
         {attached.map((a) => (
           <span key={a.id} className="file-chip inline-flex items-center gap-1 rounded-full border border-line px-2 py-0.5 text-xs">
-            {a.preview ? <img className="chip-thumb" src={a.preview} alt="" />: null}
-            <span>{a.name}{a.uploading ? t('composer.uploadingSuffix'): ''}</span>
+            <button type="button" disabled={a.uploading} onClick={() => store.setPreviewArtifact(
+              store.snapshot?.artifacts.find((file) => file.id === a.id) || {id: a.id, name: a.name, path: a.name}
+            )}>{a.name}{a.uploading ? t('composer.uploadingSuffix'): ''}</button>
             <button type="button" className="text-muted" aria-label={t('composer.removeFile', {name: a.name})} disabled={a.uploading} onClick={() => setAttached((p) => p.filter((x) => x.id !== a.id))}>×</button>
           </span>
 ))}

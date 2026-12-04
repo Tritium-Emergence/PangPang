@@ -70,14 +70,7 @@ export function AttentionPanel({snap, goto}: {snap: Snapshot; goto: Goto}) {
             ) : (
               <span className="mt-0.5 block text-sm">{p.name || p.id}</span>
             )}
-            {p.bot_id ? (
-              <>
-                <span className="block text-xs">{t('workpane.botProposalNewName', {name: p.name || ''})}</span>
-                <span className="block text-xs">{t('workpane.botRole')}{p.role}</span>
-                <span className="block whitespace-pre-wrap text-xs">{t('workpane.botInstructions')}{p.instructions}</span>
-                <span className="block text-xs text-muted">{t('workpane.botModel')}{p.model_profile_id}</span>
-              </>
-            ) : null}
+
           </button>
 ))}
         {more ? <button className="attn-more mt-2 text-xs text-brand hover:underline" onClick={goto.pane}>{t('attention2.more', {n: more})}</button>: null}

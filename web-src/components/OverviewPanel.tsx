@@ -36,10 +36,9 @@ function MachineRow({row}: {row: MachineSummaryRow}) {
       <span className="text-xs text-muted" title={commit && commit !== 'unknown' ? commit : undefined}>{versionText}</span>
       <span className="text-xs text-muted">
         {row.executors.length ? row.executors.map((executor) => {
-          const executorVersion = String(executor.version || t('hosts.versionUnregistered'));
-          const text = executor.tone === 'ready' ? t('hosts.readyVerified', {version: executorVersion})
-            : executor.tone === 'discovered_not_verified' ? t('hosts.discoveredNotVerified', {version: executorVersion})
-              : executor.tone === 'unavailable' ? t('hosts.unavailable', {reason: String(executor.reason || '').slice(0, 60)})
+          const text = executor.tone === 'ready' ? t('hosts.executorReady')
+            : executor.tone === 'discovered_not_verified' ? t('hosts.executorDiscovered')
+              : executor.tone === 'unavailable' ? t('hosts.executorUnavailable')
                 : t('hosts.notProbed');
           return <span key={executor.id} className="mr-2" data-executor={executor.id} data-executor-tone={executor.tone}>{executor.id} · {text}</span>;
         }) : t('hosts.noExecutors')}

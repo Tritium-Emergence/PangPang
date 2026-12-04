@@ -2,7 +2,8 @@ import {useEffect, useState} from 'react';
 import type {Message, Snapshot} from '../types';
 import {useTranslation} from 'react-i18next';
 import {Markdown, unwrapFrame} from '../markdown';
-import {MediaPreview} from './MediaPreview';
+import {FileChip} from './FileChip';
+import type {Artifact} from '../types';
 import {clock, dateTime, exchangeLabel, taskLabel} from '../display';
 import {COPY_FEEDBACK_MS, messagePlainText} from '../pure';
 import {Value, hasValue} from './Facts';
@@ -12,10 +13,11 @@ import {Value, hasValue} from './Facts';
 // labelled sections; plain assistant/user text renders as safe markdown.
 // Copy writes that plain body. Reply binds the composer to this message's work
 // id — the id on the row, with no other candidate.
-export function MessageBubble({m, snap, botName, onReply, roomLeadId}: {
+export function MessageBubble({m, snap, botName, onReply, roomLeadId, onOpenFile}: {
   m: Message; snap: Snapshot; botName: (id?: string) => string;
   onReply?: (workId: string) => void;
   roomLeadId?: string;
+  onOpenFile?: (artifact: Artifact) => void;
 }) {
   const {t} = useTranslation();
   const mine = m.from === 'user';
@@ -49,7 +51,7 @@ export function MessageBubble({m, snap, botName, onReply, roomLeadId}: {
       {m.exchange_id ? (() => { const ex = snap.exchanges.find((x) => x.id === m.exchange_id); return ex ? <p className="exchange-status text-xs text-muted">{t('msg.exchange')} · {ex.status && exchangeLabel[ex.status] ? t(exchangeLabel[ex.status]): ex.status}</p>: null; })(): null}
       {refs.length ? (
         <div className="msg-media mt-1 flex max-w-[80%] flex-wrap gap-2">
-          {refs.map((a) => <MediaPreview key={a.id} artifact={a} />)}
+          {refs.map((a) => <FileChip key={a.id} artifact={a} onOpen={(file) => onOpenFile?.(file)} />)}
         </div>
 ): null}
       {isAssistant ? (
