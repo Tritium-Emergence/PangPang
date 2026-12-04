@@ -4,6 +4,7 @@ import fs from 'node:fs';
 
 const read = (p) => fs.readFileSync(p, 'utf8');
 const work = read('web-src/components/WorkPane.tsx');
+const files = read('web-src/components/FileInspector.tsx');
 const hosts = read('web-src/components/HostsView.tsx');
 const setup = read('web-src/components/Setup.tsx');
 const side = read('web-src/components/Sidebar.tsx');
@@ -14,8 +15,9 @@ test('cutover control-plane entrypoints are all wired in React', () => {
   for (const p of [
     'routines/','/run',"'pause'","'resume'",
     'tasks/','/retry','/reconcile','/resolve',
-    'claims/','/resolve','artifacts/','/copy',
+    'claims/','/resolve',
   ]) assert.ok(work.includes(p), 'WorkPane missing '+p);
+  for (const p of ['artifacts/','/copy']) assert.ok(files.includes(p), 'FileInspector missing '+p);
   assert.ok(side.includes('projects'), 'Sidebar missing projects');
   for (const p of ['installations/','devices/','/revoke']) assert.ok(hosts.includes(p), 'HostsView missing '+p);
   assert.ok(hosts.includes('setup/upgrade-plan') || hosts.includes("setup/upgrade"), 'HostsView missing cloud upgrade API');

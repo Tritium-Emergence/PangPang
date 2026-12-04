@@ -37,7 +37,7 @@ async function seed(page) {
     ];
     s.hosts = [{id: 'local', name: '本机', transport: 'local'}];
     s.installations = [{id: 'codex-local', host_id: 'local', adapter: 'codex'}];
-    s.probes = [{id: 'codex-local', available: true, version: 'CLI 9'}];
+    s.probes = [{id: 'codex-local', available: true, version: 'CLI 2.1.310'}];
     s.devices = [];
   });
 }
@@ -62,7 +62,7 @@ test('discovered executor is not labeled ready until execution_verified', async 
   await page.locator('[data-view="hosts"]').click();
   const card = page.locator('#hosts .panel').filter({hasText: 'codex-local'});
   await expect(card).toContainText('已发现，未验证');
-  await expect(card).toContainText('CLI 9');
+  await expect(card).toContainText('CLI 2.1.310');
   await expect(card).not.toContainText('就绪');
   await expect(card.locator('[data-execution-verified="false"]')).toBeVisible();
 
@@ -70,8 +70,8 @@ test('discovered executor is not labeled ready until execution_verified', async 
   await expect(executor).toContainText('discovered, not verified');
   await expect(executor).not.toContainText('Ready');
   await expect(model).toContainText('Ready');
-  await expect(card).toContainText('discovered, not verified');
-  await expect(card).toContainText('CLI 9');
+  await expect(card).toContainText('Discovered, not verified');
+  await expect(card).toContainText('CLI 2.1.310');
 
   verified = true;
   await page.locator('#refresh').click();
@@ -81,7 +81,7 @@ test('discovered executor is not labeled ready until execution_verified', async 
   const verifiedDot = await executor.locator('.cap-dot').evaluate((el) => getComputedStyle(el).backgroundColor);
   expect(verifiedDot).toBe(readyDot);
   await expect(card).toContainText('Ready');
-  await expect(card).toContainText('CLI 9');
+  await expect(card).toContainText('CLI 2.1.310');
   await expect(card).not.toContainText('discovered, not verified');
   await expect(card.locator('[data-execution-verified="true"]')).toBeVisible();
 });

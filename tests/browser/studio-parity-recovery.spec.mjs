@@ -232,7 +232,7 @@ test('workspace browser restores width, scroll area, sizes, truncation and frien
   await expect(page.locator('#file-dialog')).toContainText('未配置执行器工作目录');
 });
 
-test('paste upload fences the whole queue including Enter and retains a thumbnail', async ({page}) => {
+test('paste upload fences the whole queue including Enter and retains clickable attachments', async ({page}) => {
   const release = []; const held = [0, 1].map((i) => new Promise((r) => { release[i] = r; })); let posts = 0, uploaded = 0;
   await page.route('**/api/v1/bots/*/uploads', async (r) => { const i = uploaded++; await held[i]; return r.fulfill({json: {id: 'uploaded-' + i, name: i ? '第二.png': '粘贴.png'}}); });
   page.on('request', (r) => { if (r.method() === 'POST' && r.url().endsWith('/messages')) posts++; });
@@ -243,7 +243,8 @@ test('paste upload fences the whole queue including Enter and retains a thumbnai
   release[0](); await expect.poll(() => uploaded).toBe(2);
   await expect(page.locator('#attached')).toContainText('第二.png（上传中…）'); await expect(page.locator('#send')).toBeDisabled();
   release[1](); await expect(page.locator('#attached')).not.toContainText('上传中'); await expect(page.locator('#send')).toBeEnabled();
-  await expect(page.locator('.chip-thumb')).toHaveCount(2);
+  await expect(page.locator('#attached .file-chip > button:first-child')).toHaveCount(2);
+  await expect(page.locator('.chip-thumb')).toHaveCount(0);
 });
 
 test('drag/drop highlights composer and a failed upload clears its fence', async ({page}) => {
@@ -257,7 +258,7 @@ test('drag/drop highlights composer and a failed upload clears its fence', async
   release(); await expect(page.locator('#notice')).toContainText('文件内容无效'); await expect(page.locator('#attached > *')).toHaveCount(0); await expect(page.locator('#send')).toBeEnabled();
 });
 
-test('artifacts and chat share image/video/audio previews, downloads and size/error fallback', async ({page}) => {
+test('artifact and chat chips open media previews, downloads and size/error fallback in the inspector', async ({page}) => {
   const arts = [{id: 'image', path: '图片.png', size: 80}, {id: 'video', path: '视频.webm', size: 80}, {id: 'audio', path: '音频.wav', size: 80}, {id: 'big', path: '巨大.png', size: 9 * 1024 * 1024}, {id: 'bad', path: '失败.png', size: 80}, {id: 'doc', path: '文档.txt', size: 80}];
   const requests = [];
   await page.route('**/api/v1/artifacts/*?download=1', async (r) => { const id = r.request().url().split('/').pop().split('?')[0]; requests.push(id); return id === 'video' ? r.fulfill({contentType: 'video/webm', body: WEBM}): id === 'audio' ? r.fulfill({contentType: 'audio/wav', body: WAV}): id === 'image' ? r.fulfill({contentType: 'image/png', body: PNG}): id === 'bad' ? r.fulfill({status: 404}): r.fulfill({contentType: 'application/octet-stream', body: ''}); });
@@ -266,16 +267,23 @@ test('artifacts and chat share image/video/audio previews, downloads and size/er
   await login(page);
   for (const section of ['#messages', '#artifacts']) {
     if (section === '#artifacts') await gotoWork(page);
-    await expect(page.locator(section + ' .media-img')).toHaveCount(1);
-    await expect(page.locator(section)).toContainText('文件较大，请下载查看'); await expect(page.locator(section)).toContainText('预览加载失败');
-    await expect(page.locator(section + ' a[download]')).toHaveCount(6);
-    await expect(page.locator(section + ' video[controls]')).toHaveCount(1);
-    await expect(page.locator(section + ' audio[controls]')).toHaveCount(1);
-    for (const tag of ['video', 'audio']) await expect.poll(() => page.locator(section + ' ' + tag).evaluate((m) => m.readyState)).toBeGreaterThanOrEqual(1);
-    await page.locator(section + ' .image-zoom').click(); await expect(page.locator('#lightbox')).toBeVisible();
-    await page.keyboard.press('Escape'); await expect(page.locator('#lightbox')).toHaveCount(0);
+    await expect(page.locator(section + ' .media-preview')).toHaveCount(0);
+    for (const a of arts) {
+      await page.locator(section + ' [data-file-chip="' + a.id + '"]').click();
+      const preview = page.locator('#file-inspector');
+      await expect(preview.locator('a[download]')).toHaveAttribute('href', '/api/v1/artifacts/' + a.id + '?download=1');
+      if (a.id === 'image') await expect(preview.locator('.media-img')).toBeVisible();
+      if (a.id === 'big') await expect(preview).toContainText('文件较大，请下载查看');
+      if (a.id === 'bad') await expect(preview).toContainText('预览加载失败');
+      if (['video', 'audio'].includes(a.id)) {
+        await expect(preview.locator(a.id + '[controls]')).toBeVisible();
+        await expect.poll(() => preview.locator(a.id).evaluate((m) => m.readyState)).toBeGreaterThanOrEqual(1);
+      }
+      if (a.id === 'doc') await expect(preview.getByTestId('document-preview')).toBeVisible();
+      await preview.getByRole('button', {name: '关闭文件预览'}).click();
+    }
   }
-  expect(requests).not.toContain('big'); expect(requests).not.toContain('doc');
+  expect(requests).not.toContain('big'); expect(requests).toContain('doc');
 });
 
 test('work/project/checkpoint/exchange and task evidence remain inspectable', async ({page}) => {
@@ -287,8 +295,10 @@ test('work/project/checkpoint/exchange and task evidence remain inspectable', as
   });
   await login(page); await gotoWork(page);
   for (const text of ['项目目标', '1 项工作', '1 项仍需关注']) await expect(page.locator('#projects-grid')).toContainText(text);
-  for (const text of ['创建于', '研究', '摘要', '完成项目', '下一步行动', '等待依赖', '推进中']) await expect(page.locator('#work-grid')).toContainText(text);
+  for (const text of ['创建于', '摘要', '推进中']) await expect(page.locator('#work-grid')).toContainText(text);
+  for (const text of ['研究', '完成项目', '下一步行动', '等待依赖']) await expect(page.locator('#work-grid')).not.toContainText(text);
   await page.getByRole('button', {name: '查看详情', exact: true}).click();
+  for (const text of ['研究', '完成项目', '下一步行动', '等待依赖']) await expect(page.locator('#work-detail-dialog')).toContainText(text);
   for (const text of ['完整工作要求', 'Bot 间消息', '消息历史', '胖胖 → peer']) await expect(page.locator('#work-detail-dialog')).toContainText(text);
   await page.locator('#work-detail-dialog summary').click();
   await expect(page.locator('#work-detail-dialog details')).toContainText('source_work_id');

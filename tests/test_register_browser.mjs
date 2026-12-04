@@ -2,6 +2,9 @@
 import assert from 'node:assert/strict';
 import {spawn} from 'node:child_process';
 import {rm} from 'node:fs/promises';
+import {existsSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import path from 'node:path';
 import test from 'node:test';
 import {chromium} from 'playwright';
 
@@ -37,14 +40,14 @@ server.serve_forever()
 `;
 
 function startServer() {
-  const child = spawn('python3', ['-c', SERVER], {stdio: ['ignore', 'pipe', 'pipe']});
+  const child = spawn(process.env.PYTHON || (process.platform === 'win32' ? 'python' : 'python3'), ['-c', SERVER], {stdio: ['ignore', 'pipe', 'pipe'], env: {...process.env, PYTHONUTF8: '1', PYTHONIOENCODING: 'utf-8'}});
   let heard = null;
   let log = '';
   const ready = new Promise((resolve, reject) => {
     const timer = setTimeout(() => reject(new Error('server did not start: ' + log)), 20000);
     const take = (chunk) => {
       log += String(chunk);
-      const match = log.match(/READY (\S+) (\d+) (\S+)/);
+      const match = log.match(/READY (\S+) (\d+) ([^\r\n]+)/);
       if (match && !heard) {
         heard = {hostId: match[1], port: match[2], root: match[3]};
         clearTimeout(timer);
@@ -54,8 +57,10 @@ function startServer() {
     child.stdout.on('data', take);
     child.stderr.on('data', take);
     child.on('exit', (code) => {
+      clearTimeout(timer);
       if (!heard) reject(new Error('server exited ' + code + ': ' + log));
     });
+    child.on('error', (error) => { clearTimeout(timer); reject(error); });
   });
   return {child, ready};
 }
@@ -67,7 +72,11 @@ async function registerOnce() {
   try {
     const started = await ready;
     root = started.root;
-    browser = await chromium.launch({executablePath: '/opt/google/chrome/chrome', headless: true});
+    const candidates = [process.env.CHROME_PATH,
+      process.env.PROGRAMFILES && path.join(process.env.PROGRAMFILES, 'Google/Chrome/Application/chrome.exe'),
+      '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome', '/opt/google/chrome/chrome', '/usr/bin/chromium'];
+    const executablePath = candidates.find((candidate) => candidate && existsSync(candidate));
+    browser = await chromium.launch({executablePath, headless: true});
     const page = await browser.newPage({viewport: {width: 1280, height: 900}});
     const dialogs = [];
     const posts = [];
@@ -119,7 +128,12 @@ async function registerOnce() {
         new Promise((resolve) => setTimeout(() => { child.kill('SIGKILL'); resolve(); }, 2000)),
       ]);
     }
-    if (root) await rm(root, {recursive: true, force: true});
+    if (root) {
+      const resolved = path.resolve(root);
+      assert.equal(path.dirname(resolved).toLowerCase(), path.resolve(tmpdir()).toLowerCase());
+      assert.ok(path.basename(resolved).startsWith('pp-register-'));
+      await rm(resolved, {recursive: true, force: true});
+    }
   }
 }
 

@@ -103,6 +103,8 @@ export default {
     dream_rollback_conflict: '当前记忆已经变了，这次没有回退。',
   },
   workpane: {
+    reviewAndApprove: '查看详情并批准',
+
     prevPage: '上一页', nextPage: '下一页',
     pagerInfo: '第 {{page}} / {{pages}} 页 · 共 {{total}} 项（已加载）',
     artifactPageInfo: '第 {{page}} 页', loading: '正在读取…',
@@ -245,7 +247,10 @@ export default {
     coordinatorEnvPurpose: '为这台协调器保存 {{var}}。浏览器加密该值，明文不进入聊天。',
     coordinatorEnvStorageHint: '加密保存在这台协调器的凭据库中，并写入当前进程。下次启动时会再次加载。',
   },
+  filePreview: {fullImage: '查看原始尺寸', fitImage: '适应侧栏', title: '文件预览', close: '关闭文件预览', type: '类型', size: '大小', host: '所在主机', unknown: '未登记', copied: '文件已复制', downloadView: '此文件暂不能安全预览，请下载查看。'},
   hosts: {
+    executorReady: '就绪', executorDiscovered: '已发现，未验证', executorUnavailable: '不可用',
+
     connectWorkspace: '连接你的工作空间',
     connectWorkspaceDesc: '配对后，这台电脑上次探测上报过、但还没登记的执行器会列在下面。点「登记此执行器」就提交这次登记：使用该电脑的默认工作目录，沿用已有凭据方式，不填写新的 API 地址。自定义目录、密钥或 API 地址仍要另确认。这次登记不允许它执行任务。',
     noModelSet: '未设置模型', endpointConfigured: '已配置地址', endpointUnconfigured: '未配置地址',
