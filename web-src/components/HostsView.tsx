@@ -301,9 +301,11 @@ export function HostsView({store}: {store: Store}) {
     }))) return;
     setBusy('devices');
     try {
-      const result = await api<{results: {name: string; status: string}[]}>('devices/upgrade', {target_commit: target});
-      const summary = result.results.map((row) =>
-        row.name + '：' + t('hosts.batchResult.' + row.status)).join('；');
+      const result = await api<{results: {name: string; status: string; code?: string; stage?: string}[]}>('devices/upgrade', {target_commit: target});
+      const summary = result.results.map((row) => {
+        const status = row.stage === 'cloud_preflight' ? t('hosts.batchCloudPreflight') : t('hosts.batchResult.' + row.status);
+        return row.name + '：' + status + (row.code ? ' — ' + friendlyError(row.code, t) : '');
+      }).join('；');
       store.setNotice(summary || t('hosts.upgradeNone'));
       await store.refresh();
     } catch (error) {
