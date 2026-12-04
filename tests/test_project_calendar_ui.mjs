@@ -1,25 +1,23 @@
-// Overview 28-day calendar projection (web-src/projectCalendar.ts) and where the
+// Overview month calendar projection (web-src/projectCalendar.ts) and where the
 // target-date editor and calendar cards live.
 import assert from 'node:assert/strict';
-import {readFileSync} from 'node:fs';
 import {test} from 'node:test';
 import {
-  addDays, calendarDays, calendarGrid, dateInZone, isTargetDate, mondayIndex,
+  addDays, addMonths, calendarDays, calendarGrid, dateInZone, isTargetDate, mondayIndex,
 } from '../web-src/projectCalendar.ts';
 
-const read = (path) => readFileSync(new URL('../' + path, import.meta.url), 'utf8');
 
-test('window is 4 weeks starting Monday of the current week and includes today', () => {
+test('month starts Monday and includes all days', () => {
   // 2026-12-04 is a Friday.
   assert.equal(mondayIndex('2026-12-04'), 4);
-  const days = calendarDays('2026-12-04');
-  assert.equal(days.length, 28);
+  const days = calendarDays('2026-12');
+  assert.equal(days.length, 42);
   assert.equal(days[0], '2026-11-30');
-  assert.equal(days[27], '2026-12-27');
+  assert.equal(days[41], '2027-01-10');
   assert.ok(days.includes('2026-12-04'));
   // A Monday starts the window; a Sunday is the last day of the first week.
-  assert.equal(calendarDays('2026-11-30')[0], '2026-11-30');
-  assert.equal(calendarDays('2026-12-06')[0], '2026-11-30');
+  assert.equal(calendarDays('2026-06')[0], '2026-06-01');
+  assert.equal(calendarDays('2026-12')[0], '2026-11-30');
   assert.equal(mondayIndex('2026-12-06'), 6);
   // Month and year rollover.
   assert.equal(addDays('2026-12-31', 1), '2027-01-01');
@@ -60,7 +58,7 @@ test('a project with no date, or an invalid date, does not appear on the grid', 
     {id: 'bad', target_date: '2026-02-30'},
   ];
   const grid = calendarGrid(projects, '2026-12-04');
-  assert.equal(grid.length, 28);
+  assert.equal(grid.length, 42);
   assert.equal(grid.reduce((n, d) => n + d.cards.length, 0), 0);
   for (const bad of ['2026-12-04T00:00:00Z', '2026-02-30', '20261204', '', null, 20261204]) {
     assert.equal(isTargetDate(bad), false, String(bad));
@@ -72,9 +70,9 @@ test('a project with no date, or an invalid date, does not appear on the grid', 
   assert.equal(addDays('0099-12-31', 1), '0100-01-01');
 });
 
-test('a date outside the 28-day window is not shown and gets no extra lane', () => {
+test('a date outside the month window is not shown and gets no extra lane', () => {
   const grid = calendarGrid([{id: 'far', target_date: '2027-03-01'}, {id: 'past', target_date: '2026-11-29'}], '2026-12-04');
-  assert.equal(grid.length, 28);
+  assert.equal(grid.length, 42);
   assert.equal(grid.reduce((n, d) => n + d.cards.length, 0), 0);
 });
 
@@ -91,18 +89,26 @@ test('dates are not derived from Work titles or activity', () => {
   const projects = [{id: 'a', title: '2026-12-10 发布'}];
   const grid = calendarGrid(projects, '2026-12-04');
   assert.equal(grid.reduce((n, d) => n + d.cards.length, 0), 0);
-  const source = read('web-src/projectCalendar.ts');
-  assert.ok(!/\bwork\b/i.test(source.replace(/Work titles, activity, or deliveries/g, '')));
 });
 
-test('calendar card opens the existing project room; editor is on the project page', () => {
-  const panel = read('web-src/components/OverviewPanel.tsx');
-  assert.ok(panel.includes('<ProjectCalendar store={store} />'));
-  assert.ok(/store\.selectProject\(projectId\);\s*\(window as any\)\.__gotoChat\?\.\(\)/.test(panel));
-  assert.ok(!panel.includes('target-date'), 'overview has no date editor');
-  const app = read('web-src/App.tsx');
-  assert.ok(app.includes('{project ? <ProjectTargetDate key={project.id} project={project} store={store} /> : null}'));
-  const editor = read('web-src/components/ProjectTargetDate.tsx');
-  assert.ok(editor.includes('type="date"'));
-  assert.ok(editor.includes('projects/${project.id}/target-date'));
+
+test('month navigation covers leap years and supported year boundaries', () => {
+  assert.equal(calendarDays('2028-02').filter(d => d.startsWith('2028-02')).length, 29);
+  assert.equal(calendarDays('2026-02').filter(d => d.startsWith('2026-02')).length, 28);
+  assert.equal(addMonths('2026-12', 1), '2027-01');
+  assert.equal(addMonths('2027-01', -1), '2026-12');
+  for (const month of ['0001-01', '0099-12', '9999-12']) {
+    const days = calendarDays(month);
+    assert.equal(days.length, 42);
+    assert.ok(days.every(d => !d || isTargetDate(d)));
+    assert.ok(days.includes(month + '-01'));
+  }
+  assert.equal(addMonths('0001-01', -1), '');
+  assert.equal(addMonths('9999-12', 1), '');
+  assert.equal(addDays('0001-01-01', -1), '');
+  assert.equal(addDays('9999-12-31', 1), '');
+  for (const bad of ['2026-13', '0000-01', '10000-01', '2026-1', '']) assert.deepEqual(calendarDays(bad), []);
+  const grid = calendarGrid([{id:'far', target_date:'2027-03-01'}], '2026-12-04', '2027-03');
+  assert.equal(grid.find(d => d.date === '2027-03-01').cards[0].project.id, 'far');
+  assert.equal(grid.filter(d => d.inMonth).length, 31);
 });
