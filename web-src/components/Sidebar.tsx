@@ -5,6 +5,7 @@ import type {Bot, Project, Work, Notification} from '../types';
 import type {Store as StoreType} from '../store';
 import {api} from '../api';
 import {orderBots} from '../pure';
+import {PROJECT_STATUS_LABEL_KEY, displayProjectStatus, sidebarProjects} from '../projectStatus';
 import mark from '../mark.png';
 
 function friendlyError(e: unknown): string {
@@ -47,6 +48,8 @@ export function Sidebar({store, pane, setPane, navOpen, onClose}: {
   const nav: {id: 'chat' | 'work' | 'hosts'; label: string}[] = [
     {id: 'chat', label: '◉ ' + t('nav.chat')}, {id: 'work', label: '▤ ' + t('nav.work')}, {id: 'hosts', label: '▦ ' + t('nav.hosts')},
   ];
+
+  const railProjects = sidebarProjects(snap.projects || []);
 
   const openRoom = (projectId: string) => {
     store.selectProject(projectId);
@@ -92,8 +95,8 @@ export function Sidebar({store, pane, setPane, navOpen, onClose}: {
             <button id="new-project" className="text-xs text-brand" title={t('workpane.newProject')} onClick={() => setCreating(true)}>＋</button>
           </div>
           <div id="projects-grid" className="grid gap-2 px-3 pb-3">
-            {(snap.projects || []).length === 0 ? <div className="panel rounded-xl border border-line bg-surface p-3 text-xs text-muted">{t('workpane.noProjects')}</div>: null}
-            {[...(snap.projects || [])].reverse().map((p) => (
+            {railProjects.length === 0 ? <div className="panel rounded-xl border border-line bg-surface p-3 text-xs text-muted">{t('workpane.noProjects')}</div>: null}
+            {railProjects.map((p) => (
               <div
                 key={p.id}
                 role="button"
@@ -102,7 +105,10 @@ export function Sidebar({store, pane, setPane, navOpen, onClose}: {
                 onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); openRoom(p.id); } }}
                 className={`panel cursor-pointer rounded-xl border border-line p-3 text-left ${p.id === store.selectedProjectId ? 'bg-surface': 'bg-raised hover:bg-surface'}`}
               >
-                <h4 className="font-medium">{p.title}</h4>
+                <div className="flex items-start justify-between gap-2">
+                  <h4 className="font-medium">{p.title}</h4>
+                  <span className="shrink-0 rounded-full border border-line px-2 text-xs text-muted" data-project-status={displayProjectStatus(p)}>{t(PROJECT_STATUS_LABEL_KEY[displayProjectStatus(p)])}</span>
+                </div>
                 <p className="text-xs text-muted">{botName(p.owner_bot_id)} · {t('workpane.projectWorkCount', {n: projectWork.get(p.id)?.length || 0})}</p>
                 {p.goal ? <p className="mt-1 text-sm">{p.goal}</p>: null}
                 <p className="text-xs text-muted">{t('workpane.projectAttentionCount', {n: (projectWork.get(p.id) || []).filter((w) => ['needs_attention', 'blocked', 'working', 'unknown'].includes(w.attention || 'unknown')).length})}</p>

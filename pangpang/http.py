@@ -618,6 +618,10 @@ def serve(service, token, host="127.0.0.1", port=8790, origin=None):
                         return service.create_project(body.get("bot_id") or body.get("lead_bot_id"), body)
                     if len(parts) == 3 and parts[0] == "projects" and parts[2] == "messages":
                         return service.send_project(parts[1], body, key)
+                    if len(parts) == 3 and parts[0] == "projects" and parts[2] == "status":
+                        # Reached only after authenticate(mutation=True): the operator
+                        # console. Body fields never identify the actor.
+                        return service.set_project_status(parts[1], body)
                     if len(parts) == 3 and parts[0] == "projects" and parts[2] == "rollback-memory":
                         if not key:
                             raise Fault("idempotency_key_required", 400)
