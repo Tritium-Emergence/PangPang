@@ -96,7 +96,6 @@ pre, .facts, .body, .panel { min-width: 0; overflow-wrap: anywhere; }
 .media-preview { margin-top: 8px; border: 1px solid var(--line); border-radius: 12px; overflow: hidden; max-width: 100%; }
 .media-img, .media-video { display: block; width: auto; max-width: 100%; max-height: min(26rem, 50dvh); object-fit: contain; background: var(--soft); }
 .media-audio { width: 100%; }
-.media-img.media-img-expanded { max-width: none; max-height: none; }
 .media-cap { padding: 6px 10px; background: var(--soft); }
 .artifact-card .media-img, .artifact-card .media-video { max-height: 220px; }
 .image-zoom { display: grid; place-items: center; min-width: 44px; min-height: 44px; padding: 0; max-width: 100%; cursor: zoom-in; }

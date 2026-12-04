@@ -76,25 +76,43 @@ test('artifact cards stay compact and text documents are escaped in the inspecto
   await expect(page.locator('#file-inspector iframe')).toHaveCount(0);
 });
 
-for (const width of [1440, 390]) test('image details stay in the inspector at ' + width + 'px', async ({page}) => {
+for (const width of [1440, 390]) test('inspector images open centered and return to the inspector at ' + width + 'px', async ({page}) => {
   await page.setViewportSize({width, height: 900});
   await seed(page);
+  const imageData = Buffer.from(await page.evaluate(() => {
+    const canvas = document.createElement('canvas');
+    canvas.width = 1200; canvas.height = 800;
+    const ctx = canvas.getContext('2d');
+    ctx.fillStyle = 'steelblue'; ctx.fillRect(0, 0, 1200, 800);
+    return canvas.toDataURL('image/png').split(',')[1];
+  }), 'base64');
   await page.route('**/api/v1/artifacts/inspector-file?download=1', (route) => route.fulfill({
-    contentType: 'image/svg+xml', body: '<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="800"><rect width="1200" height="800" fill="steelblue"/></svg>'
+    contentType: 'image/png', body: imageData,
   }));
   await page.locator('.msg-media [data-file-chip="inspector-file"]').click();
   const preview = page.locator('#file-inspector');
-  const image = preview.getByRole('button', {name: '查看原始尺寸'});
-  await image.click();
-  await expect(preview.locator('.media-img')).toHaveCSS('max-width', 'none');
-  await expect(preview.locator('.media-img')).toHaveCSS('width', '1200px');
-  await page.keyboard.press('Escape');
-  await expect(preview).toBeVisible();
-  await expect(image).toBeFocused();
-  await page.keyboard.press('Enter');
-  await expect(preview.getByRole('button', {name: '适应侧栏'})).toHaveAttribute('aria-pressed', 'true');
-  await page.keyboard.press('Escape');
-  await expect(page.locator('#lightbox')).toHaveCount(0);
+  const image = preview.getByRole('button', {name: '放大图片 sample.png'});
+  await expect.poll(() => preview.locator('.media-img').evaluate((el) => el.naturalWidth)).toBe(1200);
+  const thumbnail = await preview.locator('.media-img').boundingBox();
+  for (const close of ['escape', 'button', 'backdrop']) {
+    if (close === 'button') await page.keyboard.press('Enter');
+    else await image.click();
+    const lightbox = page.getByRole('dialog', {name: '图片预览 sample.png', exact: true});
+    await expect(lightbox).toBeVisible();
+    await expect.poll(() => lightbox.locator('img').evaluate((el) => el.naturalWidth)).toBe(1200);
+    const box = await lightbox.boundingBox();
+    expect(Math.abs(box.x + box.width / 2 - width / 2)).toBeLessThan(2);
+    expect(Math.abs(box.y + box.height / 2 - 450)).toBeLessThan(2);
+    expect(box.width).toBeGreaterThan(thumbnail.width);
+    expect(box.width).toBeLessThanOrEqual(width);
+    expect(box.height).toBeLessThanOrEqual(900);
+    if (close === 'escape') await page.keyboard.press('Escape');
+    if (close === 'button') await lightbox.getByRole('button', {name: '关闭图片预览'}).click();
+    if (close === 'backdrop') await page.mouse.click(1, 1);
+    await expect(lightbox).toHaveCount(0);
+    await expect(preview).toBeVisible();
+    await expect(image).toBeFocused();
+  }
   await preview.getByRole('button', {name: '关闭文件预览'}).click();
   await expect(preview).toHaveCount(0);
 });

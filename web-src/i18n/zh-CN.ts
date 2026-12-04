@@ -250,7 +250,7 @@ export default {
     coordinatorEnvPurpose: '为这台协调器保存 {{var}}。浏览器加密该值，明文不进入聊天。',
     coordinatorEnvStorageHint: '加密保存在这台协调器的凭据库中，并写入当前进程。下次启动时会再次加载。',
   },
-  filePreview: {fullImage: '查看原始尺寸', fitImage: '适应侧栏', title: '文件预览', close: '关闭文件预览', type: '类型', size: '大小', host: '所在主机', unknown: '未登记', copied: '文件已复制', downloadView: '此文件暂不能安全预览，请下载查看。'},
+  filePreview: {title: '文件预览', close: '关闭文件预览', type: '类型', size: '大小', host: '所在主机', unknown: '未登记', copied: '文件已复制', downloadView: '此文件暂不能安全预览，请下载查看。'},
   hosts: {
     executorReady: '就绪', executorDiscovered: '已发现，未验证', executorUnavailable: '不可用',
 

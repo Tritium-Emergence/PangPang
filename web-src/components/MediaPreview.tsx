@@ -10,7 +10,7 @@ export function ZoomImage({src, alt, className = '', onError}: {src: string; alt
   const url = safeUrl(src);
   if (!url) return null;
   return <>
-    <button type="button" className="image-zoom" aria-label={t('media.zoom', {alt})} onClick={() => setOpen(true)}><img src={url} alt={alt} className={className} loading="lazy" onError={onError} /></button>
+    <button type="button" className="image-zoom" aria-label={t('media.zoom', {alt})} onClick={(event) => { event.currentTarget.focus(); setOpen(true); }}><img src={url} alt={alt} className={className} loading="lazy" onError={onError} /></button>
     {open ? <Modal id="lightbox" title={t('media.preview', {alt})} onClose={() => setOpen(false)} className="lightbox">
       <button type="button" className="lightbox-close" aria-label={t('media.closePreview')} onClick={() => setOpen(false)}>×</button>
       <img className="lightbox-img" src={url} alt={alt} />
@@ -56,7 +56,6 @@ function TextPreview({url, size}: {url: string; size?: number | null}) {
 export function MediaPreview({artifact}: {artifact: Artifact}) {
   const {t} = useTranslation();
   const [failed, setFailed] = useState(false);
-  const [expanded, setExpanded] = useState(false);
   const name = artifactFileName(artifact);
   const url = `/api/v1/artifacts/${encodeURIComponent(artifact.id)}?download=1`;
   const kind = mediaKind(name), big = artifact.size != null && artifact.size > 8 * 1024 * 1024;
@@ -69,14 +68,7 @@ export function MediaPreview({artifact}: {artifact: Artifact}) {
   </div>;
   return <div className={`media-preview ${big ? 'media-toobig': failed ? 'media-error': ''}`}>
     {big || failed ? <p className="p-3 text-sm text-muted">{big ? t('media.tooBig'): t('media.loadFailed')}</p>:
-      kind === 'image' ? <div className="max-h-[60dvh] overflow-auto">
-        <button type="button" className={expanded ? 'w-max cursor-zoom-out' : 'max-w-full cursor-zoom-in'} aria-label={t(expanded ? 'filePreview.fitImage' : 'filePreview.fullImage')} aria-pressed={expanded}
-          onClick={(event) => { event.currentTarget.focus(); setExpanded(!expanded); }} onKeyDown={(event) => {
-            if (expanded && event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); setExpanded(false); }
-          }}>
-          <img src={url} alt={name} className={'media-img' + (expanded ? ' media-img-expanded' : '')} loading="lazy" onError={() => setFailed(true)} />
-        </button>
-      </div>:
+      kind === 'image' ? <ZoomImage src={url} alt={name} className="media-img" onError={() => setFailed(true)} />:
       kind === 'video' ? <video className="media-video" src={url} controls preload="metadata" onError={() => setFailed(true)} />:
       <audio className="media-audio" src={url} controls preload="metadata" onError={() => setFailed(true)} />}
     <div className="media-cap text-xs">{download}</div>
