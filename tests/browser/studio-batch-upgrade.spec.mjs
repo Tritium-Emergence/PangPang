@@ -42,20 +42,22 @@ test('one confirmation names devices and target, then shows per-device outcomes'
   expect(confirmations).toBe(1);
 });
 
-test('failed batch preserves each error code and identifies cloud preflight', async ({page}) => {
+for (const [code, reason] of [['git_fetch_failed', '拉取 git 更新失败'], ['git_fetch_timeout', '拉取 git 更新超过 120 秒，已超时']]) {
+test('failed batch preserves ' + code + ' and identifies cloud preflight', async ({page}) => {
   const names = ['gpu-linux', 'Finland-Linux', 'Work-Windows'];
   await page.route('**/api/v1/devices/upgrade', (route) => route.fulfill({json: {results: names.map((name) => ({
-    name, status: 'failed', code: 'git_fetch_failed', stage: 'cloud_preflight',
+    name, status: 'failed', code, stage: 'cloud_preflight',
   }))}}));
   await seed(page, true, false, names);
   page.on('dialog', (dialog) => dialog.accept());
   await page.locator('#upgrade-all-devices').click();
   const notice = page.locator('#notice');
   for (const name of names) await expect(notice).toContainText(name + '：云端预检未通过，未下发升级');
-  await expect(notice).toContainText('拉取 git 更新失败');
-  expect((await notice.innerText()).match(/git_fetch_failed/g)).toHaveLength(3);
+  await expect(notice).toContainText(reason);
+  expect((await notice.innerText()).match(new RegExp(code, 'g'))).toHaveLength(3);
   await expect(notice).not.toContainText('设备拉取');
 });
+}
 
 test('device failures keep localized reasons and codes in the batch summary', async ({page}) => {
   await page.route('**/api/v1/devices/upgrade', (route) => route.fulfill({json: {results: [{

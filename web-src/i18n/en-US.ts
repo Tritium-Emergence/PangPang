@@ -95,6 +95,7 @@ export default {
     install_not_git_checkout: 'This installation is not confirmed to be a git checkout that supports online upgrade.',
     upgrade_blocked_active_runs: 'The device still has a run in progress, so the upgrade was blocked. Wait for it to finish and retry.',
     git_fetch_failed: 'Failed to fetch git updates.',
+    git_fetch_timeout: 'Fetching git updates timed out after 120 seconds. Check access to the git remote and try again.',
     device_upgrade_failed: 'An internal error interrupted the upgrade. Check the coordinator logs.',
     cloud_upgrade_preflight_failed: 'An internal error interrupted cloud upgrade preflight. Check the coordinator logs.',
     target_commit_unavailable: 'The target commit does not exist on this device, so it cannot be upgraded.',

@@ -1,11 +1,12 @@
 """Batch selection, independent results and the real operator HTTP boundary."""
 import json
+import subprocess
 import threading
 import time
 import unittest
 import urllib.error
 import urllib.request
-from unittest.mock import patch
+from unittest.mock import call, patch
 
 import test_device_upgrade as fixture
 from pangpang.store import Fault, assert_no_txn_io
@@ -115,6 +116,33 @@ class BatchDeviceUpgradeTests(unittest.TestCase):
         self.assertIn(fixture.TARGET, logs.output[0])
         self.assertIn("RuntimeError: private diagnostic detail", logs.output[0])
         self.assertNotIn("private diagnostic detail", json.dumps(payload))
+
+    def test_real_tracking_fetch_timeout_is_shared_and_never_enqueues_commands(self):
+        self.add_device("second")
+        self.add_device("third")
+        # Exercise the real ancestor check and plan, replacing only git I/O.
+        self.tracking.stop()
+        with patch("pangpang.install_git.install_root", return_value=self.root), \
+             patch("pangpang.install_git.tracking_ref", return_value=("origin", "main")), \
+             patch("pangpang.install_git._git", side_effect=[
+                 subprocess.CompletedProcess([], 0, stdout=fixture.TARGET, stderr=""),
+                 subprocess.TimeoutExpired("git fetch", 120, stderr=b"private transport detail"),
+             ]) as git:
+            with self.assertLogs("pangpang.device_upgrades", level="INFO") as logs:
+                status, payload = self.call()
+        self.assertEqual(status, 200)
+        self.assertEqual(payload["target_commit"], fixture.TARGET)
+        self.assertEqual([(r["status"], r["code"], r["stage"]) for r in payload["results"]],
+                         [("failed", "git_fetch_timeout", "cloud_preflight")] * 3)
+        self.assertEqual(git.call_args_list, [
+            call(self.root, ["rev-parse", "HEAD"], timeout=5),
+            call(self.root, ["fetch", "--no-tags", "--", "origin", "main"], timeout=120),
+        ])
+        self.assertEqual(self.app.store.find("command"), [])
+        self.assertEqual(len(logs.records), 3)
+        for line in logs.output:
+            self.assertIn("stage=cloud_preflight code=git_fetch_timeout", line)
+        self.assertNotIn("private transport detail", json.dumps(payload))
 
     def test_unexpected_device_failure_is_logged_without_leaking_exception_to_client(self):
         with patch.object(self.app, "device_upgrade", side_effect=TypeError("private diagnostic detail")):
