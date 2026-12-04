@@ -31,6 +31,7 @@ from .store import Fault, Store, digest, encode, uid
 from .vault import secure_directory
 from . import project_room
 from . import project_status
+from . import calendar_events
 from .logs import get_logger
 from .env_compat import env_value
 from . import dreaming
@@ -2222,6 +2223,15 @@ class Service:
 
     def set_project_target_date(self, project_id, body):
         return project_status.set_target_date(self, project_id, body)
+
+    def calendar_events(self):
+        return calendar_events.list_events(self)
+
+    def save_calendar_event(self, body, event_id=None):
+        return calendar_events.save(self, body, event_id)
+
+    def delete_calendar_event(self, event_id, body):
+        return calendar_events.delete(self, event_id, body)
 
     def _project_for_work(self, work):
         if not work or not work.get("project_id"):

@@ -313,6 +313,7 @@ def serve(service, token, host="127.0.0.1", port=8790, origin=None):
                                   "artifacts": list(reversed(service.store.find("artifact", newest=True, limit=1000))),
                                   "claims": claims,
                                   "projects": service.store.find("project", limit=1000),
+                                  "calendar_events": service.calendar_events(),
                                   "routines": routines,
                                   "bot_proposals": bot_proposals,
                                   "routine_runs": list(reversed(service.store.find("routine_run", newest=True, limit=200))),
@@ -353,6 +354,8 @@ def serve(service, token, host="127.0.0.1", port=8790, origin=None):
                     self.respond(project_hosts(list(service.execution.hosts.values()))); return
                 if parts == ["projects"]:
                     self.respond(service.store.find("project")); return
+                if parts == ["calendar-events"]:
+                    self.respond(service.calendar_events()); return
                 if len(parts) == 3 and parts[0] == "projects" and parts[2] == "messages":
                     offset = max(0, int(query.get("offset", [0])[0]))
                     limit = min(200, max(1, int(query.get("limit", [200])[0])))
@@ -619,6 +622,12 @@ def serve(service, token, host="127.0.0.1", port=8790, origin=None):
                         return service.create_bot(body)
                     if parts == ["projects"]:
                         return service.create_project(body.get("bot_id") or body.get("lead_bot_id"), body)
+                    if parts == ["calendar-events"]:
+                        return service.save_calendar_event(body)
+                    if len(parts) == 2 and parts[0] == "calendar-events":
+                        return service.save_calendar_event(body, parts[1])
+                    if len(parts) == 3 and parts[0] == "calendar-events" and parts[2] == "delete":
+                        return service.delete_calendar_event(parts[1], body)
                     if len(parts) == 3 and parts[0] == "projects" and parts[2] == "messages":
                         return service.send_project(parts[1], body, key)
                     if len(parts) == 3 and parts[0] == "projects" and parts[2] == "status":

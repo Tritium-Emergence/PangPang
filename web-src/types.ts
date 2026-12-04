@@ -187,6 +187,18 @@ export interface SetupRequest {
   proposal?: Record<string, unknown>;
 }
 
+export interface CalendarEvent {
+  id: string;
+  revision: number;
+  title: string;
+  description: string;
+  all_day: boolean;
+  start: string;
+  end: string;
+  timezone: 'Asia/Shanghai';
+  project_id: string | null;
+}
+
 export interface Project {
   id: string;
   title: string;
@@ -266,6 +278,7 @@ export interface Snapshot {
   artifacts: Artifact[];
   claims: Claim[];
   projects: Project[];
+  calendar_events?: CalendarEvent[];
   routines: Routine[];
   bot_proposals?: BotProposal[];
   routine_runs: unknown[];

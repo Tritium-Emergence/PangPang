@@ -4,9 +4,9 @@
 // the deployment's local date (Asia/Shanghai). Read-only projection: nothing
 // here writes or derives a date from Work titles, activity, or deliveries.
 import {displayProjectStatus, type ProjectStatus} from './projectStatus.ts';
+import type {CalendarEvent} from './types';
 
 export const DEPLOYMENT_TIMEZONE = 'Asia/Shanghai';
-export const CALENDAR_DAYS = 42;
 
 const DATE_RE = /^[0-9]{4}-[0-9]{2}-[0-9]{2}$/;
 
@@ -66,7 +66,17 @@ export function calendarDays(month: string): string[] {
   if (!isCalendarMonth(month)) return [];
   const first = month + '-01';
   const offset = mondayIndex(first);
-  return Array.from({length: CALENDAR_DAYS}, (_, i) => addDays(first, i - offset));
+  const last = utcOf(first);
+  last.setUTCMonth(last.getUTCMonth() + 1, 0);
+  const length = Math.ceil((offset + last.getUTCDate()) / 7) * 7;
+  return Array.from({length}, (_, i) => addDays(first, i - offset));
+}
+
+export function eventsOnDay(events: readonly CalendarEvent[], date: string): CalendarEvent[] {
+  if (!date) return [];
+  return events.filter(event => event.all_day ? event.start <= date && event.end >= date
+    : event.start < date + 'T24:00' && event.end > date + 'T00:00')
+    .sort((a, b) => Number(b.all_day) - Number(a.all_day) || a.start.localeCompare(b.start) || a.id.localeCompare(b.id));
 }
 
 export interface CalendarCard<T> {
