@@ -2,8 +2,8 @@
 // labels only — never used for state/permission decisions (those use raw codes).
 export default {
   projectStatus: {active: '进行中', paused: '暂停', blocked: '阻塞', done: '完成', archived: '归档', reopen: '重开', change: '项目状态', reason: '原因（可选）', noProjects: '还没有项目。'},
-  overview: {title: '总览', machines: '已连入的电脑', noMachines: '还没有连入的电脑。', projects: '项目状态', calendar: '日历（28 天）', today: '今天', weekdays: '一 二 三 四 五 六 日', openProject: '打开项目'},
-  projectTargetDate: {label: '目标日期', clear: '清除'},
+  overview: {title: '总览', machines: '已连入的电脑', noMachines: '还没有连入的电脑。', projects: '项目状态', calendar: '项目日历', today: '今天', weekdays: '一 二 三 四 五 六 日', openProject: '打开项目', previousMonth: '上个月', nextMonth: '下个月', chooseMonth: '选择月份', calendarHint: '点击日期查看项目；选择项目后，可进入项目设置目标日期。', selectDay: '{{date}}，{{count}} 个项目', moreProjects: '另有 {{count}} 个', noProjectsOnDay: '当天还没有安排项目。', chooseProject: '选择要安排的项目', scheduleProject: '进入项目设置日期', createProjectFirst: '先创建项目，再为它设置目标日期。'},
+  projectTargetDate: {label: '目标日期', clear: '清除', confirmDate: '将目标日期设为 {{date}}', cancel: '取消'},
   attention: {needs_attention: '需要处理', blocked: '受阻', working: '推进中', done_unread: '完成未读', settled: '已收妥', unknown: '状态待核验'},
   progress: {
     deviceUnreachable: '暂时联系不上设备，等待重新连接',

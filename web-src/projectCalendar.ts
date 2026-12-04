@@ -1,5 +1,4 @@
-// Overview calendar: a rolling 28-day grid (4 weeks, Monday of the current week
-// first) of projects by their user-set target_date. target_date is a plain
+// Monday-first month calendar of projects by their user-set target_date, a plain
 // YYYY-MM-DD calendar date; it is compared as a string and never converted
 // through a timestamp, so no zone can move a card to another day. "Today" is
 // the deployment's local date (Asia/Shanghai). Read-only projection: nothing
@@ -7,7 +6,7 @@
 import {displayProjectStatus, type ProjectStatus} from './projectStatus.ts';
 
 export const DEPLOYMENT_TIMEZONE = 'Asia/Shanghai';
-export const CALENDAR_DAYS = 28;
+export const CALENDAR_DAYS = 42;
 
 const DATE_RE = /^[0-9]{4}-[0-9]{2}-[0-9]{2}$/;
 
@@ -38,7 +37,24 @@ function utcOf(ymd: string): Date {
 export function addDays(ymd: string, days: number): string {
   const dt = utcOf(ymd);
   dt.setUTCDate(dt.getUTCDate() + days);
-  return dt.toISOString().slice(0, 10);
+  return dt.getUTCFullYear() >= 1 && dt.getUTCFullYear() <= 9999 ? dt.toISOString().slice(0, 10) : '';
+}
+
+export function isCalendarMonth(value: string): boolean {
+  return /^[0-9]{4}-[0-9]{2}$/.test(value) && isTargetDate(value + '-01');
+}
+
+export function addMonths(month: string, count: number): string {
+  if (!isCalendarMonth(month)) return '';
+  const dt = utcOf(month + '-01');
+  dt.setUTCMonth(dt.getUTCMonth() + count);
+  return dt.getUTCFullYear() >= 1 && dt.getUTCFullYear() <= 9999 ? dt.toISOString().slice(0, 7) : '';
+}
+
+export function dateLabel(date: string, locale: string, monthOnly = false): string {
+  return new Intl.DateTimeFormat(locale, {timeZone: 'UTC', year: 'numeric', month: 'long',
+    ...(monthOnly ? {} : {day: 'numeric', weekday: 'long'} as const),
+  }).format(utcOf(date));
 }
 
 // 0 = Monday ... 6 = Sunday.
@@ -46,9 +62,11 @@ export function mondayIndex(ymd: string): number {
   return (utcOf(ymd).getUTCDay() + 6) % 7;
 }
 
-export function calendarDays(today: string): string[] {
-  const start = addDays(today, -mondayIndex(today));
-  return Array.from({length: CALENDAR_DAYS}, (_, i) => addDays(start, i));
+export function calendarDays(month: string): string[] {
+  if (!isCalendarMonth(month)) return [];
+  const first = month + '-01';
+  const offset = mondayIndex(first);
+  return Array.from({length: CALENDAR_DAYS}, (_, i) => addDays(first, i - offset));
 }
 
 export interface CalendarCard<T> {
@@ -59,6 +77,7 @@ export interface CalendarCard<T> {
 export interface CalendarDay<T> {
   date: string;
   today: boolean;
+  inMonth: boolean;
   cards: CalendarCard<T>[];
 }
 
@@ -72,8 +91,8 @@ export interface CalendarProject {
 // Projects with a valid target_date inside the window, placed on that day, each
 // labelled with its CURRENT status (missing reads as 进行中). Projects without a
 // date are left out; there is no unscheduled lane.
-export function calendarGrid<T extends CalendarProject>(projects: readonly T[], today: string): CalendarDay<T>[] {
-  const days = calendarDays(today);
+export function calendarGrid<T extends CalendarProject>(projects: readonly T[], today: string, month = today.slice(0, 7)): CalendarDay<T>[] {
+  const days = calendarDays(month);
   const byDate = new Map<string, CalendarCard<T>[]>();
   for (const project of projects) {
     const date = project.target_date;
@@ -82,5 +101,5 @@ export function calendarGrid<T extends CalendarProject>(projects: readonly T[], 
     cards.push({project, status: displayProjectStatus(project)});
     byDate.set(date, cards);
   }
-  return days.map((date) => ({date, today: date === today, cards: byDate.get(date) || []}));
+  return days.map((date) => ({date, today: date === today, inMonth: date.startsWith(month), cards: byDate.get(date) || []}));
 }

@@ -17,6 +17,7 @@ import type {Snapshot, Message, Artifact} from './types';
 export interface Preview {text: string; rev: number; done: boolean; bot_id?: string}
 export interface ContinueTarget {id: string; goal: string}
 export interface Attachment {id: string; name: string; preview?: string; uploading?: boolean}
+export interface ProjectDateSuggestion {projectId: string; date: string}
 
 export interface Store {
   previewArtifact: Artifact | null;
@@ -40,7 +41,11 @@ export interface Store {
   select: (botId: string) => void;
   selectedProjectId: string | null;
   liveProject: () => string | null;
-  selectProject: (projectId: string) => void;
+  selectProject: (projectId: string, suggestedDate?: string) => void;
+  projectDateSuggestion: ProjectDateSuggestion | null;
+  clearProjectDateSuggestion: (suggestion: ProjectDateSuggestion) => void;
+  savingProjectDates: ReadonlySet<string>;
+  saveProjectTargetDate: (projectId: string, targetDate: string | null) => Promise<boolean>;
   refresh: (scope?: RefreshScope) => Promise<void>;
   login: (token: string) => Promise<void>;
   logout: () => Promise<void>;
@@ -66,6 +71,9 @@ export function useStore(): Store {
   const [authed, setAuthed] = useState(true);
   const [selected, setSelected] = useState('bot-main');
   const [selectedProjectId, setSelectedProjectId] = useState<string | null>(null);
+  const [projectDateSuggestion, setProjectDateSuggestion] = useState<ProjectDateSuggestion | null>(null);
+  const [savingProjectDates, setSavingProjectDates] = useState<ReadonlySet<string>>(new Set());
+  const pendingProjectDates = useRef(new Set<string>());
   const [connection, setConnection] = useState<Store['connection']>('connecting');
   const [notice, setNotice] = useState<string | null>(null);
   const [continueTarget, setContinueTarget] = useState<ContinueTarget | null>(null);
@@ -156,7 +164,24 @@ export function useStore(): Store {
     }
   }, [loadMessages]);
 
+  const saveProjectTargetDate = useCallback(async (projectId: string, targetDate: string | null) => {
+    // Keep the lock across room unmounts: an A → B → A switch cannot send an
+    // overlapping write that races an earlier confirmation for A.
+    if (pendingProjectDates.current.has(projectId)) return false;
+    pendingProjectDates.current.add(projectId);
+    setSavingProjectDates(new Set(pendingProjectDates.current));
+    try {
+      await api('projects/' + projectId + '/target-date', {target_date: targetDate});
+      await refresh('snapshot');
+      return true;
+    } finally {
+      pendingProjectDates.current.delete(projectId);
+      setSavingProjectDates(new Set(pendingProjectDates.current));
+    }
+  }, [refresh]);
+
   const select = useCallback((botId: string) => {
+    setProjectDateSuggestion(null);
     const leavingRoom = !!selectedProjectIdRef.current;
     if (selectedRef.current === botId && !leavingRoom) return;
     selectedProjectIdRef.current = null;
@@ -181,7 +206,8 @@ export function useStore(): Store {
   }, []);
   const liveSelected = useCallback(() => selectedRef.current, []);
   const liveProject = useCallback(() => selectedProjectIdRef.current, []);
-  const selectProject = useCallback((projectId: string) => {
+  const selectProject = useCallback((projectId: string, suggestedDate?: string) => {
+    setProjectDateSuggestion(suggestedDate ? {projectId, date: suggestedDate} : null);
     if (selectedProjectIdRef.current === projectId) return;
     selectedProjectIdRef.current = projectId;
     generation.current += 1;
@@ -193,6 +219,10 @@ export function useStore(): Store {
     setPreviewArtifact(null);
   }, []);
   const selectionToken = useCallback(() => generation.current, []);
+  const clearProjectDateSuggestion = useCallback((suggestion: ProjectDateSuggestion) => {
+    // A late save must not dismiss a newer calendar choice, even in the same room.
+    setProjectDateSuggestion((current) => current === suggestion ? null : current);
+  }, []);
   const selectionCurrent = useCallback((token: number) => generation.current === token, []);
 
   // After a bot switch, fetch the new bot's messages (select() already cleared the old
@@ -213,6 +243,7 @@ export function useStore(): Store {
   const logout = useCallback(async () => {
     await api('logout', {});
     setAuthed(false);
+    setProjectDateSuggestion(null);
   }, []);
 
   // Global events stream: a server tick only invalidates -> one debounced refresh.
@@ -280,5 +311,5 @@ export function useStore(): Store {
   // initial load
   useEffect(() => { void refresh(); }, [refresh]);
 
-  return {previewArtifact, setPreviewArtifact, snapshot, messages, previews, pendingSends, pushPendingSend, dropPendingSend, authed, selected, selectedProjectId, liveSelected, liveProject, selectionToken, selectionCurrent, select, selectProject, refresh, login, logout, connection, notice, setNotice, continueTarget, setContinueTarget, attached, setAttached};
+  return {previewArtifact, setPreviewArtifact, snapshot, messages, previews, pendingSends, pushPendingSend, dropPendingSend, authed, selected, selectedProjectId, projectDateSuggestion, clearProjectDateSuggestion, savingProjectDates, saveProjectTargetDate, liveSelected, liveProject, selectionToken, selectionCurrent, select, selectProject, refresh, login, logout, connection, notice, setNotice, continueTarget, setContinueTarget, attached, setAttached};
 }

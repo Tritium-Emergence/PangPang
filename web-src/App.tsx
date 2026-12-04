@@ -116,7 +116,6 @@ export function App() {
             <h2 id="bot-name" className="truncate text-lg font-semibold">{project ? project.title : (bot?.name || t('header.defaultBotName'))}</h2>
             {project ? <p id="bot-role" className="truncate text-sm text-muted">{t('workpane.lead')} {botName(project.owner_bot_id)}{memberNames ? ' · ' + memberNames : ''}</p>
               : bot?.role ? <p id="bot-role" className="truncate text-sm text-muted">{bot.role}</p>: null}
-            {project ? <ProjectTargetDate key={project.id} project={project} store={store} /> : null}
           </div>
           <span id="connection" className="hidden text-xs text-muted sm:inline">
             {store.connection === 'connected' ? t('header.connected'): store.connection === 'reconnecting' ? t('header.reconnecting'): t('header.connectingDot')}
@@ -126,6 +125,9 @@ export function App() {
           <ActivityPill snap={store.snapshot} />
           <PendingPill snap={store.snapshot} open={goto.pane} />
         </header>
+        {project ? <div className="shrink-0 border-b border-line bg-raised px-4 py-2 sm:px-5">
+          <ProjectTargetDate key={project.id} project={project} store={store} />
+        </div> : null}
         <SetupPanel store={store} />
         {pane === 'hosts' ? <StatusStrip store={store} /> : null}
         {store.notice ? (
