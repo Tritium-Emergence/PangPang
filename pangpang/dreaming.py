@@ -22,6 +22,7 @@ from zoneinfo import ZoneInfo
 
 from .logs import get_logger
 from .store import Fault, digest, uid
+from . import project_status
 
 log = get_logger("dreaming")
 
@@ -1316,7 +1317,15 @@ def record_outcome(service, work, outcome):
             project["dream_alert"] = {"kind": "failed", "text": text, "at": time.time()}
     service.store.put("work", work)
     if project is not None:
-        service.store.put("project", project)
+        # Re-read inside the write transaction: only the dream fields change here,
+        # so a status the user set meanwhile is kept.
+        if outcome == "success":
+            project_status.update_project_fields(service.store, project["id"],
+                                                 updates={"dreamed_at": project["dreamed_at"]}, remove=("dream_alert",))
+        elif outcome == "cancelled":
+            project_status.update_project_fields(service.store, project["id"], remove=("dream_alert",))
+        else:
+            project_status.update_project_fields(service.store, project["id"], updates={"dream_alert": project["dream_alert"]})
 
 
 def _remove_tree(path, budget=CLEANUP_BUDGET):
@@ -1676,8 +1685,8 @@ def _mark_approval(service, project_id):
         project = service.store.get("project", project_id)
     except Fault:
         return
-    project["dream_alert"] = {"kind": "needs_approval", "text": "做梦在等你批准这个执行器。", "at": time.time()}
-    service.store.put("project", project)
+    alert = {"kind": "needs_approval", "text": "做梦在等你批准这个执行器。", "at": time.time()}
+    project_status.update_project_fields(service.store, project_id, updates={"dream_alert": alert})
 
 
 def _dreams_waiting(service, installation_id):
@@ -2063,9 +2072,8 @@ def recover_sync(service):
                 work = service.store.get("work", work_id)
             _note_published(service, work, project)
             if project is not None:
-                project.pop("dream_alert", None)
-                project["dreamed_at"] = time.time()
-                service.store.put("project", project)
+                project_status.update_project_fields(service.store, project["id"],
+                                                     updates={"dreamed_at": time.time()}, remove=("dream_alert",))
             if work is not None:
                 work.pop("dream_sync_pending", None)
                 if work.get("status") not in {"cancelled", "failed"}:
@@ -2250,9 +2258,8 @@ def step(service, now=None):
             _save(service, row)
             log.info("dreaming skipped project=%s (%s)", project.get("id"), error.code)
             try:
-                project = service.store.get("project", project["id"])
-                project["dream_alert"] = {"kind": "failed", "text": REJECT_EXECUTOR, "at": time.time()}
-                service.store.put("project", project)
+                alert = {"kind": "failed", "text": REJECT_EXECUTOR, "at": time.time()}
+                project_status.update_project_fields(service.store, project["id"], updates={"dream_alert": alert})
             except Fault:
                 pass
             continue

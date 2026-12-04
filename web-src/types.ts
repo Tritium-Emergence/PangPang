@@ -195,6 +195,8 @@ export interface Project {
   room_work_id?: string;
   parent_id?: string | null;
   goal?: string;
+  // User-set. Missing reads as 进行中.
+  status?: string;
   dreamed_at?: number;
   dream_alert?: {kind?: 'failed' | 'needs_approval' | string; text?: string; at?: number} | null;
 }

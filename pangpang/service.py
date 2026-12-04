@@ -30,6 +30,7 @@ from .broker import Broker, global_profile
 from .store import Fault, Store, digest, encode, uid
 from .vault import secure_directory
 from . import project_room
+from . import project_status
 from .logs import get_logger
 from .env_compat import env_value
 from . import dreaming
@@ -2215,6 +2216,9 @@ class Service:
         if parent_id is not None:
             project["parent_id"] = parent_id
         return self.store.put("project", project)
+
+    def set_project_status(self, project_id, body):
+        return project_status.set_status(self, project_id, body)
 
     def _project_for_work(self, work):
         if not work or not work.get("project_id"):

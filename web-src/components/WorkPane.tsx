@@ -8,6 +8,7 @@ import {ApprovalButtons} from './ApprovalButtons';
 import {activitySummary, artifactFileName, displayedReachability, operatorStatement, pageWindow, progressPhaseText} from '../pure';
 import {attentionLabel, taskLabel, exchangeLabel, dateTime, scheduleText, friendlyError, fileSize, checkpointView} from '../display';
 import {MediaPreview} from './MediaPreview';
+import {OverviewPanel} from './OverviewPanel';
 import {Facts, Created, Value} from './Facts';
 import {Modal} from './Modal';
 
@@ -164,6 +165,8 @@ export function WorkPane({store}: {store: Store}) {
 
   return (
     <section id="work-view" className="scroll-none flex-1 overflow-auto p-5">
+      <OverviewPanel store={store} />
+
       {(snap.bot_proposals || []).some((p) => p.approval_state === 'pending') ? (
         <>
           <h3 className="mt-6 text-sm font-semibold tracking-widest text-muted">{tr('workpane.botProposals')}</h3>
