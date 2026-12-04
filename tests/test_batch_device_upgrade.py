@@ -95,8 +95,37 @@ class BatchDeviceUpgradeTests(unittest.TestCase):
             status, payload = self.call()
         self.assertEqual(status, 200)
         self.assertEqual([r["status"] for r in payload["results"]], ["failed", "failed"])
+        self.assertEqual([(r["code"], r["stage"]) for r in payload["results"]],
+                         [("git_fetch_failed", "cloud_preflight")] * 2)
         self.tracking_mock.assert_called_once()
         upgrade.assert_not_called()
+
+    def test_unexpected_preflight_failure_is_logged_once_and_preserves_diagnostics(self):
+        self.add_device("second")
+        self.tracking_mock.side_effect = RuntimeError("private diagnostic detail")
+        with patch.object(self.app, "device_upgrade") as upgrade:
+            with self.assertLogs("pangpang.device_upgrades", level="ERROR") as logs:
+                status, payload = self.call()
+        self.assertEqual(status, 200)
+        self.assertEqual([(r["code"], r["stage"]) for r in payload["results"]],
+                         [("cloud_upgrade_preflight_failed", "cloud_preflight")] * 2)
+        self.tracking_mock.assert_called_once()
+        upgrade.assert_not_called()
+        self.assertEqual(len(logs.records), 1)
+        self.assertIn(fixture.TARGET, logs.output[0])
+        self.assertIn("RuntimeError: private diagnostic detail", logs.output[0])
+        self.assertNotIn("private diagnostic detail", json.dumps(payload))
+
+    def test_unexpected_device_failure_is_logged_without_leaking_exception_to_client(self):
+        with patch.object(self.app, "device_upgrade", side_effect=TypeError("private diagnostic detail")):
+            with self.assertLogs("pangpang.device_upgrades", level="ERROR") as logs:
+                status, payload = self.call()
+        self.assertEqual(status, 200)
+        self.assertEqual(payload["results"][0]["code"], "device_upgrade_failed")
+        self.assertEqual(payload["results"][0]["stage"], "device")
+        self.assertIn("host=" + fixture.HOST, logs.output[0])
+        self.assertIn("TypeError: private diagnostic detail", logs.output[0])
+        self.assertNotIn("private diagnostic detail", json.dumps(payload))
 
     def test_overlapping_batch_requests_do_not_enqueue_twice(self):
         with self.app.broker.upgrade_batch_lock:
