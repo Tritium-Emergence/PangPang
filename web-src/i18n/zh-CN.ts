@@ -92,6 +92,7 @@ export default {
     install_not_git_checkout: '此安装未确认为支持在线升级的 git 检出。',
     upgrade_blocked_active_runs: '设备上仍有任务在执行，升级被阻止；请等任务结束后重试。',
     git_fetch_failed: '拉取 git 更新失败。',
+    git_fetch_timeout: '拉取 git 更新超过 120 秒，已超时。请检查到远程仓库的连接后重试。',
     device_upgrade_failed: '升级操作发生内部错误，请查看协调器日志。',
     cloud_upgrade_preflight_failed: '云端升级预检发生内部错误，请查看协调器日志。',
     target_commit_unavailable: '目标提交在这台设备上不存在，无法升级。',

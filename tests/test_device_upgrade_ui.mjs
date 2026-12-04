@@ -43,7 +43,7 @@ test('upgrade copy is present in both locales and never promises a queued result
   for (const dict of [zhCN, enUS]) {
     for (const key of ['upgradeUnavailable', 'upgradeSourceUnknown', 'upgradeUnconfirmed', 'upgradePending'])
       assert.equal(typeof dict.hosts[key], 'string', `hosts.${key} missing`);
-    for (const code of ['install_not_git_checkout', 'upgrade_blocked_active_runs', 'git_fetch_failed',
+    for (const code of ['install_not_git_checkout', 'upgrade_blocked_active_runs', 'git_fetch_failed', 'git_fetch_timeout',
       'target_commit_unavailable', 'target_commit_not_on_tracking_ref', 'git_reset_failed',
       'cloud_upgrade_target_not_on_tracking', 'cloud_upgrade_target_changed', 'device_upgrade_in_progress',
       'device_upgrade_failed', 'cloud_upgrade_preflight_failed'])

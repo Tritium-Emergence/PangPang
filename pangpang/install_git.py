@@ -143,6 +143,19 @@ def require_target_commit(value):
 
 
 
+def _fetch_tracking(root, remote, branch):
+    # `--` keeps remote/branch from being parsed as git options.
+    try:
+        fetch = _git(root, ["fetch", "--no-tags", "--", remote, branch], timeout=120)
+    except subprocess.TimeoutExpired as error:
+        raise Fault("git_fetch_timeout", 504) from error
+    if fetch.returncode != 0:
+        raise Fault(
+            "git_fetch_failed", 400,
+            advice=(fetch.stderr or fetch.stdout or "").strip()[:400] or None,
+        )
+
+
 def plan_upgrade(root=None):
     """Fetch the tracking ref and report current HEAD vs tip."""
     root = Path(root) if root is not None else install_root()
@@ -150,13 +163,7 @@ def plan_upgrade(root=None):
         raise Fault("install_not_git_checkout", 400)
     remote, branch = tracking_ref()
     current = _rev_parse(root, "HEAD")
-    # `--` keeps remote/branch from being parsed as git options.
-    fetch = _git(root, ["fetch", "--no-tags", "--", remote, branch], timeout=120)
-    if fetch.returncode != 0:
-        raise Fault(
-            "git_fetch_failed", 400,
-            advice=(fetch.stderr or fetch.stdout or "").strip()[:400] or None,
-        )
+    _fetch_tracking(root, remote, branch)
     # FETCH_HEAD is whatever this fetch just retrieved — independent of whether
     # remote.origin.fetch maps the branch into refs/remotes/*.
     tip = _rev_parse(root, "FETCH_HEAD")
@@ -201,12 +208,7 @@ def apply_upgrade(target_commit, root=None):
     target = require_target_commit(target_commit)
     remote, branch = tracking_ref()
     current = _rev_parse(root, "HEAD")
-    fetch = _git(root, ["fetch", "--no-tags", "--", remote, branch], timeout=120)
-    if fetch.returncode != 0:
-        raise Fault(
-            "git_fetch_failed", 400,
-            advice=(fetch.stderr or fetch.stdout or "").strip()[:400] or None,
-        )
+    _fetch_tracking(root, remote, branch)
     tip = _rev_parse(root, "FETCH_HEAD")
     if current == target:
         # Still require target to sit on the fetched tracking history.

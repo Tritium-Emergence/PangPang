@@ -143,6 +143,37 @@ class ApplyUpgrade(unittest.TestCase):
         })
 
 
+class FetchFailures(unittest.TestCase):
+    def check_failure(self, outcome, code, status):
+        root, head = _repo()
+        target = "b" * 40
+        # A stale FETCH_HEAD must never be used after a failed refresh.
+        (root / ".git" / "FETCH_HEAD").write_text(target + "\n", encoding="utf-8")
+        for operation, args in ((plan_upgrade, ()), (apply_upgrade, (target,)),
+                                (apply_upgrade, (head,))):
+            with self.subTest(operation=operation.__name__, args=args):
+                with mock.patch.object(install_git_mod, "tracking_ref", return_value=("origin", "main")), \
+                     mock.patch.object(install_git_mod, "_git", side_effect=[
+                         subprocess.CompletedProcess([], 0, stdout=head, stderr=""), outcome,
+                     ]) as git:
+                    with self.assertRaises(Fault) as raised:
+                        operation(*args, root=root)
+                self.assertEqual((raised.exception.code, raised.exception.status), (code, status))
+                self.assertEqual(git.call_args_list, [
+                    mock.call(root, ["rev-parse", "HEAD"], timeout=5),
+                    mock.call(root, ["fetch", "--no-tags", "--", "origin", "main"], timeout=120),
+                ])
+                self.assertEqual(subprocess.check_output(
+                    ["git", "-C", str(root), "rev-parse", "HEAD"], text=True).strip(), head)
+
+    def test_fetch_timeout_is_a_fault_and_stops_plan_and_apply(self):
+        self.check_failure(subprocess.TimeoutExpired("git fetch", 120), "git_fetch_timeout", 504)
+
+    def test_nonzero_fetch_still_stops_plan_and_apply(self):
+        self.check_failure(subprocess.CompletedProcess([], 1, stdout="", stderr="unavailable"),
+                           "git_fetch_failed", 400)
+
+
 class PlanUpgrade(unittest.TestCase):
     def test_plan_reports_tip(self):
         root, head = _repo()
