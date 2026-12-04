@@ -2,7 +2,8 @@
 // asserts this). Display labels only — never used for state/permission decisions.
 export default {
   projectStatus: {active: 'In progress', paused: 'Paused', blocked: 'Blocked', done: 'Done', archived: 'Archived', reopen: 'Reopen', change: 'Project status', reason: 'Reason (optional)', noProjects: 'No projects yet.'},
-  overview: {title: 'Overview', machines: 'Connected computers', noMachines: 'No computers connected yet.', projects: 'Project status'},
+  overview: {title: 'Overview', machines: 'Connected computers', noMachines: 'No computers connected yet.', projects: 'Project status', calendar: 'Calendar (28 days)', today: 'Today', weekdays: 'Mon Tue Wed Thu Fri Sat Sun', openProject: 'Open project'},
+  projectTargetDate: {label: 'Target date', clear: 'Clear'},
   attention: {needs_attention: 'Needs attention', blocked: 'Blocked', working: 'In progress', done_unread: 'Done, unread', settled: 'Settled', unknown: 'Pending review'},
   progress: {
     deviceUnreachable: 'The machine cannot be reached. Waiting to reconnect.',

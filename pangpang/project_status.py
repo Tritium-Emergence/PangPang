@@ -6,6 +6,8 @@ is not rewritten until the user changes it. Every change appends one
 that writes the project. 完成 and 归档 can be reopened to the last status that
 was not 完成 or 归档. Status never drives Work, attention, or room closure.
 """
+import datetime
+import re
 import time
 
 from .store import Fault, uid
@@ -101,3 +103,36 @@ def set_status(service, project_id, body):
         if target != current:
             store.put(HISTORY_KIND, change)
         return saved
+
+
+# Optional user-set target date for the overview calendar. Stored only as a
+# calendar date string YYYY-MM-DD (no time, no zone), so no conversion can move
+# it to another day. It is never derived from Work titles, activity, or deliveries.
+TARGET_DATE_FIELD = "target_date"
+_TARGET_DATE = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}")
+
+
+def _target_date(body):
+    if "target_date" not in body:
+        raise Fault("invalid_project_target_date", 400)
+    value = body["target_date"]
+    if value is None:
+        return None
+    if not isinstance(value, str) or not _TARGET_DATE.fullmatch(value):
+        raise Fault("invalid_project_target_date", 400)
+    try:
+        datetime.date.fromisoformat(value)
+    except ValueError:
+        raise Fault("invalid_project_target_date", 400)
+    return value
+
+
+def set_target_date(service, project_id, body):
+    """Set or clear (null) a project's target date. Caller must already be the
+    authenticated user; body fields never identify the actor. The project is
+    re-read inside the write transaction, so only target_date changes and a
+    status written meanwhile is kept."""
+    value = _target_date(body or {})
+    if value is None:
+        return update_project_fields(service.store, project_id, remove=(TARGET_DATE_FIELD,))
+    return update_project_fields(service.store, project_id, updates={TARGET_DATE_FIELD: value})

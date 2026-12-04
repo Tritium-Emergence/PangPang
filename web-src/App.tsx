@@ -12,6 +12,7 @@ import {Inspector} from './components/Inspector';
 import {WorkPane} from './components/WorkPane';
 import {HostsView} from './components/HostsView';
 import {SetupPanel, StatusStrip} from './components/Setup';
+import {ProjectTargetDate} from './components/ProjectTargetDate';
 
 // The #activity pill is a SYSTEM-WIDE status read from server truth. attention_summary
 // is global (not per-bot), so this is labelled as the whole workspace's state, not the
@@ -115,6 +116,7 @@ export function App() {
             <h2 id="bot-name" className="truncate text-lg font-semibold">{project ? project.title : (bot?.name || t('header.defaultBotName'))}</h2>
             {project ? <p id="bot-role" className="truncate text-sm text-muted">{t('workpane.lead')} {botName(project.owner_bot_id)}{memberNames ? ' · ' + memberNames : ''}</p>
               : bot?.role ? <p id="bot-role" className="truncate text-sm text-muted">{bot.role}</p>: null}
+            {project ? <ProjectTargetDate key={project.id} project={project} store={store} /> : null}
           </div>
           <span id="connection" className="hidden text-xs text-muted sm:inline">
             {store.connection === 'connected' ? t('header.connected'): store.connection === 'reconnecting' ? t('header.reconnecting'): t('header.connectingDot')}
