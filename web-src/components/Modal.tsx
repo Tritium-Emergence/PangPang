@@ -32,7 +32,7 @@ export function Modal({id, title, onClose, children, className = ''}: {id: strin
       if (opener instanceof HTMLElement && opener.isConnected) opener.focus({preventScroll: true});
     };
   }, []);
-  return createPortal(<dialog ref={ref} id={id} aria-label={title} className={`modal rounded-2xl border border-line bg-raised p-5 shadow-xl ${className}`} onCancel={(e) => { e.preventDefault(); onClose(); }} onClick={(e) => { if (e.target === e.currentTarget) { const r = e.currentTarget.getBoundingClientRect(); if (e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom) onClose(); } }}>
+  return createPortal(<dialog ref={ref} id={id} aria-label={title} className={`modal rounded-2xl border border-line bg-raised p-5 shadow-xl ${className}`} onCancel={(e) => { e.preventDefault(); e.stopPropagation(); onClose(); }} onClick={(e) => { if (e.target === e.currentTarget) { const r = e.currentTarget.getBoundingClientRect(); if (e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom) onClose(); } }}>
     {children}
   </dialog>, document.body);
 }
