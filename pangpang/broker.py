@@ -3,6 +3,7 @@ import hashlib
 import hmac
 import os
 import re
+import threading
 import time
 from .activity import ACTIVITY_REPORT_LIMIT, accept_reported_activity
 from .adapters_file import validate_declared
@@ -30,6 +31,7 @@ def global_profile(config):
 class Broker:
     def __init__(self, service):
         self.service, self.store = service, service.store
+        self.upgrade_batch_lock = threading.Lock()
         # Liveness is a volatile observation, not durable state (N1): a
         # heartbeat every ~2s must not commit a device row (fsync + SSE event).
         # Published only after the sync transaction commits; empty after restart,
@@ -66,8 +68,22 @@ class Broker:
 
     def devices(self):
         # Presence is advisory as of this snapshot; routing re-checks online().
-        return [dict(d, last_seen=self._last_seen.get(d["id"], 0), online=self.online(d["id"]))
-                for d in self.store.find("device")]
+        pending = set()
+        for status in ("pending", "delivered"):
+            cursor = None
+            while True:
+                rows, cursor = self.store.find_page("command", action="upgrade", status=status, cursor=cursor)
+                pending.update(row["host_id"] for row in rows)
+                if cursor is None:
+                    break
+        devices = []
+        cursor = None
+        while True:
+            rows, cursor = self.store.find_page("device", cursor=cursor)
+            devices.extend(dict(d, last_seen=self._last_seen.get(d["id"], 0), online=self.online(d["id"]),
+                                upgrade_pending=d["id"] in pending) for d in rows)
+            if cursor is None:
+                return devices
 
     def revoke(self, host_id):
         try:
@@ -94,6 +110,12 @@ class Broker:
             except Fault as error:
                 if error.status != 404:
                     raise
+            if action == "upgrade":
+                # Selection snapshots can race across tabs. Reserve at enqueue,
+                # atomically with the durable command, then wait outside the lock.
+                for status in ("pending", "delivered"):
+                    if self.store.find("command", host_id=host_id, action=action, status=status, limit=1):
+                        raise Fault("connector_operation_pending", 409)
             durable = {"start", "cancel", "resolve_run", "configure", "credential_install",
                        "credential_delete", "declare_adapter", "upgrade", "set_file_receive"}
             return self.store.put("command", {"id": identity, "host_id": host_id, "action": action,

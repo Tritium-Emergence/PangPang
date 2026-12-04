@@ -581,6 +581,9 @@ def serve(service, token, host="127.0.0.1", port=8790, origin=None):
                     self.respond(service.cloud_upgrade_plan()); return
                 if parts == ["setup", "upgrade"]:
                     self.respond(service.cloud_upgrade(body)); return
+                if parts == ["devices", "upgrade"]:
+                    # Authenticated operator, transaction-free like one device.
+                    self.respond(service.upgrade_all_devices(body)); return
                 if parts == ["setup", "pairing"]:
                     self.respond(service.onboarding.pairing_code()); return
                 if len(parts) == 3 and parts[0] == "setup":

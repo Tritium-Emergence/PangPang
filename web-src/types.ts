@@ -238,6 +238,7 @@ export interface InstallBuild {
   source?: 'build' | 'git' | 'unknown' | string;
 }
 export interface Device {
+  upgrade_pending?: boolean;
   id: string;
   online?: boolean;
   revoked?: boolean;

@@ -4281,13 +4281,17 @@ class Service:
             result = dict(result, restarting=True)
         return result
 
-    def device_upgrade(self, host_id, body):
+    def upgrade_all_devices(self, body):
+        from .device_upgrades import batch_upgrade
+        return batch_upgrade(self, body)
+
+    def device_upgrade(self, host_id, body, *, _tracking_checked=None):
         """Panel: run a bounded self-upgrade on one online connector and wait for it.
 
         The HTTP route is now on the transaction-free `external` path, so this call
         may poll outside Store.once. Unlike a keyed HTTP replay, this route creates a
-        fresh command per click and does not retain a same-key replay result: an
-        identical retry while the first is still running creates a second command.
+        fresh command per completed attempt and does not retain a same-key replay
+        result. Enqueue rejects a second upgrade while one is pending or delivered.
         A wait timeout raises `connector_operation_pending` without cancelling the
         already-durable command, so the device may still finish it later.
 
@@ -4319,7 +4323,8 @@ class Service:
         # that tip. Refuse here, before a durable command exists, so a cloud
         # HEAD that is off its tracking history is reported as the cloud-side
         # mistake it is rather than as a missing object on the device.
-        require_tracking_ancestor(target)
+        if _tracking_checked != target:
+            require_tracking_ancestor(target)
         return self.broker.request(host_id, "upgrade", {"target_commit": target})
 
     def set_host_execution_level(self, host_id, body):
