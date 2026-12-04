@@ -66,6 +66,10 @@ test('a project with no date, or an invalid date, does not appear on the grid', 
     assert.equal(isTargetDate(bad), false, String(bad));
   }
   assert.equal(isTargetDate('2028-02-29'), true);
+  assert.equal(isTargetDate('0001-01-01'), true);
+  assert.equal(isTargetDate('0099-12-31'), true);
+  assert.equal(isTargetDate('0000-01-01'), false);
+  assert.equal(addDays('0099-12-31', 1), '0100-01-01');
 });
 
 test('a date outside the 28-day window is not shown and gets no extra lane', () => {

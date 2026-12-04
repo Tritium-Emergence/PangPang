@@ -14,8 +14,8 @@ const DATE_RE = /^[0-9]{4}-[0-9]{2}-[0-9]{2}$/;
 export function isTargetDate(value: unknown): value is string {
   if (typeof value !== 'string' || !DATE_RE.test(value)) return false;
   const [y, m, d] = value.split('-').map(Number);
-  const dt = new Date(Date.UTC(y, m - 1, d));
-  return dt.getUTCFullYear() === y && dt.getUTCMonth() === m - 1 && dt.getUTCDate() === d;
+  const dt = utcOf(value);
+  return y >= 1 && dt.getUTCFullYear() === y && dt.getUTCMonth() === m - 1 && dt.getUTCDate() === d;
 }
 
 // Calendar date of an instant in the given zone, as YYYY-MM-DD.
@@ -30,7 +30,9 @@ export function dateInZone(instant: Date | number, timeZone: string = DEPLOYMENT
 // Date-only arithmetic on YYYY-MM-DD via UTC, which has no offset to apply.
 function utcOf(ymd: string): Date {
   const [y, m, d] = ymd.split('-').map(Number);
-  return new Date(Date.UTC(y, m - 1, d));
+  const result = new Date(0);
+  result.setUTCFullYear(y, m - 1, d);
+  return result;
 }
 
 export function addDays(ymd: string, days: number): string {
