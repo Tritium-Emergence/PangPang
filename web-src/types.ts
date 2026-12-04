@@ -197,6 +197,8 @@ export interface Project {
   goal?: string;
   // User-set. Missing reads as 进行中.
   status?: string;
+  // User-set optional target date, YYYY-MM-DD (no time).
+  target_date?: string | null;
   dreamed_at?: number;
   dream_alert?: {kind?: 'failed' | 'needs_approval' | string; text?: string; at?: number} | null;
 }

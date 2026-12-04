@@ -625,6 +625,9 @@ def serve(service, token, host="127.0.0.1", port=8790, origin=None):
                         # Reached only after authenticate(mutation=True): the operator
                         # console. Body fields never identify the actor.
                         return service.set_project_status(parts[1], body)
+                    if len(parts) == 3 and parts[0] == "projects" and parts[2] == "target-date":
+                        # Same gate as status: operator console login only.
+                        return service.set_project_target_date(parts[1], body)
                     if len(parts) == 3 and parts[0] == "projects" and parts[2] == "rollback-memory":
                         if not key:
                             raise Fault("idempotency_key_required", 400)

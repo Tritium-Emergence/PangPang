@@ -1,4 +1,4 @@
-import {useState} from 'react';
+import {useEffect, useState} from 'react';
 import {useTranslation} from 'react-i18next';
 import type {Store} from '../store';
 import {api} from '../api';
@@ -7,6 +7,7 @@ import {
   PROJECT_STATUSES, PROJECT_STATUS_LABEL_KEY, displayProjectStatus, isTerminalProjectStatus,
   machineSummary, overviewProjects, type MachineSummaryRow, type ProjectStatus,
 } from '../projectStatus';
+import {calendarGrid, dateInZone} from '../projectCalendar';
 
 function shortHash(commit?: string | null) {
   if (!commit || commit === 'unknown') return '';
@@ -93,6 +94,69 @@ function ProjectStatusControl({projectId, status, store}: {projectId: string; st
   );
 }
 
+// The deployment's local date, refreshed when it rolls over (checked each minute).
+function useDeploymentToday(): string {
+  const [today, setToday] = useState(() => dateInZone(Date.now()));
+  useEffect(() => {
+    const timer = window.setInterval(() => {
+      const next = dateInZone(Date.now());
+      setToday((prev) => (prev === next ? prev : next));
+    }, 60_000);
+    return () => window.clearInterval(timer);
+  }, []);
+  return today;
+}
+
+// Opens the project room, the same place a left-rail project card opens.
+function openProjectRoom(store: Store, projectId: string) {
+  store.selectProject(projectId);
+  (window as any).__gotoChat?.();
+}
+
+function ProjectCalendar({store}: {store: Store}) {
+  const {t} = useTranslation();
+  const today = useDeploymentToday();
+  const grid = calendarGrid(store.snapshot!.projects || [], today);
+  const weekdays = t('overview.weekdays').split(' ');
+  return (
+    <div id="overview-calendar" className="mt-1 overflow-x-auto">
+      <div className="grid min-w-[42rem] grid-cols-7 gap-1">
+        {weekdays.map((label, i) => (
+          <div key={i} className="px-1 text-center text-xs text-muted">{label}</div>
+        ))}
+        {grid.map((day) => (
+          <div
+            key={day.date}
+            data-calendar-day={day.date}
+            data-today={day.today ? 'true' : undefined}
+            className={`min-h-[4.5rem] rounded-lg border p-1 ${day.today ? 'border-brand bg-surface' : 'border-line'}`}
+          >
+            <div className="flex items-baseline justify-between text-xs text-muted">
+              <span>{Number(day.date.slice(5, 7))}/{Number(day.date.slice(8, 10))}</span>
+              {day.today ? <span className="text-brand">{t('overview.today')}</span> : null}
+            </div>
+            <div className="mt-1 space-y-1">
+              {day.cards.map(({project, status}) => (
+                <button
+                  key={project.id}
+                  type="button"
+                  data-calendar-project={project.id}
+                  title={t('overview.openProject')}
+                  className="block w-full rounded-md border border-line bg-raised px-1.5 py-1 text-left text-xs hover:bg-surface"
+                  onClick={() => openProjectRoom(store, project.id)}
+                >
+                  <span className="block truncate font-medium">{project.title}</span>
+                  <span className="text-muted" data-project-status={status}>{t(PROJECT_STATUS_LABEL_KEY[status])}</span>
+                </button>
+              ))}
+            </div>
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+}
+
 // Overview at the top of 工作与产物: machines currently connected (read from the
 // same snapshot fields as 我的电脑) and every project's user-set status.
 export function OverviewPanel({store}: {store: Store}) {
@@ -124,6 +188,8 @@ export function OverviewPanel({store}: {store: Store}) {
           })}
         </ul>
       ) : <p className="mt-1 text-sm text-muted">{t('projectStatus.noProjects')}</p>}
+      <p className="mt-3 text-xs font-medium text-muted">{t('overview.calendar')}</p>
+      <ProjectCalendar store={store} />
     </section>
   );
 }

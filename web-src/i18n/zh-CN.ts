@@ -2,7 +2,8 @@
 // labels only — never used for state/permission decisions (those use raw codes).
 export default {
   projectStatus: {active: '进行中', paused: '暂停', blocked: '阻塞', done: '完成', archived: '归档', reopen: '重开', change: '项目状态', reason: '原因（可选）', noProjects: '还没有项目。'},
-  overview: {title: '总览', machines: '已连入的电脑', noMachines: '还没有连入的电脑。', projects: '项目状态'},
+  overview: {title: '总览', machines: '已连入的电脑', noMachines: '还没有连入的电脑。', projects: '项目状态', calendar: '日历（28 天）', today: '今天', weekdays: '一 二 三 四 五 六 日', openProject: '打开项目'},
+  projectTargetDate: {label: '目标日期', clear: '清除'},
   attention: {needs_attention: '需要处理', blocked: '受阻', working: '推进中', done_unread: '完成未读', settled: '已收妥', unknown: '状态待核验'},
   progress: {
     deviceUnreachable: '暂时联系不上设备，等待重新连接',

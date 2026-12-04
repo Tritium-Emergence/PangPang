@@ -1,6 +1,7 @@
 import {test, expect} from '@playwright/test';
 import {login} from './_studio.mjs';
 import {project} from './_parity.mjs';
+test.afterEach(async ({page}) => { await page.unrouteAll({behavior: 'wait'}); });
 
 const target = 'a'.repeat(40);
 async function seed(page, eligible = true, pending = false) {

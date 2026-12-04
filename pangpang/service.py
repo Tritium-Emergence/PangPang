@@ -2220,6 +2220,9 @@ class Service:
     def set_project_status(self, project_id, body):
         return project_status.set_status(self, project_id, body)
 
+    def set_project_target_date(self, project_id, body):
+        return project_status.set_target_date(self, project_id, body)
+
     def _project_for_work(self, work):
         if not work or not work.get("project_id"):
             return None
