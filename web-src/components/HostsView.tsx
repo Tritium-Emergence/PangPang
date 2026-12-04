@@ -288,8 +288,32 @@ export function HostsView({store}: {store: Store}) {
   const [pairCode, setPairCode] = useState<string | null>(null);
   const [showSettings, setShowSettings] = useState(false);
   const [busy, setBusy] = useState<string | null>(null);
+  const candidates = (snap.hosts || []).filter((host) =>
+    deviceUpgradeEligible(host, snap.devices.find((device) => device.id === host.id), cloud.commit));
+  const upgrading = busy != null || snap.devices.some((device) => device.upgrade_pending);
+
+  async function upgradeAllDevices() {
+    if (upgrading || !candidates.length) return;
+    const target = String(cloud.commit || '');
+    if (!confirm(t('hosts.upgradeConfirmAll', {
+      names: candidates.map((host) => host.name || host.id).join('\n'), sha: target,
+    }))) return;
+    setBusy('devices');
+    try {
+      const result = await api<{results: {name: string; status: string}[]}>('devices/upgrade', {target_commit: target});
+      const summary = result.results.map((row) =>
+        row.name + '：' + t('hosts.batchResult.' + row.status)).join('；');
+      store.setNotice(summary || t('hosts.upgradeNone'));
+      await store.refresh();
+    } catch (error) {
+      store.setNotice(friendlyError(error));
+    } finally {
+      setBusy(null);
+    }
+  }
 
   async function upgradeCloud() {
+    if (upgrading) return;
     setBusy('cloud-plan');
     try {
       const plan = await api<{
@@ -320,6 +344,7 @@ export function HostsView({store}: {store: Store}) {
   }
 
   async function upgradeDevice(host: Host) {
+    if (upgrading) return;
     const target = String(cloud.commit || '');
     if (!/^[0-9a-f]{40}$/i.test(target)) {
       store.setNotice(t('hosts.upgradeNeedCommit'));
@@ -377,7 +402,7 @@ export function HostsView({store}: {store: Store}) {
             <button
               id="upgrade-cloud"
               className="rounded-lg border border-line px-2 py-1 text-xs"
-              disabled={busy != null}
+              disabled={upgrading}
               onClick={() => { void upgradeCloud(); }}
             >{t('hosts.upgradeCloud')}</button>
           ) : null}
@@ -392,6 +417,11 @@ export function HostsView({store}: {store: Store}) {
       </div>
 
       <h2 className="mt-6 text-sm font-semibold tracking-widest text-muted">{t('hosts.myComputers')}</h2>
+      <button id="upgrade-all-devices" type="button"
+        className="mt-2 rounded-lg border border-line px-3 py-1.5 text-sm disabled:opacity-50"
+        disabled={upgrading || !candidates.length} onClick={() => { void upgradeAllDevices(); }}>
+        {busy === 'devices' ? t('hosts.upgradingDevices') : t('hosts.upgradeAllDevices')}
+      </button>
       <div id="hosts" className="mt-2 space-y-3">
         {(snap.hosts || []).map((h) => {
           const device = (snap.devices || []).find((d) => d.id === h.id);
@@ -456,7 +486,7 @@ export function HostsView({store}: {store: Store}) {
                   {canUpgradeDevice ? (
                     <button
                       className="rounded-lg border border-line px-2 py-1 text-xs"
-                      disabled={busy != null}
+                      disabled={upgrading}
                       onClick={() => { void upgradeDevice(h); }}
                     >{t('hosts.upgradeDevice')}</button>
                   ) : null}

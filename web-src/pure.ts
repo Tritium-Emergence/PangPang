@@ -711,7 +711,7 @@ export function canUpgradeDevice(
     && !device?.revoked
     && device?.online === true
     && device?.source === 'git'
-    && Boolean(cloudCommit && cloudCommit !== 'unknown')
+    && Boolean(cloudCommit && /^[0-9a-f]{40}$/i.test(cloudCommit))
     && (commitsDiffer(cloudCommit, device?.commit) || !device?.commit || device?.commit === 'unknown');
 }
 
