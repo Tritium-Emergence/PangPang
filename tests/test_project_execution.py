@@ -214,6 +214,41 @@ class ProjectExecutionTests(unittest.TestCase):
         self.assertEqual(experience.search(self.app, 'bot-main', work, '不存在')['matching_count'], 0)
         self.assertEqual(len(experience.list_scope(self.app, 'project_id', project['id'])), 1)
 
+    def test_experience_view_scopes_reads_and_keeps_corrected_in_delivery(self):
+        project = self.project()
+        work, _, _ = self.start(project)
+        old = self.app.store.put('work', {'id': 'unrelated', 'owner_bot_id': 'bot-main',
+            'project_id': 'other', 'status': 'active'})
+        with self.app.store.atomic():
+            for index in range(1200):
+                experience.task(self.app, {'id': str(index), 'execution_id': 'unrelated-' + str(index),
+                    'work_id': old['id'], 'owner_bot_id': 'bot-main', 'status': 'succeeded'})
+        message = self.app.store.put('message', {'id': 'moved-delivery', 'work_id': old['id'],
+            'bot_id': 'bot-main', 'content': 'Corrected into this project'})
+        kept = experience.delivery(self.app, message)
+        self.app.store.put('routing_correction', {'id': 'correction-in',
+            'target_message_id': message['id'], 'new_work_id': work['id']})
+        with patch.object(self.app, '_all', wraps=self.app._all) as reads, \
+             patch.object(experience, 'current_work', wraps=experience.current_work) as resolved:
+            rows = experience.list_scope(self.app, 'project_id', project['id'])
+        self.assertEqual([row['id'] for row in rows], [kept['id']])
+        self.assertEqual(resolved.call_count, 1)
+        self.assertTrue(all(call.kwargs.get('work_id') == work['id']
+            for call in reads.call_args_list if call.args[0] == 'experience'))
+        self.assertEqual(experience.list_scope(self.app, 'work_id', work['id'])[0]['work_id'], work['id'])
+        target = work
+        for index in range(7):
+            target = self.app.store.put('work', {'id': 'linked-' + str(index), 'status': 'linked',
+                'owner_bot_id': 'bot-main', 'related_work_id': target['id']})
+        self.app.store.put('routing_correction', {'id': 'correction-in',
+            'target_message_id': message['id'], 'new_work_id': target['id']})
+        self.assertEqual([row['id'] for row in experience.list_scope(self.app, 'project_id', project['id'])],
+                         [kept['id']])
+        self.app.store.put('routing_correction', {'id': 'supersede',
+            'target_message_id': 'other-message', 'new_work_id': work['id'],
+            'superseded_message_ids': [message['id']]})
+        self.assertEqual(experience.list_scope(self.app, 'work_id', work['id']), [])
+
 
 class NativeUsageTests(unittest.TestCase):
     def test_codex_cumulative_replay_and_foreign_events(self):

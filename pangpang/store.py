@@ -447,6 +447,8 @@ class Store:
             # owner scan. Same shape as the other hot-query specs; IF NOT EXISTS.
             ("objects_source_work", "json_extract(data,'$.source_work_id'),created"),
             ("objects_owner_bot", "json_extract(data,'$.owner_bot_id'),created"),
+            ("objects_project", "json_extract(data,'$.project_id'),created"),
+            ("objects_related_work", "json_extract(data,'$.related_work_id'),created"),
         ]
         for name, cols in specs:
             self.db.execute("CREATE INDEX IF NOT EXISTS %s ON objects(kind,%s)" % (name, cols))

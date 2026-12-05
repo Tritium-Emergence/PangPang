@@ -42,6 +42,17 @@ test('project execution form fits narrow screens and Lean remains optional', asy
     const rect = await dialog.boundingBox();
     expect(rect.x).toBeGreaterThanOrEqual(0);
     expect(rect.x + rect.width).toBeLessThanOrEqual(width);
+    // The dialog clips a long form until scrolled; the underlying chat footer
+    // must neither cover nor intercept its final controls at narrow widths.
+    const lean = dialog.getByLabel('启用 Lean 形式化能力（可选）', {exact:false});
+    await lean.check();
+    await expect(lean).toBeChecked();
+    await lean.uncheck();
+    const cancel = dialog.getByRole('button', {name:'取消',exact:true});
+    await cancel.click({trial:true});
+    const bottom = await cancel.boundingBox();
+    expect(bottom.y).toBeGreaterThanOrEqual(0);
+    expect(bottom.y + bottom.height).toBeLessThanOrEqual(844);
     if (width === 390) await page.screenshot({path:info.outputPath('execution-form-mobile.png'), fullPage:true});
   }
   await dialog.getByRole('button', {name:'取消',exact:true}).click();

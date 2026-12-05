@@ -117,8 +117,42 @@ def current_work(service, row):
 
 
 def list_scope(service, field, key):
+    # Locate source Works before reading outcomes. A busy unrelated project must
+    # not make every details view deserialize its entire experience history.
+    # Include linked Works and corrected-in deliveries without moving the raw
+    # facts; current_work remains the authority for their effective attribution.
+    from .usage import _optional
+    work_ids = ({row["id"] for row in service._all("work", project_id=key)}
+                if field == "project_id" else {key})
+    frontier = work_ids.copy()
+    for _ in range(7):  # current_work examines at most eight Works, including target
+        incoming = set()
+        ordered = sorted(frontier)
+        for start in range(0, len(ordered), 200):
+            incoming.update(row["id"] for row in service._all("work",
+                status="linked", related_work_id=ordered[start:start + 200]))
+        frontier = incoming - work_ids
+        if not frontier:
+            break
+        work_ids.update(frontier)
+    candidates = {}
+    for work_id in sorted(work_ids):
+        for row in service._all("experience", work_id=work_id):
+            candidates[row["id"]] = row
+        before = None
+        while True:
+            corrections = service.store.routing_corrections_into(work_id, before=before, limit=1000)
+            for _, correction, _, _ in corrections:
+                source_id = correction.get("target_message_id")
+                row = _optional(service.store, "experience",
+                    "experience-" + digest(["delivery", source_id])[:32])
+                if row:
+                    candidates[row["id"]] = row
+            if len(corrections) < 1000:
+                break
+            before = corrections[-1][1]["id"]
     rows = []
-    for row in service._all("experience"):
+    for row in candidates.values():
         work = current_work(service, row)
         if work and (work.get("project_id") if field == "project_id" else work["id"]) == key:
             rows.append(dict(row, work_id=work["id"], project_id=work.get("project_id")))
