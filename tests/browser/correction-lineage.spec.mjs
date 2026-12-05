@@ -7,7 +7,7 @@
 // HTTP/browser layer (not just the Python classifier unit test). Driven entirely
 // through the normal browser send path against deterministic fixture routing.
 import {test, expect} from '@playwright/test';
-import {login, selectBot, snapshot, waitQuiet, gotoWork, BOT} from './_studio.mjs';
+import {login, selectBot, snapshot, waitQuiet, BOT} from './_studio.mjs';
 
 async function send(page, text) {
   await page.getByRole('textbox').fill(text);
@@ -39,13 +39,10 @@ test('a correction re-attributes to the target Work (append-only; raw message un
   expect(workA && workB).toBeTruthy();
   expect(workA.id).not.toBe(workB.id);
 
-  // 2) The user continues Work A and moves the previous message with it.
-  await gotoWork(page);
-  await page.getByRole('button',{name:'按工作',exact:true}).click();
-  await page.getByLabel('工作类型',{exact:true}).selectOption('work');
-  const goal = page.locator('#work-grid .wc-row-name > button', {hasText: '阿里估值怎么样'});
-  await goal.click();
-  await page.locator('#work-calendar-detail').getByRole('button', {name:'继续此 Work',exact:true}).click();
+  // 2) The user continues Work A and moves the previous message with it. A plain
+  // conversation Work is continued from chat, not the calendar (#106): the reply
+  // control under its first assistant answer binds the composer to that exact Work.
+  await page.getByTestId('msg-reply').first().click();
   await expect(page.getByTestId('continue-target')).toContainText('阿里估值');
   await page.getByTestId('move-previous-message').check();
   const [resp] = await Promise.all([

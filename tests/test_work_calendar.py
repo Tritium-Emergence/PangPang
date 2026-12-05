@@ -67,9 +67,49 @@ class WorkCalendarTests(fixtures.CalendarFixture):
             self.read(snapshot='expired')
         self.assertEqual(caught.exception.code,'work_calendar_expired')
 
+    def test_chat_work_trees_never_enter_calendar_scope(self):
+        stamp = datetime.fromisoformat('2026-12-05T08:00:00+08:00').timestamp()
+        self.app.store.put('project', {'id': 'scope-project', 'title': 'Scope'})
+        r = self.app.create_routine('bot-main', {'instruction': 'cycle', 'schedule': {'type': 'interval', 'minutes': 65}})
+        for wid, parent, extra in [
+            ('chat', None, {'kind': 'conversation'}),
+            ('chat-child', 'chat', {'kind': 'delegated'}),
+            ('legacy', None, {}),
+            ('proj-work', None, {'kind': 'conversation', 'project_id': 'scope-project'}),
+            ('proj-child', 'proj-work', {'kind': 'delegated'}),
+            ('routine-work', None, {'kind': 'routine', 'routine_id': r['id'], 'scheduled_for': stamp}),
+        ]:
+            self.app.store.put('work', {'id': wid, 'owner_bot_id': 'bot-main', 'status': 'active',
+                                        'parent_work_id': parent, 'created': stamp, **extra})
+        self.app.store.put('task', {'id': 'chat-task', 'work_id': 'chat', 'status': 'awaiting_approval'})
+        self.app.store.put('notification', {'id': 'chat-note', 'work_id': 'chat', 'kind': 'result', 'read': False})
+        self.app.store.put('task', {'id': 'proj-task', 'work_id': 'proj-work', 'status': 'awaiting_approval'})
+        excluded = {'work:chat', 'work:chat-child', 'work:legacy'}
+        view = self.read()
+        self.assertTrue(excluded.isdisjoint({row.get('detail_key') for row in view['items']}))
+        works = self.read(snapshot=view['snapshot'], mode='roots', type='work', limit=500)
+        listed = {row['key'] for row in works['items']}
+        self.assertTrue(excluded.isdisjoint(listed))
+        self.assertIn('work:proj-work', listed)
+        self.assertIn('work:proj-child', listed)
+        self.assertIn('work:routine-work', listed)
+        mine = self.read(snapshot=view['snapshot'], mode='focus', focus='mine')
+        self.assertTrue(excluded.isdisjoint({row['key'] for row in mine['items']}))
+        self.assertEqual(mine['summary']['mine']['work_count'], 1)
+        unread = self.read(snapshot=view['snapshot'], mode='focus', focus='unread')
+        self.assertTrue(excluded.isdisjoint({row['key'] for row in unread['items']}))
+        children = self.read(snapshot=view['snapshot'], mode='children', key='work:proj-work')
+        self.assertEqual([row['key'] for row in children['items']], ['work:proj-child'])
+        self.assertEqual(children['items'][0]['root_work_id'], 'proj-work')
+        with self.assertRaises(Fault) as caught:
+            self.read(snapshot=view['snapshot'], mode='detail', key='work:chat')
+        self.assertEqual(caught.exception.status, 404)
+
     def test_root_counts_not_tasks_or_children_and_history_is_explicit(self):
-        for wid,parent in [('parent',None),('a','parent'),('b','parent')]:
-            self.app.store.put('work',{'id':wid,'owner_bot_id':'bot-main','status':'active','parent_work_id':parent})
+        self.app.store.put('project', {'id': 'scope', 'title': 'Scope'})
+        for wid, parent, project in [('parent', None, 'scope'), ('a', 'parent', None), ('b', 'parent', None)]:
+            self.app.store.put('work', {'id': wid, 'owner_bot_id': 'bot-main', 'status': 'active',
+                                        'parent_work_id': parent, 'project_id': project})
         for wid in ['a','b']:
             self.app.store.put('task',{'id':'t'+wid,'work_id':wid,'status':'awaiting_approval'})
         view=self.read(mode='focus',focus='mine')
@@ -103,7 +143,8 @@ class WorkCalendarTests(fixtures.CalendarFixture):
 
     def test_cross_midnight_continuations_and_canonical_detail_keep_one_execution(self):
         start=datetime.fromisoformat('2026-12-05T23:55:00+08:00').timestamp()
-        self.app.store.put('work',{'id':'overnight','owner_bot_id':'bot-main','status':'delivered','created':start})
+        self.app.store.put('project',{'id':'night-project','title':'Night'})
+        self.app.store.put('work',{'id':'overnight','owner_bot_id':'bot-main','status':'delivered','created':start,'project_id':'night-project'})
         self.app.store.put('task',{'id':'overnight-task','work_id':'overnight','status':'succeeded','started':start,'ended':start+30*60})
         view=self.read()
         rows=[r for r in view['items'] if r.get('detail_key')=='work:overnight']
@@ -137,7 +178,8 @@ class WorkCalendarTests(fixtures.CalendarFixture):
 
     def test_overnight_running_fact_survives_an_independent_approval(self):
         start=datetime.fromisoformat('2026-12-05T23:55:00+08:00').timestamp()
-        self.app.store.put('work',{'id':'mixed','owner_bot_id':'bot-main','status':'active','created':start})
+        self.app.store.put('project',{'id':'mixed-project','title':'Mixed'})
+        self.app.store.put('work',{'id':'mixed','owner_bot_id':'bot-main','status':'active','created':start,'project_id':'mixed-project'})
         self.app.store.put('task',{'id':'running','work_id':'mixed','status':'running','started':start})
         self.app.store.put('task',{'id':'approve','work_id':'mixed','status':'awaiting_approval'})
         with patch('pangpang.work_calendar.time.time',return_value=start+1200):
