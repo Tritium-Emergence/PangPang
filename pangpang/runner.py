@@ -678,6 +678,19 @@ def executor_argv(spec, prompt, *, resume=False):
     session_protocol is refused rather than falling through to closed stdin.
     """
     raw = [part for part in (spec.get("argv") or [])]
+    if spec.get("deadline_at") is not None and time.time() >= spec["deadline_at"]:
+        raise ValueError("project_deadline_exceeded")
+    if spec.get("knowledge_connections"):
+        if spec.get("stdin_protocol") != CODEX_APP_SERVER:
+            raise ValueError("knowledge_executor_unsupported")
+        for connection in spec["knowledge_connections"]:
+            name = "pp_" + hashlib.sha256(connection["id"].encode()).hexdigest()[:20]
+            prefix = "mcp_servers." + name + "."
+            raw += ["-c", prefix + "url=" + json.dumps(connection["url"], ensure_ascii=False),
+                    "-c", prefix + "required=true", "-c", prefix + "enabled=true",
+                    "-c", prefix + "startup_timeout_sec=15"]
+            if connection.get("bearer_token_env"):
+                raw += ["-c", prefix + "bearer_token_env_var=" + json.dumps(connection["bearer_token_env"])]
     session_protocol = spec.get("session_protocol")
     if session_protocol is not None:
         if spec.get("stdin_protocol") or spec.get("resume_protocol"):
@@ -722,7 +735,7 @@ def executor_argv(spec, prompt, *, resume=False):
         raise ValueError("resume_protocol_unsupported:" + str(resume_protocol))
     # Scan stored tokens before {prompt} is replaced, so the prompt text is
     # not parsed as a flag or as the `run` subcommand.
-    launched = opencode_run_argv(raw)
+    launched, _ = opencode_usage_argv(opencode_run_argv(raw))
     return codex_exec_json_argv([
         part.replace("{prompt}", prompt) if isinstance(part, str) else part
         for part in launched])
@@ -1124,6 +1137,119 @@ _CLAUDE_ERROR_SUBTYPES = frozenset({
 _CLAUDE_RESULT_ERROR = "claude_result_error"
 
 
+def _usage_counts(raw):
+    """Bounded numeric projection. Never put arbitrary provider text in receipts."""
+    if not isinstance(raw, dict):
+        return {}
+    keys = {"input_tokens", "output_tokens", "cache_read_input_tokens", "cache_creation_input_tokens",
+            "inputTokens", "outputTokens", "cachedInputTokens", "reasoningOutputTokens", "totalTokens",
+            "input", "output", "reasoning", "total", "total_tokens"}
+    return {k: v for k, v in raw.items() if k in keys and type(v) is int and 0 <= v <= 10**15}
+
+
+def _usage_snapshot(state, raw, dialect, *, complete=False):
+    counts = _usage_counts(raw)
+    if not counts:
+        return
+    state["usage"] = counts
+    state["usage_dialect"] = dialect
+    state["usage_coverage"] = "complete" if complete else "partial"
+    state["usage_semantics"] = "inclusive_snapshot"
+
+
+def _claude_usage(state, event):
+    # result.usage is the native result snapshot, not a delta. Never add it
+    # to assistant.usage or modelUsage (which can include the same subcalls).
+    session = event.get("session_id")
+    if not isinstance(session, str) or not session:
+        return
+    if state.get("usage_session_id", session) != session:
+        return
+    state["usage_session_id"] = session
+    counts = _usage_counts(event.get("usage"))
+    if not counts:
+        return
+    previous = state.get("usage")
+    # Multiple result snapshots may have version-dependent accumulation scope.
+    # Keep a known lower bound and disclose partial coverage instead of summing.
+    if previous and counts != previous:
+        counts = {k: max(v, previous.get(k, 0)) for k, v in counts.items()}
+        state["usage_multiple_results"] = True
+    _usage_snapshot(state, counts, "claude", complete=not state.get("usage_multiple_results"))
+    models = event.get("modelUsage")
+    if isinstance(models, dict):
+        state["usage_models"] = [key[:200] for key in list(models)[:16] if isinstance(key, str)]
+
+
+def opencode_usage_argv(argv):
+    """Opt into native JSON only for a recognized noninteractive OpenCode run."""
+    if not argv or not _opencode_family_basename(argv[0]):
+        return list(argv), None
+    index = 1
+    while index < len(argv):
+        token = argv[index]
+        if token == "run":
+            break
+        if token == "--" or not token.startswith("-"):
+            return list(argv), None
+        name, equals, _ = token.partition("=")
+        if equals or name in _OPENCODE_BOOL_FLAGS:
+            index += 1
+        elif name in _OPENCODE_VALUE_FLAGS:
+            index += 2
+        else:
+            return list(argv), None
+    else:
+        return list(argv), None
+    for i, value in enumerate(argv):
+        if value == "--format":
+            return list(argv), "opencode-json" if argv[i + 1:i + 2] == ["json"] else None
+        if value.startswith("--format="):
+            return list(argv), "opencode-json" if value == "--format=json" else None
+    return list(argv) + ["--format", "json"], "opencode-json"
+
+
+def apply_opencode_usage(state, event):
+    if not isinstance(event, dict):
+        return
+    part = event.get("part")
+    if not isinstance(part, dict):
+        return
+    if event.get("type") == "text" and isinstance(part.get("text"), str):
+        state["result_text"] = ((state.get("result_text") or "") + part["text"])[-65536:]
+    if event.get("type") != "step_finish":
+        return
+    key, session = part.get("id"), part.get("sessionID")
+    if not isinstance(key, str) or not isinstance(session, str) or not key or not session:
+        return
+    if state.get("usage_session_id", session) != session:
+        return
+    state["usage_session_id"] = session
+    seen = state.setdefault("usage_steps", set())
+    if key in seen:
+        return
+    if len(seen) >= 10000:
+        state["usage_incomplete"] = True
+        return
+    seen.add(key)
+    raw = _usage_counts(part.get("tokens"))
+    total = raw.get("total")
+    if total is None:
+        state["usage_incomplete"] = True
+        return
+    old = (state.get("usage") or {}).get("total_tokens", 0)
+    _usage_snapshot(state, {"total_tokens": old + total}, "opencode",
+                    complete=not state.get("usage_incomplete"))
+    state["usage_semantics"] = "deduplicated_step_deltas"
+
+
+def usage_receipt(state, *, finalized):
+    result = {key: state[key] for key in ("usage", "usage_dialect", "usage_semantics", "usage_models") if key in state}
+    result["usage_coverage"] = (state.get("usage_coverage", "unknown") if finalized
+                                and not state.get("usage_incomplete") else "partial" if result else "unknown")
+    return result
+
+
 def apply_stream_event(state, event):
     """Fold one stdout event into the running extraction.
 
@@ -1151,6 +1277,7 @@ def apply_stream_event(state, event):
         return
     if kind != "result":
         return
+    _claude_usage(state, event)
     # A later user frame belongs to a turn after this event. The session
     # compares this counter with the seq it wrote at.
     state["result_seq"] = state.get("result_seq", 0) + 1
@@ -1596,6 +1723,16 @@ def apply_codex_event(state, event):
                          owner=params.get("threadId", _CODEX_NO_OWNER))
     elif method == "turn/completed":
         _codex_note_completed(state, params, params.get("turn"))
+    elif method == "thread/tokenUsage/updated":
+        # total is cumulative for THIS thread; last is a subset. Replays and
+        # late events for other threads/turns must never increment the bill.
+        if (params.get("threadId") == state.get("thread_id") and state.get("thread_id")
+                and params.get("turnId") == state.get("turn_id") and state.get("turn_id")):
+            total = (params.get("tokenUsage") or {}).get("total") if isinstance(params.get("tokenUsage"), dict) else None
+            counts = _usage_counts(total)
+            previous = (state.get("usage") or {}).get("totalTokens", -1)
+            if counts.get("totalTokens", -1) >= previous:
+                _usage_snapshot(state, counts, "codex", complete=True)
     elif method in {"item/completed", "item/started"}:
         item = params.get("item")
         if not isinstance(item, dict):
@@ -3143,8 +3280,11 @@ def supervise(directory):
     acquired, proc, job = [], None, None
     pgroup = False
     session = reader = stderr_reader = None
+    stream_state, stream_lock = {}, threading.Lock()
     confirmed = True
     try:
+        if spec.get("deadline_at") is not None and time.time() >= spec["deadline_at"]:
+            raise ValueError("project_deadline_exceeded")
         # A pinned binary or guard that does not match its catalog digest never starts.
         _enforce_pinned_digests(spec)
         # Decide the supervision BEFORE any side effect (resource acquire, CLI
@@ -3226,6 +3366,30 @@ def supervise(directory):
                     env[name] = value
                     injected.append(value)
             finally: vault.close()
+        for connection in spec.get("knowledge_connections", []):
+            env_key = connection.get("bearer_token_env")
+            if env_key and not env.get(env_key):
+                raise ValueError("knowledge_credential_unavailable")
+            if env_key and env[env_key] not in injected:
+                injected.append(env[env_key])
+        if spec.get("knowledge_connections"):
+            receipt["knowledge"] = {"status": "passed_to_native_required_mcp",
+                "connection_ids": [c["id"] for c in spec["knowledge_connections"]],
+                "content_isolation": "native_and_remote_service_permissions; not an OS sandbox"}
+        if spec.get("lean_enabled"):
+            lean = shutil.which("lean", path=env.get("PATH", ""))
+            receipt["lean"] = {"selected": True, "availability": "unavailable", "proof_status": "not_assessed"}
+            if lean:
+                try:
+                    checked_lean = subprocess.run([lean, "--version"], cwd=cwd, env=env,
+                        capture_output=True, timeout=5, text=True, encoding="utf-8", errors="replace")
+                    toolchain = checked_lean.stdout.strip()
+                    for secret in injected:
+                        toolchain = toolchain.replace(secret, "[redacted]")
+                    receipt["lean"].update(availability="available" if checked_lean.returncode == 0 else "unavailable",
+                                           toolchain=toolchain[:300])
+                except (OSError, subprocess.TimeoutExpired):
+                    receipt["lean"]["availability"] = "unconfirmed"
         truncated = [False]
         # Seq survives a resume relaunch so a later turn does not reuse line 1.
         narration_seq = [0]
@@ -3238,6 +3402,7 @@ def supervise(directory):
             # speaks to the CLI.
             cli_argv = executor_argv(spec, turn_text, resume=continuing)
             session_protocol = stdin_session_protocol(spec, cli_argv)
+            cli_argv, usage_protocol = opencode_usage_argv(cli_argv) if not session_protocol else (cli_argv, None)
             argv = list(cli_argv)
             scope_unit = None
             if os.name == "nt":
@@ -3327,8 +3492,11 @@ def supervise(directory):
                             event = _json_object(line)
                             if event is None:
                                 continue
-                            apply_stdin_event(session_protocol, stream_state, event)
-                            narration.feed(session_protocol, event)
+                            if usage_protocol == "opencode-json":
+                                apply_opencode_usage(stream_state, event)
+                            else:
+                                apply_stdin_event(session_protocol, stream_state, event)
+                                narration.feed(session_protocol, event)
                     # Disk write stays outside the session lock. An open ACP
                     # paragraph is not in take(), so a cancel drops it.
                     publish_executor_prose(directory, narration, injected, narration_seq)
@@ -3355,7 +3523,7 @@ def supervise(directory):
                                 _, lines = _consume_stream_lines(pending, b"", final=True)
                                 fold(lines)
                             break
-            reader = threading.Thread(target=drain, args=(proc.stdout, bool(session_protocol)), daemon=True)
+            reader = threading.Thread(target=drain, args=(proc.stdout, bool(session_protocol or usage_protocol)), daemon=True)
             reader.start()
             stderr_reader = None
             if session_protocol and proc.stderr is not None:
@@ -3391,7 +3559,8 @@ def supervise(directory):
             while not exited():
                 if (directory / "cancel").exists():
                     cancelled = True
-                timed_out = time.time() - receipt["started"] > spec.get("timeout_s", 3600)
+                timed_out = (time.time() - receipt["started"] > spec.get("timeout_s", 3600)
+                             or (spec.get("deadline_at") is not None and time.time() >= spec["deadline_at"]))
                 # POSIX cancel: SIGINT, then SIGTERM, then the existing hard kill
                 # below this loop. Windows has no CREATE_NEW_PROCESS_GROUP on the
                 # child, so CTRL_BREAK_EVENT has no group to land on; cancel there
@@ -3665,6 +3834,13 @@ def supervise(directory):
                 receipt["acp_pending"] = pending
             if isinstance(result_text, str):
                 receipt["result_text"] = result_text[-65536:]
+        elif usage_protocol == "opencode-json":
+            with stream_lock:
+                result_text = stream_state.get("result_text")
+            if isinstance(result_text, str):
+                for secret in injected:
+                    result_text = result_text.replace(secret, "[redacted]")
+                receipt["result_text"] = result_text[-65536:]
         elif session is not None:
             with stream_lock:
                 confirmed_ids = set(stream_state["confirmed"])
@@ -3785,6 +3961,8 @@ def supervise(directory):
             receipt["termination_evidence"] = "pgroup-empty"
         if not confirmed:
             receipt["status"] = "unknown"
+        with stream_lock:
+            receipt.update(usage_receipt(stream_state, finalized=reader is not None and not reader.is_alive()))
         write_json(directory / "receipt.json", receipt)
 
 

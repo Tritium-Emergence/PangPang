@@ -63,6 +63,11 @@ class LocalRoutingTests(unittest.TestCase):
         self.assertEqual(routing["route_source"], "local_model")
         self.assertEqual(routing["work_id"], work)
         self.assertEqual(routing["route_quality"], "confident")
+        from pangpang import usage
+        measured = usage.totals(self.app, "service:routing")
+        self.assertEqual(measured["events"], 1)
+        self.assertEqual(measured["unknown_events"], 1)
+        self.assertEqual(measured["in_flight"], 0)
 
     def test_candidate_choice_maps_to_recent_work(self):
         first = self._seed("写周报", "lr-b1")

@@ -7,6 +7,7 @@ import {api} from '../api';
 import {orderBots} from '../pure';
 import {PROJECT_STATUS_LABEL_KEY, displayProjectStatus, sidebarProjects} from '../projectStatus';
 import mark from '../mark.png';
+import {ExecutionOptions, executionDefaults} from './ExecutionOptions';
 
 function friendlyError(e: unknown): string {
   return e instanceof Error ? e.message : String(e);
@@ -151,10 +152,12 @@ function ProjectDialog({store, onClose, onCreated}: {store: StoreType; onClose: 
   const [goal, setGoal] = useState('');
   const [members, setMembers] = useState<string[]>(() => store.selected ? [store.selected] : []);
   const [lead, setLead] = useState(() => store.selected || partners[0]?.id || '');
+  const [execution, setExecution] = useState(executionDefaults);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
 
   const toggle = (id: string) => {
+    if (members.includes(id)) setExecution((current) => ({...current, collaborators: current.collaborators.filter((c) => c.bot_id !== id)}));
     setMembers((prev) => {
       const next = prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id];
       if (next.length === 1) setLead(next[0]);
@@ -175,6 +178,7 @@ function ProjectDialog({store, onClose, onCreated}: {store: StoreType; onClose: 
           const saved = await api<Project>('projects', {
             title: title.trim(), goal: goal.trim() || title.trim(),
             member_bot_ids: members, lead_bot_id: leadId,
+            execution,
           });
           await store.refresh();
           onCreated(saved.id);
@@ -200,6 +204,7 @@ function ProjectDialog({store, onClose, onCreated}: {store: StoreType; onClose: 
             {members.map((id) => <option key={id} value={id}>{partners.find((b) => b.id === id)?.name || id}</option>)}
           </select>
         </label>
+        <ExecutionOptions value={execution} onChange={setExecution} bots={partners.filter((b) => members.includes(b.id))} installations={snap.installations || []} />
         {error ? <p role="alert" className="mt-2 text-xs text-warn">{error}</p>: null}
         <div className="mt-4 flex justify-end gap-2">
           <button type="button" className="rounded-lg border border-line px-3 py-1.5 text-sm" onClick={onClose}>{t('nav.cancel')}</button>

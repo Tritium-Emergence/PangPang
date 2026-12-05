@@ -354,6 +354,15 @@ def serve(service, token, host="127.0.0.1", port=8790, origin=None):
                     self.respond(project_hosts(list(service.execution.hosts.values()))); return
                 if parts == ["projects"]:
                     self.respond(service.store.find("project")); return
+                if parts == ["knowledge-connections"]:
+                    self.respond(service._all("knowledge_connection")); return
+                if parts == ["execution-options"]:
+                    from .project_execution import TEMPLATES
+                    self.respond({"templates": [{"id": k, **v} for k, v in TEMPLATES.items()],
+                                  "knowledge_connections": service._all("knowledge_connection")}); return
+                if len(parts) == 3 and parts[0] in {"projects", "works"} and parts[2] == "execution":
+                    from .project_execution import view as execution_view
+                    self.respond(execution_view(service, parts[0], parts[1], offset=int(query.get("offset", [0])[0]))); return
                 if parts == ["calendar-events"]:
                     self.respond(service.calendar_events()); return
                 if parts == ["work-calendar"]:
@@ -625,6 +634,9 @@ def serve(service, token, host="127.0.0.1", port=8790, origin=None):
                         return service.create_bot(body)
                     if parts == ["projects"]:
                         return service.create_project(body.get("bot_id") or body.get("lead_bot_id"), body)
+                    if parts == ["knowledge-connections"] or len(parts) == 2 and parts[0] == "knowledge-connections":
+                        from .knowledge import save as save_knowledge_connection
+                        return save_knowledge_connection(service, body, parts[1] if len(parts) == 2 else None)
                     if parts == ["calendar-events"]:
                         return service.save_calendar_event(body)
                     if parts == ["routines"]:

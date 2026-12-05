@@ -833,6 +833,9 @@ class Execution:
                 validate_profile_env(e["env"])
             if "extra_argv" in e:
                 validate_extra_argv(e.get("adapter"), e["extra_argv"])
+            if "knowledge_bindings" in e:
+                from .knowledge import validate_bindings
+                validate_bindings(e["knowledge_bindings"])
             # executor capacity is expressed by the generic
             # max_concurrency, not a product-level qwen resource special-case. A
             # real external device lock may still be configured via resource_keys,
@@ -994,6 +997,15 @@ class Execution:
                 "secret_refs": e.get("secret_refs", {}),
                 "vault_path": str(self.data / "vault") if h["transport"] == "local" else None,
                 "resources": [self.resources[k] for k in e.get("resource_keys", [])]}
+        if task.get("deadline_at") is not None:
+            spec["deadline_at"] = task["deadline_at"]
+        if task.get("knowledge_connections"):
+            from .knowledge import binding_allowed
+            if any(not binding_allowed(e, connection) for connection in task["knowledge_connections"]):
+                raise Fault("knowledge_binding_not_approved", 403)
+            spec["knowledge_connections"] = task["knowledge_connections"]
+        if task.get("lean_enabled"):
+            spec["lean_enabled"] = True
         pins = pinned_digests(e)
         if pins:
             spec["pinned_digests"] = pins

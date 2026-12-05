@@ -248,7 +248,9 @@ class PiModel:
                 if event["stop"] in {"error", "aborted", "length"}:
                     log.warning("model failed (verify) stop=%s %s detail=%s",
                                 event["stop"], _usage_brief(event.get("usage")), _safe_detail(event.get("errorMessage")))
-                    raise Fault(_model_error_code(event.get("errorMessage")))
+                    error = Fault(_model_error_code(event.get("errorMessage")))
+                    error.usage = event.get("usage")
+                    raise error
                 result.update(message=event["message"], usage=event["usage"])
             return {}
         # cancelled lets a caller abandon a one-shot completion without orphaning
@@ -314,6 +316,10 @@ class PiModel:
                 state["turn"] = _put_turn(store, t)
                 return {"history": runtime.model_history(t), "final_round": final_round}
             if event["type"] == "model_begin":
+                from . import usage as metering
+                from . import project_execution
+                project_execution.turn_budget(runtime.service, t)
+                state["usage_event_id"] = metering.begin_call(runtime.service, t, profile)
                 log.debug("model call turn=%s model=%s max_tokens=%s tools=%s",
                           t.get("id"), profile.get("model"), profile.get("output_tokens", 8192),
                           len(runtime.tools_for(t)))
@@ -322,6 +328,13 @@ class PiModel:
                 # acquired for a model call — a busy executor cannot freeze it.
                 return {}
             if event["type"] == "assistant":
+                # Failed/truncated/cancelled calls still consumed provider usage.
+                # Capture before any outcome/permission/response validation exits.
+                from . import usage as metering
+                usage_id = state.pop("usage_event_id", None)
+                if usage_id:
+                    metering.finish_call(runtime.service, usage_id, event.get("usage"),
+                        error=event["stop"] if event["stop"] in {"error", "aborted", "length"} else None)
                 if event["stop"] in {"error", "aborted"}:
                     log.warning("model failed stop=%s %s detail=%s",
                                 event["stop"], _usage_brief(event.get("usage")), _safe_detail(event.get("errorMessage")))
@@ -390,6 +403,10 @@ class PiModel:
             else:
                 raise Fault("model_empty_response")
         finally:
+            usage_id = state.pop("usage_event_id", None)
+            if usage_id:
+                from . import usage as metering
+                metering.finish_call(runtime.service, usage_id, error="model_call_unconfirmed")
             release(uncertain=True)
             # Mark the live-delta buffer done AFTER the terminal persistence above
             # (finish_turn / done / raise) so a streaming client's follow-up refresh

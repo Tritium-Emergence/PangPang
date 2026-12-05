@@ -140,6 +140,9 @@ def execution_manifest(config, installation_id):
                  or len(str(cwd_raw)) > 4096)
     manifest = {"command": command, "cwd": str(cwd_raw)[:4096],
                 "allowed_roots": roots, "credential_ids": credential_ids}
+    if installation.get("knowledge_bindings"):
+        from .knowledge import validate_bindings
+        manifest["knowledge_bindings"] = validate_bindings(installation["knowledge_bindings"])
     if truncated:
         manifest["truncated"] = True
     return manifest
@@ -175,6 +178,12 @@ def sanitize_manifest(value):
         cwd = ""
         truncated = True
     result = {"command": command, "cwd": cwd, "allowed_roots": roots, "credential_ids": list(ids)}
+    if "knowledge_bindings" in value:
+        from .knowledge import validate_bindings
+        try:
+            result["knowledge_bindings"] = validate_bindings(value["knowledge_bindings"])
+        except Fault:
+            truncated = True
     if truncated:
         result["truncated"] = True
     return result
@@ -368,7 +377,7 @@ class Connector:
             # device installation defaults).
             task = dict(task)
             for k in ("cwd", "timeout_s", "access_mode", "attempt_uuid", "resource_keys", "workspace_key",
-                      "supervision_floor", "required_outputs"):
+                      "supervision_floor", "required_outputs", "deadline_at", "knowledge_connections", "lean_enabled"):
                 if contract.get(k) is not None:
                     task[k] = contract[k]
             task["contract_version"] = contract.get("contract_version")
@@ -390,6 +399,9 @@ class Connector:
                             advice=self.execution.unknown_adapters[task["installation_id"]]["advice"])
             if installation.get("enabled") is not True:
                 raise Fault("local_installation_disabled")
+            from .knowledge import binding_allowed
+            if any(not binding_allowed(installation, binding) for binding in task.get("knowledge_connections", [])):
+                raise Fault("knowledge_binding_not_approved", 403)
             live_policy = policy_digest(self.config, installation["id"])
             live_policy_legacy = policy_digest(self.config, installation["id"], strip_scheduling=False)
             if task.get("policy_digest") not in (live_policy, live_policy_legacy):

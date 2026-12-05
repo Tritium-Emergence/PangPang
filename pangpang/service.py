@@ -32,6 +32,9 @@ from .vault import secure_directory
 from . import project_room
 from . import project_status
 from . import calendar_events
+from . import project_execution
+from . import experience
+from . import knowledge
 from .logs import get_logger
 from .env_compat import env_value
 from . import dreaming
@@ -148,6 +151,7 @@ def supervision_ok(supervision, deployment_level):
 # 路由拒绝原因 → 给模型的稳定业务级错误。暴露"业务事实"（可据此 replan），
 # 绝不暴露 probe/stale/ttl 等实现中间态。
 ROUTE_ERROR = {
+    "knowledge_connection_unavailable": "knowledge_connection_not_authorized",
     "files_on_other_host": "artifact_location_conflict",
     "bot_policy": "executor_not_authorized",
     "host_constraint": "requested_executor_not_available",
@@ -916,6 +920,8 @@ class Service:
     def recover(self):
         active_task_ids = []
         with self.store.atomic():
+            from . import usage as metering
+            metering.recover(self)
             # Collect active tasks INSIDE the txn but do not touch them here: a
             # receipt reconcile needs execution.poll (device I/O), which iron rule B
             # forbids inside a store transaction. Handle them after commit.
@@ -1407,7 +1413,8 @@ class Service:
         is the restriction set stored on the task.
         """
         authority = self._request_authority(work, root_request_id, authorization)
-        return dict(work, **authority), authority
+        settings = project_execution.policy(self, work, root_request_id, freeze=bool(root_request_id))
+        return dict(work, execution_policy=settings, **authority), authority
 
     # --- four-layer budgets ------------------------
     # All counters live on the RootRequest and are monotonic (never decrement, so
@@ -1805,6 +1812,11 @@ class Service:
             root_id = self._new_root("operator", trigger.get("work_id", work_id))["id"]
             trigger["root_request_id"] = root_id
             self.store.put("message", trigger)
+        settings = project_execution.policy(self, work, root_id, freeze=True)
+        limit_error = project_execution.denied(self, settings)
+        if limit_error:
+            self._block_acceptance_failure(work, error=limit_error, summary=limit_error)
+            return None
         if queued:
             queued["message_ids"] = list(dict.fromkeys(queued.get("message_ids", []) + msg_ids))
             queued["priority"] = min(queued.get("priority", 2), priority)
@@ -2215,6 +2227,7 @@ class Service:
                    "member_bot_ids": member_ids,
                    "title": text(body.get("title"), 200),
                    "goal": text(body.get("goal", body.get("title")), 4000)}
+        project["execution"] = project_execution.normalize(self, body.get("execution", {}), lead, member_ids)
         if parent_id is not None:
             project["parent_id"] = parent_id
         return self.store.put("project", project)
@@ -2792,22 +2805,32 @@ class Service:
         state = {"cancelled": False}
         box = {}
         def run():
+            from . import usage as metering
+            usage_id = None
             try:
                 if state["cancelled"]:
                     return
                 model = PiModel(self)
                 model._slot_timeout = self.LOCAL_ROUTING_TIMEOUT_S
+                usage_id = metering.begin_routing(self, profile)
                 message, _usage = model.complete(
                     profile, [{"role": "user", "content": prompt}], [],
                     cancelled=lambda: state["cancelled"])
+                metering.finish_call(self, usage_id, _usage)
                 box["acquired"] = True
                 box["text"] = str((message or {}).get("content") or "")
             except Fault as error:
+                if usage_id:
+                    metering.finish_call(self, usage_id,
+                        {"total_tokens": 0} if error.code == "model_busy" else getattr(error, "usage", None),
+                        error=error.code)
                 if error.code == "model_busy":
                     box["busy"] = True
                 else:
                     box["error"] = True
-            except Exception:
+            except Exception as error:
+                if usage_id:
+                    metering.finish_call(self, usage_id, error=type(error).__name__)
                 box["error"] = True
         worker = threading.Thread(target=run, daemon=True)
         worker.start()
@@ -3623,9 +3646,15 @@ class Service:
                 root_request_id = self._new_root("operator", work_id)["id"]
             work = self.store.get("work", work_id)
             authority = self._request_authority(work, root_request_id, authorization)
+            settings = project_execution.policy(self, work, root_request_id, freeze=True)
+            project_execution.require_budget(self, settings)
             if work.get("cancel_requested") or work.get("status") in {"cancelled", "delivered", "failed", "linked"}:
                 raise Fault("work_cancelled") # admission recheck 
             target = self.active_bot(body.get("target_bot_id"))
+            if project_room.is_room_work(work):
+                if (not project_execution.room_delegation(self, work, source_id, root_request_id)
+                        or target["id"] not in {c["bot_id"] for c in settings["collaborators"]}):
+                    raise Fault("project_collaborator_required", 403)
             if work["owner_bot_id"] != source_id or target["id"] == source_id:
                 raise Fault("invalid_delegation", 400)
             # budgets replace the legacy work-tree handoff_count walk:
@@ -3637,6 +3666,7 @@ class Service:
                             advice="delegation chain too deep; complete work here instead of delegating further")
             self._check_backpressure(target["id"])
             self._charge_delegation(root_request_id)
+            project_execution.charge_branch(self, root_request_id, settings)
             if len(encode(body).encode()) > 16384:
                 raise Fault("handoff_budget", 400)
             if body.get("base_handoff_id"):
@@ -3669,6 +3699,7 @@ class Service:
             handoff = self.store.put("handoff", {"id": uid("handoff"), "source_bot_id": source_id,
                                                "target_bot_id": target["id"], "source_work_id": work_id, "payload": payload})
             child = self.store.put("work", {"id": uid("work"), "owner_bot_id": target["id"], "goal": payload["goal"],
+                                           "project_id": settings.get("project_id"),
                                            "status": "active", "parent_work_id": work_id, "reply_to": source_id,
                                            "mode": mode, "depth": work["depth"] + 1, "refs": refs,
                                            "grant_write": authority["grant_write"], "constraints": payload["constraints"], "handoff": handoff["id"],
@@ -3784,10 +3815,11 @@ class Service:
                     live_turn = bool(self._all("turn", work_id=work["id"], status="queued")
                                      or self._all("turn", work_id=work["id"], status="running"))
                     if not live_turn and self._complete_work(work, str(summary or ""), refs):
-                        self.store.put("message", self._stamp_message({"id": uid("msg"), "bot_id": work["owner_bot_id"], "work_id": work["id"],
+                        delivered = self.store.put("message", self._stamp_message({"id": uid("msg"), "bot_id": work["owner_bot_id"], "work_id": work["id"],
                             "kind": "delivery", "from": child["owner_bot_id"], "artifact_refs": list(refs),
                             "content": str(summary or ""), "created": time.time()},
                             root_request_id=dep.get("root_request_id")))
+                        experience.delivery(self, delivered)
                         return
                     # A live user turn exists: hand the child's result to it as a
                     # normal result message (inbox), then let ensure_work_turn wake
@@ -3935,10 +3967,11 @@ class Service:
                 self.store.put("message", message)
         if not self._complete_work(work, str(text), refs):
             raise Fault("delivery_precondition_changed")
-        self.store.put("message", self._stamp_message({"id": uid("msg"), "bot_id": work["owner_bot_id"],
+        delivered = self.store.put("message", self._stamp_message({"id": uid("msg"), "bot_id": work["owner_bot_id"],
             "work_id": work["id"], "kind": "delivery", "from": "executor", "artifact_refs": list(refs),
             "content": str(text), "fast_accept": True, "created": time.time()},
             root_request_id=dep.get("root_request_id")))
+        experience.delivery(self, delivered)
         # _complete_work already notified (top-level) or settled the parent (child)
         # through the shared transition.
         log.info("fast-accept delivered work=%s dep=%s (planner not woken)", work["id"], dep["id"])
@@ -4910,6 +4943,7 @@ class Service:
                 delivery_data["stream_id"] = turn["stream_id"]
             delivery = self.store.put("message", self._stamp_message(
                 delivery_data, root_request_id=turn.get("trigger_root_request_id")))
+            experience.delivery(self, delivery)
             if not project_room.is_room_work(work):
                 state = self.store.get("state", turn["bot_id"])
                 state.update(last_work_id=work["id"], last_delivery_ref=delivery["id"],
@@ -5379,6 +5413,8 @@ class Service:
             % (host_id, shown))}
 
     def route(self, bot_id, work, body, *, quiet=False, placement=True):
+        body, settings = project_execution.task_body(self, bot_id, work, body,
+                                              settings=work.get("execution_policy"))
         body = self._resolve_executor_intent(body)
         candidates, rejected = [], []
         # Hosts of chat uploads on this request. Used after the loop so an
@@ -5404,6 +5440,11 @@ class Service:
                 reason = "executor_constraint"
             if e.get("allowed_bots") and bot_id not in e["allowed_bots"]:
                 reason = "bot_policy"
+            if not reason:
+                try:
+                    knowledge.selected(self, settings, bot_id, e["id"])
+                except Fault:
+                    reason = "knowledge_connection_unavailable"
             try:
                 probe = self.store.get("probe", e["id"])
                 # probe 是 discovery evidence（曾 --version 成功、binary 合法），不是 current
@@ -5496,6 +5537,8 @@ class Service:
 
     def submit_task(self, bot_id, work_id, body, *, root_request_id=None, route_quality=None, authorization=None, dream=None):
         from .host_limits import task_timeout_s
+        if not root_request_id:
+            root_request_id = self._new_root("operator", work_id)["id"]
         work, authority = self._work_for_route(
             self.store.get("work", work_id), root_request_id, authorization)
         if work["owner_bot_id"] != bot_id:
@@ -5506,6 +5549,8 @@ class Service:
             raise Fault("project_room_closed", 409)
         if work.get("cancel_requested") or work.get("status") in {"cancelled", "delivered", "failed", "linked"}:
             raise Fault("work_cancelled") # admission recheck 
+        body, settings = project_execution.task_body(self, bot_id, work, body, root_request_id)
+        project_execution.require_budget(self, settings)
         route = self.route(bot_id, work, body)
         if not route["selected"]:
             block = route.get("routing_block")
@@ -5527,7 +5572,7 @@ class Service:
                      "executor_cleanup_unsupported",
                      "executor_not_authorized",
                      "executor_host_offline", "work_routing_constraint", "requested_executor_not_available",
-                     "artifact_location_conflict"]
+                     "artifact_location_conflict", "knowledge_connection_not_authorized"]
             codes = {ROUTE_ERROR[r["reason"]] for r in pool if r["reason"] in ROUTE_ERROR}
             code = next((c for c in order if c in codes), "no_eligible_executor")
             if code == "ssh_executor_retired":
@@ -5551,6 +5596,7 @@ class Service:
             raise Fault(code)
         selected = route["selected"]
         e = self.execution.installations[selected["installation_id"]]
+        knowledge_connections = knowledge.selected(self, settings, bot_id, e["id"])
         inputs = []
         for ref in body.get("artifact_refs", []):
             artifact = self.evidence(bot_id, ref, work)
@@ -5676,6 +5722,8 @@ class Service:
                 "user_prompt": user_prompt, "prompt": execution_prompt, "route": route, "created": time.time(),
                 "cwd": cwd, "workspace_key": [ws_host, list(ws_segs)],
                 "authorization": authority, "root_request_id": root_request_id,
+                "execution_policy": settings, "execution_role": body["execution_role"],
+                "project_id": settings.get("project_id"), "deadline_at": settings.get("deadline_at"),
                 # Snapshot timeout_s at submit (host default / per-task override /
                 # installation / 3600). Frozen with the rest of the spec.
                 "timeout_s": task_timeout_s(body, self.execution.hosts.get(e["host_id"], {}), e),
@@ -5684,6 +5732,11 @@ class Service:
                 "authorization_digest": self._captured_authorization_digest(e),
                 # No device knowledge base is selected or injected.
                 "device_kb": None}
+        if knowledge_connections:
+            task["knowledge_connections"] = knowledge_connections
+        if settings["lean_enabled"]:
+            task["lean_enabled"] = True
+            task["prompt"] += "\n\n" + knowledge.LEAN_INSTRUCTION
         if dream:
             task.update(dreaming=True, dreaming_project_id=dream["project_id"],
                         dream_stage=dream["stage"], dream_cursor=dream["cursor"],
@@ -5715,6 +5768,7 @@ class Service:
             task["run_preview"] = preview
         needs_approval = ((not installation_authorized)
                           or ((not work["grant_write"] or weak_route) and not verified_read))
+        task["approval_required"] = needs_approval
         task["route_quality"] = route_quality or "deterministic"
         task["status"] = "awaiting_approval" if needs_approval else "queued"
         # queue_deadline bounds EXECUTOR queue wait, not operator-approval wait: only
@@ -5731,6 +5785,9 @@ class Service:
             if self._request_authority(work, root_request_id, authorization) != authority:
                 raise Fault("authorization_changed", 409)
             self._check_backpressure(bot_id) # new downstream work is subject to backpressure
+            project_execution.require_budget(self, settings)
+            if task["execution_role"] == "research":
+                project_execution.charge_branch(self, root_request_id, settings)
             self.store.put("task", task)
             dep = self._add_dependency(work, "task", task["id"], root_request_id=root_request_id)
             task["dependency_id"] = dep["id"]
@@ -5847,7 +5904,7 @@ class Service:
     # the planner prefers and why), not command material, so they are operator-tunable
     # here while argv stays locked; empty falls back to the ADAPTER_CATALOG default.
     INSTALLATION_CONFIG_FIELDS = ("max_concurrency", "cwd", "enabled", "timeout_s", "priority", "use_when",
-                                  "extra_argv")
+                                  "extra_argv", "knowledge_bindings")
 
     def configure_installation(self, installation_id, body):
         prepared = self.prepare_installation_config(installation_id, body)
@@ -5884,6 +5941,10 @@ class Service:
             if busy:
                 raise Fault("installation_busy", 409)
         updated = dict(inst)
+        if "knowledge_bindings" in body:
+            updated["knowledge_bindings"] = knowledge.validate_bindings(body["knowledge_bindings"])
+            updated["env_allowlist"] = list(dict.fromkeys(list(inst.get("env_allowlist", [])) +
+                [b["bearer_token_env"] for b in updated["knowledge_bindings"] if b.get("bearer_token_env")]))
         if "max_concurrency" in body:
             try:
                 v = int(body["max_concurrency"])
@@ -7405,6 +7466,8 @@ class Service:
                 else:
                     stored_receipt.pop(key, None)
             current.update(status=adjudicated, receipt=stored_receipt, ended=time.time())
+            from . import usage as metering
+            metering.receipt(self, current, stored_receipt)
             if adjudicated == "failed" and adj_error in ("required_output_missing", "declared_output_missing"):
                 # Durable business reason on the task (distinct from the raw receipt,
                 # which keeps the true execution error/none). Reuses the existing
@@ -7432,6 +7495,7 @@ class Service:
                 refs.append(a["id"])
             current["artifact_refs"] = refs
             self.store.put("task", current)
+            experience.task(self, current)
             dep_id = current.get("dependency_id") or (self._dependency_for("task", current["id"]) or {}).get("id")
             settled = dep_id and self.store.get("dependency", dep_id)["status"] != "pending"
             if was_unknown and settled:
@@ -7572,6 +7636,8 @@ class Service:
         # writer and fail OPEN on a workspace conflict).
         active = [t for s in EXECUTION_ACTIVE for t in self._all("task", status=s)
                   if t["id"] != task["id"]]
+        if not project_execution.capacity(self, task, active):
+            return False
         inst = self.execution.installations.get(task["installation_id"], {})
         # Admission is the queued->starting linearization point: re-check enabled here,
         # not just at submit/route. An operator who disables an executor after a task
@@ -7685,6 +7751,12 @@ class Service:
         net at admission + start so a task queued BEFORE the gate (old code) can never
         launch. Deterministic (never asks the model); returns the mapped BUSINESS code,
         not the internal reason, so inspect_task cannot leak implementation state (SIS)."""
+        limit_error = project_execution.denied(self, task.get("execution_policy") or {})
+        if limit_error:
+            return limit_error
+        knowledge_error = knowledge.task_denied(self, task)
+        if knowledge_error:
+            return knowledge_error
         host = self.execution.hosts.get(task.get("host_id"), {})
         if host.get("transport") == "ssh":
             # Queued tasks fail closed (they never launched). A starting task is
@@ -7896,6 +7968,9 @@ class Service:
                 return False
             current.update(status="failed", error=error, ended=time.time())
             self.store.put("task", current)
+            from . import usage as metering
+            metering.receipt(self, current, {"status": "failed", "not_launched": "coordinator_prelaunch"})
+            experience.task(self, current)
             self._settle_task_dependency(current, "failed", error=error)
         return True
 
@@ -8010,6 +8085,7 @@ class Service:
             if routine.get("active"):
                 consider(routine.get("next_run_at"))
         consider(dreaming.next_deadline(self, now))
+        consider(project_execution.next_deadline(self, now))
         return soonest
 
     def has_active_local_task(self):
@@ -8037,8 +8113,8 @@ class Service:
                                      declared indeterminacy), i.e. 'cannot be proven
                                      settled/cancelled'.
         """
-        progressed = False
         now = time.time()
+        progressed = project_execution.expire(self, now)
         # Reconcile running + cancel_requested (index-direct, see _active_tasks).
         # 'starting' is handled by _admit_queued_tasks (start retry), not here.
         active = self._active_tasks(include_starting=False)
@@ -8601,6 +8677,8 @@ class Service:
                                run_attempt_id=current.get("run_attempt_id", 0) + 1,
                                attempt_uuid=uuid.uuid4().hex,
                                host_max_concurrency=explicit_host_concurrency(host_row))
+                from . import usage as metering
+                metering.begin_execution(self, current)
                 self.store.put("task", current)
                 task = current
             progressed |= self._try_start(task)
