@@ -3,15 +3,15 @@
 // switch (/ commit 4673997); the next send carries continue_work_id equal to the
 // targeted Work.
 import {test, expect} from '@playwright/test';
-import {login, selectBot, gotoWork, openWorkDetail, snapshot, BOT} from './_studio.mjs';
+import {login, selectBot, snapshot, BOT} from './_studio.mjs';
 
 const GOAL = '帮我整理上周的会议纪要';
 
-
 async function startContinue(page) {
-  await gotoWork(page);
-  const card = await openWorkDetail(page, GOAL);
-  await card.getByRole('button', {name: '继续此 Work'}).click();
+  // A plain conversation Work is continued from chat, not the calendar (#106):
+  // the reply control under its assistant answer binds the composer to that exact
+  // Work. The seed turn answers first, so the first fixture-answer bubble is GOAL's.
+  await page.locator('.bubble.assistant', {hasText: '帮你处理'}).first().getByTestId('msg-reply').click();
   await expect(page.getByTestId('continue-target')).toBeVisible();
   await expect(page.getByTestId('continue-target')).toContainText(GOAL.slice(0, 10));
 }

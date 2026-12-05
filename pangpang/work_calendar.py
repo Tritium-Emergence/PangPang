@@ -72,9 +72,9 @@ def _build(service, start, end, timezone):
         db.execute('BEGIN')
         seq = db.execute("SELECT seq FROM sqlite_sequence WHERE name='events'").fetchone()
         revision = seq[0] if seq else 0
-        works = _rows(db, 'work', ('id', 'owner_bot_id', 'goal', 'status', 'kind', 'room',
+        all_works = _rows(db, 'work', ('id', 'owner_bot_id', 'goal', 'status', 'kind', 'room',
             'parent_work_id', 'project_id', 'routine_id', 'created', 'scheduled_for', 'checkpoint', 'cancel_requested', 'error'))
-        works = [w for w in works if w.get('kind') != 'dreaming' and not w.get('room')]
+        works = [w for w in all_works if w.get('kind') != 'dreaming' and not w.get('room')]
         tasks = _rows(db, 'task', ('id', 'work_id', 'status', 'created', 'started', 'ended', 'error', 'host_id', 'activity'))
         turns = _rows(db, 'turn', ('id', 'work_id', 'status', 'recovery_dispatched', 'started', 'ended'))
         exchanges = _rows(db, 'exchange', ('id', 'work_id', 'source_work_id', 'target_work_id', 'status',
@@ -93,6 +93,26 @@ def _build(service, start, end, timezone):
             "SELECT data FROM objects WHERE kind='calendar_event' AND json_extract(data,'$.deleted')=0 ORDER BY created,id")]
         changes = _rows(db, 'project_status_change', ('id', 'project_id', 'from', 'to', 'time', 'reason'))
         artifacts = _rows(db, 'artifact', ('id', 'path', 'name', 'size', 'host_id', 'work_id', 'source', 'rel'))
+    # Calendar scope: a Work is a calendar object only if it (or an ancestor via
+    # parent_work_id) is attributed to an existing Project or Routine. Plain chat
+    # works and their delegated subtrees stay in chat. The ancestor walk uses the
+    # unfiltered set so excluding a chat parent cannot promote its children to
+    # orphan roots, and attributed room/dreaming ancestors still count.
+    all_by_work = {w['id']: w for w in all_works}
+    attributed_project_ids = {p['id'] for p in projects}
+    attributed_routine_ids = {r['id'] for r in routines}
+
+    def attributed(work):
+        seen = set()
+        while work is not None and work['id'] not in seen:
+            seen.add(work['id'])
+            if (work.get('project_id') in attributed_project_ids
+                    or work.get('routine_id') in attributed_routine_ids):
+                return True
+            work = all_by_work.get(work.get('parent_work_id'))
+        return False
+
+    works = [w for w in works if attributed(w)]
     states, _ = attention(works, turns, tasks, exchanges, routines, notes, [], now=now)
     by_work = {w['id']: w for w in works}
     by_routine = {r['id']: r for r in routines}

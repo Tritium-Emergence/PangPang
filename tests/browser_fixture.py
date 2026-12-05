@@ -178,6 +178,10 @@ def run_studio():
             "created": time.time(), "owner_bot_id": bot_id, "work_id": work_id,
             "prompt": "长时间运行的后台任务", "inputs": [], "outputs": []})
 
+    # The specs below open these Works through the calendar's 按工作 grid; only
+    # works attributed to a project/routine are calendar objects (#106).
+    app.store.put("project", {"id": "studio-truths", "title": "验证用工作"})
+
     # --- bot-main durable context -------------------------------------------
     # >10 filler works FIRST — the work-grid sorts newest-first by INSERTION order, so
     # seeding these first keeps them oldest (last pages) while the real recent works
@@ -188,7 +192,9 @@ def run_studio():
             "status": "active", "parent_work_id": None, "reply_to": None, "mode": "deliver_to_user",
             "depth": 0, "refs": [], "grant_write": True, "constraints": [], "handoff": None,
             "kind": "conversation", "created": 0.001 * (i + 1), "checkpoint": {}})
-    user_turn("bot-main", "帮我整理上周的会议纪要", "seed-continue") # continuable top-level Work
+    # A plain conversation Work: continued from chat via msg-reply, never opened
+    # through the calendar grid (#106).
+    user_turn("bot-main", "帮我整理上周的会议纪要", "seed-continue")
     scroll_sent = app.send("bot-main", {"text": "我们来过一遍这个项目的进度"}, "seed-scroll")
     scroll_work = scroll_sent["work_id"]
     for i in range(8): # enough history to overflow a short viewport (scroll-stability spec)
@@ -252,6 +258,7 @@ def run_studio():
     # action targets (recursive current-Work subtree only, never a sibling).
     ibot = app.create_bot({"name": "隔离测试", "role": "验证动作作用域不跨兄弟 Work"})
     _, iso_a = user_turn(ibot["id"], "当前工作 A（无未知任务）", "seed-iso-a")
+    app.store.put("work", {**app.store.get("work", iso_a), "project_id": "studio-truths"})
     _, iso_b = user_turn(ibot["id"], "兄弟工作 B（带未知任务）", "seed-iso-b")
     seed_task(ibot["id"], iso_b, "unknown", ("iso-b",))
 
@@ -270,7 +277,8 @@ def run_studio():
         app.store.put("work", {"id": wid, "owner_bot_id": bot_id, "goal": goal, "status": status,
             "parent_work_id": None, "reply_to": None, "mode": "deliver_to_user", "depth": 0,
             "refs": [], "grant_write": True, "constraints": [], "handoff": None,
-            "kind": "conversation", "created": time.time(), "checkpoint": {}, **extra})
+            "kind": "conversation", "created": time.time(), "checkpoint": {},
+            "project_id": "studio-truths", **extra})
         return wid
     stop_cr = seed_work(sbot["id"], "工作级正在取消（无取消中任务）", "active", cancel_requested=True)
     # Exact generic-recovery shape after a hard required-output miss:
@@ -393,6 +401,10 @@ def run_calendar():
                 'coalesce_reason': 'active_work' if not wid else None})
     for i in range(111):
         app.store.put('work', {'id': 'calendar-independent-%03d' % i, 'goal': '未排期工作 %03d' % i,
+            'owner_bot_id': 'bot-main', 'status': 'delivered', 'kind': 'conversation', 'project_id': project['id']})
+    # Plain chat works have no calendar semantics and must never project.
+    for i in range(2):
+        app.store.put('work', {'id': 'calendar-chat-%03d' % i, 'goal': '普通对话 %03d' % i,
             'owner_bot_id': 'bot-main', 'status': 'delivered', 'kind': 'conversation'})
     output = workspace / 'calendar-result.txt'
     output.write_text('Actual calendar work artifact', encoding='utf-8')

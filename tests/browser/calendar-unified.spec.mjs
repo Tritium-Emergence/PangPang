@@ -51,11 +51,14 @@ test('attention locates a specific occurrence beyond page 1 and restores filters
   await page.getByRole('button',{name:/返回定位前视图/}).click();await expect(page.getByLabel('工作类型',{exact:true})).toHaveValue('project');
 });
 
-test('unplanned roots paginate independently; metadata preserves authority and scheduling',async({page})=>{
-  await open(page);await page.getByRole('button',{name:'按工作',exact:true}).click();await page.getByLabel('工作类型',{exact:true}).selectOption('work');
+test('attributed works paginate in the roots view; plain chat works never enter the calendar; metadata preserves authority and scheduling',async({page})=>{
+  await open(page);await page.getByRole('button',{name:'按工作',exact:true}).click();
+  await expect(page.locator('#work-grid')).not.toContainText('普通对话');
+  await page.getByLabel('工作类型',{exact:true}).selectOption('work');
   const list=page.locator('#work-grid');await expect(list.locator('[data-calendar-row]')).toHaveCount(50);
   await list.getByRole('button',{name:'下一页',exact:true}).click();await expect(list).toContainText('51–100');
   await list.getByRole('button',{name:'下一页',exact:true}).click();await expect(list).toContainText('未排期工作 110');
+  await expect(list).not.toContainText('普通对话');
   await page.getByLabel('工作类型',{exact:true}).selectOption('routine');await list.getByRole('button',{name:'每日跟进',exact:true}).click();
   const before=(await snapshot(page)).routines.find(r=>r.title==='每日跟进');
   await detail(page).getByRole('button',{name:'保存名称与归属'}).click();await expect(detail(page)).toHaveCount(0);
