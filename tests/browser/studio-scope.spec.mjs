@@ -4,7 +4,7 @@
 // may still surface B as a bot-wide sibling recovery card — that is a notice, not an
 // in-scope action target. (Restores the P1 action-scope fix in React.)
 import {test, expect} from '@playwright/test';
-import {login, selectBot, snapshot, gotoWork} from './_studio.mjs';
+import {login, selectBot, snapshot, gotoWork, continueWork} from './_studio.mjs';
 
 test('sibling Work B unknown is not in Work A inspector action scope ', async ({page}) => {
   await login(page);
@@ -19,7 +19,7 @@ test('sibling Work B unknown is not in Work A inspector action scope ', async ({
 
   // Make Work A the current Work (explicit continue from the Work pane).
   await gotoWork(page);
-  await page.locator('#work-grid .panel', {hasText: '当前工作 A'}).first().getByRole('button', {name: '继续此 Work'}).click();
+  await continueWork(page, '当前工作 A');
 
   // The inspector now scopes to Work A: it must NOT expose Work B's unknown task as an
   // action target (no data-task for unknownB inside the inspector).

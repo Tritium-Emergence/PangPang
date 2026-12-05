@@ -1,6 +1,5 @@
-import {spawn} from 'node:child_process';
 import {test, expect} from '@playwright/test';
-import {login, gotoWork} from './_studio.mjs';
+import {login, gotoWork, openWorkDetail} from './_studio.mjs';
 import {project} from './_parity.mjs';
 
 const msg = (id, created, content, extra = {}) => ({id, created, bot_id: 'bot-main', from: 'bot-main', kind: 'assistant', content,...extra});
@@ -38,7 +37,7 @@ test('capability rows and a new Work phase render in Chinese; codes stay inspect
   for (const code of ['no_device_paired', 'semantic_gate', 'unconfigured']) await expect(list).not.toContainText(code);
 
   await gotoWork(page);
-  const facts = page.locator('#work-grid .facts').first();
+  const facts = (await openWorkDetail(page,'新工作')).locator('.facts').first();
   await expect(facts).toContainText('当前阶段刚开始');
   await expect(facts).not.toContainText('new');
 });
@@ -155,30 +154,7 @@ test('a catalog model whose window cannot hold its max tokens offers the server 
 });
 
 test.describe('a stored 32K window', () => {
-  test.use({baseURL: 'http://127.0.0.1:8796'});
-  let child;
-  let bootLog = '';
-  test.beforeAll(async () => {
-    child = spawn('python3', ['tests/browser_fixture.py', 'catalog-window', '8796'], {
-      cwd: process.cwd(),
-      stdio: ['ignore', 'pipe', 'pipe'],
-    });
-    const collect = (chunk) => { bootLog = (bootLog + chunk.toString()).slice(-4000); };
-    child.stdout.on('data', collect);
-    child.stderr.on('data', collect);
-    const deadline = Date.now() + 30000;
-    while (Date.now() < deadline) {
-      try {
-        const res = await fetch('http://127.0.0.1:8796/');
-        if (res.status < 500) return;
-      } catch { /* not listening yet */ }
-      if (child.exitCode != null) break;
-      await new Promise((resolve) => setTimeout(resolve, 200));
-    }
-    throw new Error('catalog-window fixture did not listen\n' + bootLog);
-  });
-  test.afterAll(() => { child?.kill('SIGTERM'); });
-
+  test.use({baseURL: 'http://127.0.0.1:8794'});
   test('a 32K profile switched to a catalog model can submit the ceiling and not 32768', async ({page}) => {
     await login(page);
     await page.locator('[data-view="hosts"]').click();

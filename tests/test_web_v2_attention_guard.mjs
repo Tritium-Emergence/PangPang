@@ -46,7 +46,7 @@ test('AttentionBar is a server-driven 待办 inbox (counts stay server-owned)', 
   assert.match(bar, /target_name/, 'inbox must show the existing target name from the proposal');
   assert.match(bar, /data-target-bot/, 'inbox must show the target bot id');
   assert.match(bar, /data-proposed-name/, 'inbox must show the name that would be written');
-  const pane = strip(fs.readFileSync('web-src/components/WorkPane.tsx', 'utf8'));
+  const pane = strip(fs.readFileSync('web-src/components/WorkActions.tsx', 'utf8'));
   assert.match(pane, /target_name/, 'confirmation card must show the existing target name');
   assert.match(pane, /data-target-bot/, 'confirmation card must show the target bot id');
   assert.match(pane, /data-proposed-name/, 'confirmation card must show the name that would be written');

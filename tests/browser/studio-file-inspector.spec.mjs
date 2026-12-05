@@ -1,5 +1,5 @@
 import {test, expect} from '@playwright/test';
-import {login, gotoWork} from './_studio.mjs';
+import {login, gotoWork, openWorkDetail, openCalendarDetail} from './_studio.mjs';
 import {project, routeArtifacts, PNG} from './_parity.mjs';
 test.afterEach(async ({page}) => { await page.unrouteAll({behavior: 'wait'}); });
 
@@ -138,17 +138,19 @@ test('lists hide probe commands and checkpoints, proposal details precede approv
   let revision = {};
   await seed(page, () => revision);
   await gotoWork(page);
-  await expect(page.locator('#overview-machines')).not.toContainText('https://private.test');
-  await expect(page.getByTestId('checkpoint-summary')).not.toContainText('DETAIL END');
-  await page.locator('#work-grid').getByRole('button', {name: '查看详情'}).click();
-  await expect(page.locator('#work-detail-dialog')).toContainText('DETAIL END');
-  await page.locator('#work-detail-close').click();
-  const routine = page.locator('#routines .routine');
+  await expect(page.locator('#work-calendar')).not.toContainText('https://private.test');
+  await expect(page.locator('#work-calendar')).not.toContainText('DETAIL END');
+  await openWorkDetail(page,'Compact work');
+  await expect(page.locator('#work-calendar-detail')).toContainText('DETAIL END');
+  await page.keyboard.press('Escape');
+  await openCalendarDetail(page,'Long detail','routine');
+  const routine = page.locator('#work-calendar-detail .routine');
   const summary = routine.locator('p.line-clamp-2');
   const dimensions = await summary.evaluate((el) => ({height: el.clientHeight, scroll: el.scrollHeight}));
   expect(dimensions.height).toBeLessThan(dimensions.scroll);
   await routine.locator('summary').click();
   await expect(routine.locator('details p').first()).toHaveText(long);
+  await page.keyboard.press('Escape');
   let approved = false;
   await page.route('**/api/v1/bot-proposals/compact-proposal/approve', (route) => {
     approved = true;

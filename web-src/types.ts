@@ -21,6 +21,7 @@ export interface Work {
   continued_from?: string;
   project_id?: string;
   routine_id?: string;
+  scheduled_for?: number;
   room?: boolean;
 }
 
@@ -131,6 +132,10 @@ export interface BotProposal {
 
 export interface Routine {
   id: string;
+  title?: string;
+  revision?: number;
+  schedule_version?: number;
+  display_project_id?: string | null;
   owner_bot_id?: string;
   instruction?: string;
   approval_state?: string;
@@ -138,7 +143,7 @@ export interface Routine {
   approval_digest?: string;
   authority?: {grant_write?: boolean; required_host_id?: string; required_installation_id?: string};
   owner_policy?: {name?: string; role?: string; instructions?: string};
-  schedule?: {type?: string; time?: string; weekdays?: string[]; minutes?: number; at?: string};
+  schedule?: {type?: string; time?: string; weekdays?: number[]; minutes?: number; at?: string};
   timezone?: string;
   next_run_at?: number;
   last_run_at?: number;

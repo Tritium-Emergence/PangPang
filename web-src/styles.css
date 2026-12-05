@@ -2,6 +2,98 @@
 @tailwind components;
 @tailwind utilities;
 
+/* Work calendar: compact date overview and a readable, shared work agenda. */
+.work-calendar { max-width: 1180px; margin: 0 auto; }
+.wc-heading, .wc-toolbar, .wc-actions { display: flex; align-items: center; gap: .65rem; flex-wrap: wrap; }
+.wc-heading, .wc-toolbar { justify-content: space-between; margin-bottom: .9rem; }
+.wc-heading h2 { font-size: 1.35rem; font-weight: 650; }
+.wc-heading h3 { font-size: 1.05rem; font-weight: 600; }
+.wc-heading p, .wc-asof { color: var(--muted); font-size: .8rem; }
+.wc-actions button, .wc-toolbar select, .wc-toolbar input, .wc-form button, .wc-page > button, .wc-tree-children > button, .wc-back { border: 1px solid var(--line); border-radius: .5rem; padding: .3rem .65rem; background: var(--raised); font-size: .8rem; }
+.work-calendar button:hover, .wc-form button:hover { color: var(--brand); background-color: var(--soft); }
+.work-calendar button:focus-visible, #work-calendar-detail button:focus-visible { outline: 2px solid var(--brand); outline-offset: 2px; }
+.work-calendar button:disabled { opacity: .4; cursor: default; }
+.wc-overview { display: grid; grid-template-columns: repeat(4,minmax(0,1fr)); gap: .65rem; }
+.wc-overview button { padding: .65rem .85rem; border: 1px solid var(--line); border-radius: .65rem; text-align: left; background: var(--raised); font-size: .8rem; }
+.wc-overview span { display: block; color: var(--muted); }
+.wc-overview strong { font-size: 1.5rem; font-weight: 600; margin-right: .2rem; }
+.wc-overview small { display: block; }
+.wc-overview [aria-pressed=true] { border-color: var(--brand); background: #eef5f3; }
+.wc-asof { margin: .5rem 0 1rem; }
+.wc-asof button { margin-left: .5rem; color: var(--brand); text-decoration: underline; }
+.wc-focus { border: 1px solid var(--line); border-radius: .7rem; background: var(--raised); padding: .8rem; margin: .7rem 0 1rem; }
+.wc-tabs { display: flex; background: var(--soft); padding: 3px; border-radius: .55rem; gap: .15rem; }
+.wc-tabs button { padding: .25rem .85rem; border-radius: .4rem; font-size: .85rem; }
+.wc-tabs [aria-pressed=true] { background: var(--raised); color: var(--brand); box-shadow: 0 1px 3px #0001; }
+.wc-weekdays, .wc-grid { display: grid; grid-template-columns: repeat(7,minmax(0,1fr)); }
+.wc-weekdays { text-align: center; font-size: .75rem; color: var(--muted); padding-bottom: .35rem; }
+.wc-grid { border: 1px solid var(--line); border-radius: .65rem; overflow: hidden; background: var(--raised); }
+.wc-day { min-width: 0; min-height: 108px; border-right: 1px solid var(--line); border-bottom: 1px solid var(--line); padding: .3rem; }
+.wc-day:nth-child(7n) { border-right: 0; }
+.wc-day:nth-last-child(-n+7) { border-bottom: 0; }
+.wc-grid.month .wc-day { min-height: 76px; }
+.wc-day.selected { background: #eef5f3; box-shadow: inset 0 0 0 1px var(--brand); }
+.wc-day.outside .wc-date { color: var(--muted); }
+.wc-date { width: 100%; display: flex; align-items: center; gap: .3rem; text-align: left; font-size: .8rem; border-radius: .3rem; }
+.wc-date span { min-width: 1.65rem; text-align: center; }
+.wc-date[aria-current=date] span { background: var(--brand); color: white; border-radius: 50%; }
+.wc-date small { font-size: .65rem; }
+.wc-mobile-count { display: none; }
+.wc-chips button { display: block; width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: left; font-size: .68rem; padding: .1rem .3rem; margin-top: .2rem; border-left: 3px solid #789e9b; border-radius: .2rem; background: #e8f0ef; color: #285f5b; }
+.wc-chips [data-state=failed], .wc-chips [data-state=unknown] { border-color: #b65c4a; background: #f9eee9; color: #944632; }
+.wc-chips [data-state=planned], .wc-chips [data-state=event] { border-color: #7e8db5; background: #edf0f8; color: #52648b; }
+.wc-agenda-heading { margin-top: 1.2rem; }
+.wc-agenda-heading > span { color: var(--muted); font-size: .7rem; }
+.wc-projects { margin: .5rem 0 1rem; display: flex; flex-wrap: wrap; gap: .4rem; align-items: center; }
+.wc-projects h4 { width: 100%; color: var(--muted); font-size: .75rem; }
+.wc-projects > button { padding: .3rem .6rem; border: 1px solid var(--line); border-radius: .45rem; background: var(--raised); font-size: .8rem; }
+.wc-row { display: flex; align-items: flex-start; gap: .6rem; padding: .7rem .3rem; border-bottom: 1px solid var(--line); min-width: 0; width: 100%; }
+.wc-when { font-size: .75rem; color: var(--muted); min-width: 4.5rem; flex-shrink: 0; padding-top: .1rem; }
+.wc-row-name { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.wc-row-name button { text-align: left; font-size: .9rem; }
+.wc-row-summary { display: flex; flex-wrap: wrap; gap: .35rem; font-size: .7rem; color: var(--muted); }
+.wc-row-summary span { background: var(--soft); border-radius: .25rem; padding: .1rem .3rem; }
+.wc-state { display: inline-block; font-size: .7rem; padding: .12rem .45rem; border-radius: .4rem; background: var(--soft); color: #6c635b; white-space: normal; flex-shrink: 0; max-width: 42%; }
+.wc-state[data-state=running], .wc-state[data-state=delivered], .wc-state[data-state=enabled], .wc-state[data-state=进行中] { background: #e7f1ec; color: #266451; }
+.wc-state[data-state=failed], .wc-state[data-state=unknown], .wc-state[data-state=blocked] { background: #f8eae4; color: #924731; }
+.wc-state[data-state=attention], .wc-state[data-state=approval] { background: #faf0d7; color: #8c651f; }
+.wc-unread { color: var(--brand); font-weight: 600; }
+.wc-group-note { font-size: .72rem; color: var(--muted); margin: .25rem 0 .25rem 5.4rem; }
+.wc-group-runs { border-left: 2px solid var(--line); margin: .5rem 0 1rem 1rem; padding-left: .6rem; }
+.wc-tree-line { display: flex; align-items: flex-start; }
+.wc-expand { width: 1.5rem; flex-shrink: 0; padding-top: .8rem; color: var(--muted); }
+.wc-tree-children { padding-left: 1rem; border-left: 1px solid var(--line); margin-left: .65rem; }
+.wc-empty { padding: 1.4rem .5rem; color: var(--muted); font-size: .85rem; }
+.wc-warning { font-size: .8rem; color: var(--warn); margin: .5rem 0; }
+.wc-form { display: grid; gap: .8rem; margin-top: 1rem; }
+.wc-form label { display: grid; gap: .25rem; font-size: .85rem; }
+.wc-form input:not([type=checkbox]), .wc-form select, .wc-form textarea { width: 100%; border: 1px solid var(--line); border-radius: .4rem; padding: .4rem .55rem; }
+.wc-form textarea { min-height: 6rem; }
+.wc-form fieldset { display: flex; flex-wrap: wrap; gap: .6rem; }
+.wc-form fieldset label { display: flex; gap: .3rem; }
+.wc-form fieldset.wc-fields { display: grid; gap: .8rem; }
+.wc-form .wc-fields > label { display: grid; }
+.wc-form p, .wc-description { white-space: pre-wrap; overflow-wrap: anywhere; font-size: .9rem; }
+.work-secondary { max-width: 1180px; margin: 1.4rem auto; border-top: 1px solid var(--line); padding-top: .7rem; }
+.work-secondary > summary { cursor: pointer; color: var(--muted); font-size: .85rem; margin-bottom: .5rem; }
+#work-calendar-detail { width: min(720px,95vw); }
+@container work (max-width: 640px) {
+  .wc-heading { align-items: flex-start; }
+  .wc-overview { grid-template-columns: repeat(2,minmax(0,1fr)); gap: .4rem; }
+  .wc-day, .wc-grid.month .wc-day { min-height: 49px; padding: .15rem; }
+  .wc-chips { display: none; }
+  .wc-mobile-count { display: block; font-size: .6rem; }
+  .wc-date { flex-wrap: wrap; justify-content: center; gap: 0; }
+  .wc-date small { width: 100%; text-align: center; }
+  .wc-date small:not(.wc-mobile-count) { display: none; }
+  .wc-toolbar { gap: .4rem; }
+  .wc-when { min-width: 3rem; font-size: .65rem; }
+  .wc-row { flex-wrap: wrap; gap: .3rem; }
+  .wc-row-name { flex-basis: 55%; }
+  .wc-state { max-width: 100%; }
+  .wc-group-note { margin-left: 3.5rem; }
+}
+
 /* Product-surface design tokens. A later theme pass only touches these vars. */
 :root {
   --ink: #2b2723;
@@ -372,6 +464,12 @@ pre, .facts, .body, .panel { min-width: 0; overflow-wrap: anywhere; }
 }
 
 @media (pointer: coarse) {
+  /* Month cells stay compact without shrinking the 44px touch targets.
+     Select a date to read its complete event list in the agenda below. */
+  .wc-grid.month .wc-chips { display: none; }
+  .wc-grid.month .wc-mobile-count { display: block; }
+  .wc-grid.month .wc-date { flex-wrap: wrap; }
+  .wc-grid.month .wc-date small { width: 100%; }
   button, .nav, .bot-item {
     min-width: 44px;
     min-height: 44px;

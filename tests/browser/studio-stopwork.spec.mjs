@@ -2,11 +2,11 @@
 // the WORK's own durable cancel_requested — never from a task — and offers Stop for ANY
 // non-terminal Work regardless of task activity.
 import {test, expect} from '@playwright/test';
-import {login, selectBot, gotoWork, snapshot} from './_studio.mjs';
+import {login, selectBot, gotoWork, continueWork, snapshot} from './_studio.mjs';
 
 async function makeCurrent(page, goalText) {
   await gotoWork(page);
-  await page.locator('#work-grid .panel', {hasText: goalText}).first().getByRole('button', {name: '继续此 Work'}).click();
+  await continueWork(page, goalText);
   await expect(page.getByTestId('work-inspector')).toContainText(goalText);
 }
 

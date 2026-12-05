@@ -25,7 +25,7 @@ export function clock(n?: number) {
   const d = new Date(n * 1000), hm = d.toLocaleTimeString(i18n.language, {hour: '2-digit', minute: '2-digit', hour12: false});
   return d.toDateString() === new Date().toDateString() ? hm: `${d.getMonth() + 1}-${d.getDate()} ${hm}`;
 }
-export const dateTime = (n?: number) => n ? new Date(n * 1000).toLocaleString(i18n.language, {hour12: false}): i18n.t('format.empty');
+export const dateTime = (n?: number, timeZone?: string) => n ? new Date(n * 1000).toLocaleString(i18n.language, {hour12: false, ...(timeZone ? {timeZone} : {})}): i18n.t('format.empty');
 export const fileSize = (n?: number | null) => n == null ? i18n.t('format.sizeUnknown'): n < 1024 ? `${n} B`: n < 1048576 ? `${(n / 1024).toFixed(1)} KB`: `${(n / 1048576).toFixed(1)} MB`;
 export function scheduleText(r: Routine, t: TFunction = i18n.t) {
   const s = r.schedule || {};

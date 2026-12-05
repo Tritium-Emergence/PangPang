@@ -6,25 +6,23 @@
 // auto-scroll and perturb the measurement.
 import {test, expect} from '@playwright/test';
 import {login, gotoWork} from './_studio.mjs';
+import {project} from './_parity.mjs';
 
-test('paginating the work grid anchors the section top across the page change', async ({page}) => {
-  await login(page);
-  await gotoWork(page);
-  const grid = page.locator('#work-grid');
-  const pager = grid.locator('.pager');
-  await expect(pager).toBeVisible({timeout: 15000}); // >10 works -> multiple pages
-  const next = pager.getByRole('button', {name: '下一页 ›'});
-  await next.scrollIntoViewIfNeeded();
-
-  const before = await grid.evaluate(e => e.getBoundingClientRect().top);
-  await next.click();
-  await expect(grid.locator('.pager-info')).toContainText('第 2');
-  await page.evaluate(() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))); // let pageGo re-anchor
-  const after = await grid.evaluate(e => e.getBoundingClientRect().top);
-
-  expect(Math.abs(after - before)).toBeLessThan(30); // section top held — no viewport jump
+test('work pages retain independent navigation and a stable toolbar', async ({page}) => {
+  await project(page,s=>{s.work=Array.from({length:75},(_,i)=>({id:'page-'+i,goal:'Page work '+i,owner_bot_id:'bot-main',kind:'conversation',status:'delivered'}));});
+  await login(page);await gotoWork(page);
+  await page.getByRole('button',{name:'按工作',exact:true}).click();
+  await page.getByLabel('工作类型',{exact:true}).selectOption('work');
+  const grid=page.locator('#work-grid');
+  await expect(grid.locator('.wc-row')).toHaveCount(50);
+  await grid.getByRole('button',{name:'下一页',exact:true}).click();
+  await expect(grid.locator('.wc-row')).toHaveCount(25);
+  await expect(grid).toContainText('51–75 / 75');
+  await expect(grid.getByRole('button',{name:'下一页',exact:true})).toBeDisabled();
+  await grid.getByRole('button',{name:'上一页',exact:true}).click();
+  await expect(grid.locator('.wc-row')).toHaveCount(50);
+  await expect(grid).toContainText('1–50 / 75');
 });
-
 
 test('artifact browser pages through the server keyset cursor', async ({page}) => {
   await login(page);

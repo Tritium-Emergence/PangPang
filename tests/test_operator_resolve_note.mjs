@@ -57,7 +57,7 @@ test('a resolved card reads the operator note and ignores system termination evi
 });
 
 test('the task card shows the shared label with the operator note', () => {
-  const work = fs.readFileSync('web-src/components/WorkPane.tsx', 'utf8');
+  const work = fs.readFileSync('web-src/components/WorkActions.tsx', 'utf8');
   assert.match(work, /operatorStatement\(t\)/);
   assert.match(work, /data-testid="operator-resolve-note"/);
   assert.match(work, /workpane\.operatorResolveNoteLabel/);

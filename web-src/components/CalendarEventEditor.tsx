@@ -6,7 +6,7 @@ import {api, ApiError} from '../api';
 import {friendlyError} from '../display';
 import {Modal} from './Modal';
 
-export function CalendarEventEditor({store, date, event, onClose}: {store: Store; date: string; event?: CalendarEvent; onClose: () => void}) {
+export function CalendarEventEditor({store, date, event, onClose, projectOptions}: {store: Store; date: string; event?: CalendarEvent; onClose: () => void; projectOptions?: {id:string;title:string}[]}) {
   const {t} = useTranslation();
   const titleInput = useRef<HTMLInputElement>(null);
   useEffect(() => {titleInput.current?.focus();}, []);
@@ -23,7 +23,7 @@ export function CalendarEventEditor({store, date, event, onClose}: {store: Store
   const [error, setError] = useState('');
   const [deleting, setDeleting] = useState(false);
   const keys = useRef(new Map<string, string>());
-  const projects = store.snapshot?.projects || [];
+  const projects = projectOptions || store.snapshot?.projects || [];
   const close = () => {
     if (pending.current) return;
     if (unconfirmedCreate) {store.setNotice(t('calendar.unconfirmed')); void store.refresh('snapshot');}

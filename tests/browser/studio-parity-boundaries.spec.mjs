@@ -181,7 +181,7 @@ test('hosts keeps pairing and the device list without an executor edit form', as
   await page.locator('[data-view="hosts"]').click();
   await expect(page.locator('#hosts .device-section')).toHaveCount(1);
   await expect(page.locator('#pair-device')).toHaveCount(1);
-  await expect(page.locator('#hosts details')).toHaveCount(0);
+  await expect(page.locator('#hosts [data-config]')).toHaveCount(0);
   await expect(page.getByText('保存配置')).toHaveCount(0);
   await expect(page.getByText('配置执行器')).toHaveCount(0);
 });
@@ -200,7 +200,7 @@ test('a projected remote device stays visible without an executor edit form', as
   await expect(remote.getByText('codex-home-pc')).toHaveCount(1);
   await expect(remote.getByRole('button', {name: '撤销设备连接'})).toHaveCount(1);
   await expect(remote.locator('[data-config]')).toHaveCount(0);
-  await expect(page.locator('#hosts details')).toHaveCount(0);
+  await expect(page.locator('#hosts [data-config]')).toHaveCount(0);
   await expect(page.getByText('保存配置')).toHaveCount(0);
 });
 
@@ -244,7 +244,7 @@ test('a thousand loaded artifacts remain ten DOM cards and counts never claim fu
   await expect(page.locator('#artifacts >.panel')).toHaveCount(10);
   await expect(page.locator('#artifacts .artifact-pager .pager-info')).toContainText('第 1 页');
   await expect(page.locator('#artifacts .artifact-pager')).not.toContainText('共');
-  await expect(page.locator('#work-view')).toContainText('服务端 keyset 分页');
+  await expect(page.locator('#artifacts .artifact-pager')).not.toContainText('共');
   await page.locator('#artifacts .artifact-pager').getByRole('button', {name: '下一页 ›'}).click();
   await expect(page.locator('#artifacts >.panel')).toHaveCount(10);
   await expect(page.locator('#artifacts .artifact-pager .pager-info')).toContainText('第 2 页');

@@ -47,7 +47,7 @@ function MachineRow({row}: {row: MachineSummaryRow}) {
   );
 }
 
-function ProjectStatusControl({projectId, status, store}: {projectId: string; status: ProjectStatus; store: Store}) {
+export function ProjectStatusControl({projectId, status, store}: {projectId: string; status: ProjectStatus; store: Store}) {
   const {t} = useTranslation();
   const [reason, setReason] = useState('');
   const [busy, setBusy] = useState(false);
