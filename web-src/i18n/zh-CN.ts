@@ -31,6 +31,9 @@ export default {
   work: {phase: {new: '刚开始', delivered: '已交付'}, checkpoint: {phase: '当前阶段', summary: '进展摘要', completed: '已完成', next_actions: '下一步', blocked_on: '等待 / 阻塞'}},
   format: {sizeUnknown: '大小未知', empty: '—', daily: '每天 {{time}}', weekly: '每周 {{weekdays}} {{time}}', interval: '每 {{minutes}} 分钟', oneShot: '一次 · {{at}}', noTimezone: '时区未登记'},
   errors: {
+    work_calendar_expired: '这份工作记录已过期，请点击「重新读取」获取最新记录。',
+    routine_time_in_past: '预约时间已过去，请选择未来的执行时间。',
+    invalid_routine_title: '请输入不超过 100 字的计划名称。',
     cloud_upgrade_target_changed: '云端版本已变更，请刷新后重新确认升级。',
     device_upgrade_in_progress: '设备升级正在进行，请稍后查看结果。',
     operation_failed: '操作失败。',
@@ -393,7 +396,7 @@ export default {
     refresh: '刷新', menu: '菜单', defaultBotName: '胖胖',
   },
   nav: {
-    chat: 'Bot 与对话', work: '工作与产物', hosts: '我的电脑', brand: 'PangPang', partners: '长期伙伴', projects: '项目',
+    chat: 'Bot 与对话', work: '工作', hosts: '我的电脑', brand: 'PangPang', partners: '长期伙伴', projects: '项目',
     createBotTitle: '创建长期 Bot', settingsTitle: '设置当前 Bot', settings: '设置', busyTitle: '服务端：推进中',
     busy: '推进中', connected: '● 已连接', logout: '退出', editRole: '设置长期岗位', createBot: '创建长期 Bot',
     fieldName: '名称', fieldRole: '角色', fieldInstructions: '长期指令', fieldModel: '模型', globalModel: '全局对话模型',
@@ -411,7 +414,7 @@ export default {
     noGoal: '(无目标)', routinePending: '例行任务待批准',
     botCreate: '新建 Bot 待批准', botUpdate: 'Bot 人设待批准', botArchive: '归档 Bot 待批准',
     botProposalTarget: '现有：{{name}}',
-    more: '另有 {{n}} 项，去「工作与产物」查看', empty: '没有需要你处理的事项。',
+    more: '另有 {{n}} 项，去「工作」查看', empty: '没有需要你处理的事项。',
   },
   media: {
     zoom: '放大图片 {{alt}}', preview: '图片预览 {{alt}}', closePreview: '关闭图片预览', download: '下载 {{name}}',

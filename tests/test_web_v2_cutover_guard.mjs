@@ -3,7 +3,7 @@ import test from 'node:test';
 import fs from 'node:fs';
 
 const read = (p) => fs.readFileSync(p, 'utf8');
-const work = read('web-src/components/WorkPane.tsx');
+const work = ['WorkPane','WorkActions','WorkCalendar'].map(name=>read('web-src/components/'+name+'.tsx')).join('\n');
 const files = read('web-src/components/FileInspector.tsx');
 const hosts = read('web-src/components/HostsView.tsx');
 const setup = read('web-src/components/Setup.tsx');

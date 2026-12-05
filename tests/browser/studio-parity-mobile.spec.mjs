@@ -48,8 +48,9 @@ test('mobile parity: narrow screens and landscape keep every pane, modal and med
     await page.locator('#file-close').click();
     await page.locator('#messages [data-file-chip]').click(); await expect(page.locator('#file-preview-drawer .media-img')).toBeVisible();
     await page.getByRole('button', {name: '关闭文件预览'}).click();
-    await pane('work'); await expect(page.locator('#work-grid')).toContainText('手机完整要求');
-    await page.getByRole('button', {name: '查看详情', exact: true}).click(); await expect(page.locator('#work-detail-dialog')).toContainText('完整要求'); await page.locator('#work-detail-close').click();
+    await pane('work'); await page.getByRole('button',{name:'按工作',exact:true}).click(); await page.getByLabel('工作类型',{exact:true}).selectOption('work'); await expect(page.locator('#work-grid')).toContainText('手机完整要求');
+    await page.locator('#work-grid').getByRole('button',{name:'手机完整要求',exact:true}).click(); await expect(page.locator('#work-calendar-detail')).toContainText('完整要求'); await page.keyboard.press('Escape');
+    for(const section of await page.locator('.work-secondary').all())if(await section.getAttribute('open')===null)await section.locator(':scope > summary').click();
     await page.locator('#artifacts [data-file-chip]').click();
     await expect(page.locator('#file-preview-drawer .media-img')).toBeVisible();
     await page.getByRole('button', {name: '关闭文件预览'}).click();

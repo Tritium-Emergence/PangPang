@@ -9,7 +9,7 @@ import {fileSize, friendlyError} from '../display';
 import {MediaPreview} from './MediaPreview';
 import {Modal} from './Modal';
 
-export function FileInspector({store, artifact}: {store: Store; artifact: Artifact}) {
+export function FileInspector({store, artifact, forceModal=false}: {store: Store; artifact: Artifact; forceModal?: boolean}) {
   const {t} = useTranslation();
   const [file, setFile] = useState(artifact);
   const [error, setError] = useState('');
@@ -64,7 +64,7 @@ export function FileInspector({store, artifact}: {store: Store; artifact: Artifa
       </div>
     </div>
   </div>;
-  return narrow
+  return narrow || forceModal
     ? <Modal id="file-preview-drawer" title={t('filePreview.title')} onClose={close} className="file-preview-drawer">{content}</Modal>
     : <aside className="flex w-96 shrink-0 flex-col border-l border-line bg-raised" aria-label={t('filePreview.title')}>{content}</aside>;
 }

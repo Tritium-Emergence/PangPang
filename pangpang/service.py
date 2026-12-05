@@ -596,6 +596,7 @@ class Service:
             raise Fault("task_result_gate_fail_open_unsupported", 400)
         self.data = secure_directory(data)
         self.store = Store(self.data / "bots.db")
+        self._calendar_read_lock = threading.RLock()
         # wake the execution worker after any committed task/dependency
         # mutation (the only kinds that create execution-plane runnable work).
         self.store.on_commit = self._on_store_commit
@@ -8836,11 +8837,11 @@ class Service:
                 return
         raise Fault("routine_requires_user_authorization", 403)
 
-    def _routine_approval_digest(self, routine):
+    def _routine_approval_digest(self, routine, *, owner_policy=None):
         # The standing authority envelope is part of the approved version: changing
         # it (or upgrading from a digest that never covered it) voids the approval.
         return digest([routine.get("instruction", ""), routine.get("schedule"),
-                       routine.get("timezone", ""), self._routine_owner_policy(routine),
+                       routine.get("timezone", ""), self._routine_owner_policy(routine) if owner_policy is None else owner_policy,
                        routine.get("authority")])
 
     @staticmethod
@@ -8883,24 +8884,31 @@ class Service:
         return (routine.get("approval_state") == "approved"
                 and routine.get("approved_digest") == self._routine_approval_digest(routine))
 
-    def routine_review(self, routine):
+    def routine_review(self, routine, *, owner_policy=None):
         """Operator projection: missing/obsolete approvals fail closed, even legacy rows."""
-        with self.store.lock:
-            routine = self.store.get("routine", routine["id"])
-            view = dict(routine, approval_digest=self._routine_approval_digest(routine),
-                        owner_policy=self._routine_owner_policy(routine),
-                        authority=self._authority(routine.get("authority") or {}))
-            if not self._routine_approved(routine):
-                view.update(approval_state="pending", active=False, next_run_at=None)
-            return view
+        if owner_policy is None:
+            with self.store.lock:
+                routine = self.store.get("routine", routine["id"])
+                return self.routine_review(routine, owner_policy=self._routine_owner_policy(routine))
+        # Calendar reads supply both facts from one independent SQLite read
+        # transaction. The digest and fail-closed display are shared with the live
+        # operator view; this does not grant authority or change stored approval.
+        approved = self._routine_approval_digest(routine, owner_policy=owner_policy)
+        view = dict(routine, approval_digest=approved, owner_policy=owner_policy,
+                    authority=self._authority(routine.get("authority") or {}))
+        if routine.get("approval_state") != "approved" or routine.get("approved_digest") != approved:
+            view.update(approval_state="pending", active=False, next_run_at=None)
+        return view
 
-    def create_routine(self, actor_bot_id, body, *, turn=None):
+    def create_routine(self, actor_bot_id, body, *, turn=None, future_required=False):
         with self.store.atomic():
             self._require_direct_user(turn)
             owner = self._routine_owner(actor_bot_id, body.get("owner_bot_id"))
             timezone = str(body.get("timezone", "Asia/Shanghai"))
             schedule = body.get("schedule")
             due = next_run(schedule, timezone, time.time()) # validate even when unarmed
+            if future_required and due is None:
+                raise Fault("routine_time_in_past", 400)
             # R6: a model-proposed routine (turn is a model turn) grants STANDING write
             # authority on every future fire — a prompt-injected "summarize this page"
             # turn technically carries a user message, so _require_direct_user alone can't
@@ -8914,6 +8922,8 @@ class Service:
             # creation must be explicit too; omitted means no standing write authority.
             authority = self._routine_envelope(body.get("authority") if approved else None)
             routine = {"id": uid("routine"), "owner_bot_id": owner, "instruction": text(body.get("instruction"), 8000),
+                       "schedule_version": 1,
+                       "schedule_anchor": due if approved else None,
                        "authority": authority, "timezone": timezone, "schedule": schedule, "active": approved,
                        "approval_state": "approved" if approved else "pending",
                        "next_run_at": due if approved else None,
@@ -8937,16 +8947,47 @@ class Service:
             routine["approved_digest"] = self._routine_approval_digest(routine)
             routine["active"] = True
             routine["next_run_at"] = next_run(routine["schedule"], routine["timezone"], time.time())
+            routine["schedule_version"] = routine.get("schedule_version", 0) + 1
+            routine["schedule_anchor"] = routine["next_run_at"]
             if routine["next_run_at"] is None:
                 routine["active"] = False
             return self.store.put("routine", routine)
 
-    def update_routine(self, actor_bot_id, routine_id, body, *, turn=None):
+    def routine_metadata(self, routine_id, body):
+        """Operator display-only edit: never changes authorization or scheduling."""
+        with self.store.atomic():
+            if set(body) - {"revision", "title", "display_project_id"}:
+                raise Fault("invalid_routine_metadata", 400)
+            if type(body.get("revision")) is not int:
+                raise Fault("state_conflict", 409)
+            routine = self.store.get("routine", routine_id)
+            if "title" in body:
+                title = body["title"]
+                if not isinstance(title, str) or not title.strip() or len(title.strip()) > 100:
+                    raise Fault("invalid_routine_title", 400)
+                routine["title"] = title.strip()
+            if "display_project_id" in body:
+                project_id = body["display_project_id"]
+                if project_id is not None:
+                    if not isinstance(project_id, str) or not project_id:
+                        raise Fault("invalid_project_id", 400)
+                    self.store.get("project", project_id)
+                # Presentation affiliation, deliberately not execution project_id.
+                routine["display_project_id"] = project_id
+            return self.store.put("routine", routine, expected=body["revision"])
+
+    def update_routine(self, actor_bot_id, routine_id, body, *, turn=None, require_approval=False):
         with self.store.atomic():
             self._require_direct_user(turn)
+            if require_approval:
+                if type(body.get("revision")) is not int:
+                    raise Fault("state_conflict", 409)
+                if set(body) - {"revision", "instruction", "schedule", "timezone"}:
+                    raise Fault("invalid_routine_edit", 400)
             routine = self.store.get("routine", routine_id)
             if routine["owner_bot_id"] != actor_bot_id and self.bot(actor_bot_id)["kind"] != "main":
                 raise Fault("routine_forbidden", 403)
+            old_sequence = (routine.get("schedule"), routine.get("timezone"))
             if "instruction" in body:
                 routine["instruction"] = text(body["instruction"], 8000)
             if "timezone" in body:
@@ -8955,6 +8996,8 @@ class Service:
             if "schedule" in body:
                 routine["schedule"] = body["schedule"]
             due = next_run(routine["schedule"], routine["timezone"], time.time())
+            if require_approval and due is None:
+                raise Fault("routine_time_in_past", 400)
             if "active" in body:
                 if not isinstance(body["active"], bool):
                     raise Fault("invalid_routine_active", 400)
@@ -8963,7 +9006,9 @@ class Service:
             # the operator approved, the standing write authority no longer matches an
             # approved version — re-gate to pending and disarm until re-approved. Operator
             # edits (turn is None) re-approve in place (their session is the authorization).
-            if turn is None:
+            if require_approval:
+                routine.update(approval_state="pending", approved_digest=None, active=False)
+            elif turn is None:
                 routine["approval_state"] = "approved"
                 routine["approved_digest"] = self._routine_approval_digest(routine)
             elif not self._routine_approved(routine):
@@ -8971,6 +9016,9 @@ class Service:
                 routine["approved_digest"] = None
                 routine["active"] = False
             routine["next_run_at"] = due if routine["active"] and self._routine_approved(routine) else None
+            if old_sequence != (routine.get("schedule"), routine.get("timezone")) or routine["next_run_at"] is not None:
+                routine["schedule_version"] = routine.get("schedule_version", 0) + 1
+                routine["schedule_anchor"] = routine["next_run_at"]
             return self.store.put("routine", routine, expected=body.get("revision", -1))
 
     def pause_routine(self, actor_bot_id, routine_id, active=False, *, turn=None):
@@ -8989,6 +9037,9 @@ class Service:
                 raise Fault("routine_not_approved", 403)
             routine["active"] = bool(active)
             routine["next_run_at"] = next_run(routine["schedule"], routine["timezone"], time.time()) if active else None
+            if active:
+                routine["schedule_version"] = routine.get("schedule_version", 0) + 1
+                routine["schedule_anchor"] = routine["next_run_at"]
             return self.store.put("routine", routine)
 
     def _connector_task_online(self, task):
@@ -9077,6 +9128,7 @@ class Service:
                     "id": identity, "routine_id": routine["id"], "work_id": None,
                     "turn_id": None, "scheduled_for": scheduled_for, "reason": reason,
                     "outcome": "coalesced", "coalesce_reason": blocked,
+                    "schedule_version": routine.get("schedule_version", 0),
                     "created": time.time()})
             # Routine fire is new background work -> subject to backpressure. If the
             # queue is full, do not materialize now; routine_step retries on the next
@@ -9097,6 +9149,7 @@ class Service:
                 # not derive the trigger time from next_run_at (it would show the NEXT
                 # fire, or None for a one-shot) — a confidently-wrong authoritative fact.
                 "scheduled_for": scheduled_for,
+                "schedule_version": routine.get("schedule_version", 0),
                 "routine_owner_policy": self._routine_owner_policy(routine),
                 "handoff": None, "kind": "routine", "routine_id": routine["id"], "created": time.time(),
                 "checkpoint": checkpoint(routine["instruction"])})
@@ -9104,6 +9157,7 @@ class Service:
             turn = self.new_turn(routine["owner_bot_id"], work, routine["instruction"], "routine",
                                  "routine:" + routine["id"], priority=3, root_request_id=root)
             run = self.store.put("routine_run", {"id": identity, "routine_id": routine["id"], "work_id": work["id"],
+                "schedule_version": routine.get("schedule_version", 0),
                 "turn_id": turn["turn_id"], "scheduled_for": scheduled_for, "reason": reason, "created": time.time()})
             return run
 

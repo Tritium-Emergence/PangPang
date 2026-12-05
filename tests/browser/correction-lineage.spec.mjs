@@ -41,8 +41,11 @@ test('a correction re-attributes to the target Work (append-only; raw message un
 
   // 2) The user continues Work A and moves the previous message with it.
   await gotoWork(page);
-  const goal = page.locator('#work-grid p.line-clamp-2', {hasText: '阿里估值怎么样'});
-  await goal.locator('xpath=..').getByRole('button', {name: '继续此 Work'}).click();
+  await page.getByRole('button',{name:'按工作',exact:true}).click();
+  await page.getByLabel('工作类型',{exact:true}).selectOption('work');
+  const goal = page.locator('#work-grid .wc-row-name > button', {hasText: '阿里估值怎么样'});
+  await goal.click();
+  await page.locator('#work-calendar-detail').getByRole('button', {name:'继续此 Work',exact:true}).click();
   await expect(page.getByTestId('continue-target')).toContainText('阿里估值');
   await page.getByTestId('move-previous-message').check();
   const [resp] = await Promise.all([

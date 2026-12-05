@@ -66,9 +66,11 @@ test('first setup, real Pi bot creation, device configuration and sealed credent
 
   await page.locator('[data-view="work"]').click();
   await expect(page.locator('#projects-grid')).toBeVisible();
-  await expect(page.locator('#routines')).toBeVisible();
-  await expect(page.locator('#recovery')).toBeVisible();
-  await expect(page.locator('#routines')).toContainText('暂无例行任务');
+  await expect(page.locator('#work-calendar')).toBeVisible();
+  await expect(page.locator('#recovery')).toBeAttached();
+  await page.getByRole('button',{name:'按工作',exact:true}).click();
+  await page.getByLabel('工作类型',{exact:true}).selectOption('routine');
+  await expect(page.locator('#work-grid')).toContainText('没有此类事项');
   await page.locator('[data-view="hosts"]').click();
   await expect(page.locator('#hosts')).toContainText('浏览器测试电脑');
   await page.locator('#pair-device').click();

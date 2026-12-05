@@ -16,6 +16,7 @@ approval) are seeded via REAL service calls, not raw store.put, so the contract
 exercises genuine state machines.
 """
 import json
+import hashlib
 import os
 import sys
 import tempfile
@@ -366,6 +367,41 @@ def run_activity():
     serve(app, TOKEN, port=PORT).serve_forever()
 
 
+def run_calendar():
+    """Real read models and operator mutations, with no scheduler/executor loop."""
+    from datetime import datetime
+    root = Path(tempfile.mkdtemp(prefix="pangpang-calendar-"))
+    workspace = root / 'workspace'
+    workspace.mkdir()
+    app = Service(config(workspace), root / "data")
+    stamp = datetime.fromisoformat('2026-12-05T08:00:00+08:00').timestamp()
+    project = app.create_project('bot-main', {'title': '发布准备'})
+    app.set_project_target_date(project['id'], {'target_date': '2026-12-20'})
+    for title, total in [('每日跟进', 23), ('密集分页', 75)]:
+        r = app.create_routine('bot-main', {'instruction': title + '\n完整执行目标', 'schedule': {'type': 'interval', 'minutes': 65}})
+        r = app.pause_routine('bot-main', r['id'])
+        app.routine_metadata(r['id'], {'revision': r['revision'], 'title': title})
+        for i in range(total):
+            wid = title + '-work' if i == total - 1 else None
+            if wid:
+                app.store.put('work', {'id': wid, 'goal': title + '最后一次结果', 'owner_bot_id': 'bot-main',
+                    'status': 'failed', 'kind': 'conversation', 'routine_id': r['id'], 'created': stamp,
+                    'scheduled_for': stamp + i * 60, 'checkpoint': {'summary': '需要查看执行回执'}})
+                app.store.put('notification', {'id': title + '-note', 'work_id': wid, 'kind': 'result', 'read': False})
+            app.store.put('routine_run', {'id': title + '-run-' + str(i), 'routine_id': r['id'], 'work_id': wid,
+                'scheduled_for': stamp + i * 60, 'schedule_version': 1, 'outcome': 'coalesced' if not wid else None,
+                'coalesce_reason': 'active_work' if not wid else None})
+    for i in range(111):
+        app.store.put('work', {'id': 'calendar-independent-%03d' % i, 'goal': '未排期工作 %03d' % i,
+            'owner_bot_id': 'bot-main', 'status': 'delivered', 'kind': 'conversation'})
+    output = workspace / 'calendar-result.txt'
+    output.write_text('Actual calendar work artifact', encoding='utf-8')
+    app.store.put('artifact', {'id': 'calendar-result', 'path': str(output), 'name': output.name,
+        'work_id': '每日跟进-work', 'host_id': 'local', 'size': output.stat().st_size,
+        'digest': hashlib.sha256(output.read_bytes()).hexdigest()})
+    serve(app, TOKEN, port=PORT).serve_forever()
+
+
 def run_catalog_window():
     """One configured profile whose stored window is 32K. No seeded turns."""
     root = Path(tempfile.mkdtemp(prefix="pangpang-catalog-window-"))
@@ -380,6 +416,8 @@ def run_catalog_window():
 
 if SCENARIO == "studio":
     run_studio()
+elif SCENARIO == "calendar":
+    run_calendar()
 elif SCENARIO == "correction":
     run_correction()
 elif SCENARIO == "catalog-window":

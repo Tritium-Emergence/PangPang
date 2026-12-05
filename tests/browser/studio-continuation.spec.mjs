@@ -3,29 +3,14 @@
 // switch (/ commit 4673997); the next send carries continue_work_id equal to the
 // targeted Work.
 import {test, expect} from '@playwright/test';
-import {login, selectBot, gotoWork, snapshot, BOT} from './_studio.mjs';
+import {login, selectBot, gotoWork, openWorkDetail, snapshot, BOT} from './_studio.mjs';
 
 const GOAL = '帮我整理上周的会议纪要';
 
-// The work-grid is ONE global newest-first grid (all bots) paginated at 10/page —
-// identical to the frozen 1.0 shell. The target lives wherever recency places it, so
-// walk back to page 1 then forward until the card appears (never a page-1 assumption).
-async function findWorkCard(page, goal) {
-  const prev = page.locator('#work-grid .pager button', {hasText: '上一页'});
-  while ((await prev.count()) > 0 && !(await prev.isDisabled())) { await prev.click(); }
-  for (let i = 0; i < 10; i++) {
-    const card = page.locator('#work-grid .panel', {hasText: goal}).first();
-    if ((await card.count()) > 0) return card;
-    const next = page.locator('#work-grid .pager button', {hasText: '下一页'});
-    if ((await next.count()) === 0 || (await next.isDisabled())) break;
-    await next.click();
-  }
-  return page.locator('#work-grid .panel', {hasText: goal}).first();
-}
 
 async function startContinue(page) {
   await gotoWork(page);
-  const card = await findWorkCard(page, GOAL);
+  const card = await openWorkDetail(page, GOAL);
   await card.getByRole('button', {name: '继续此 Work'}).click();
   await expect(page.getByTestId('continue-target')).toBeVisible();
   await expect(page.getByTestId('continue-target')).toContainText(GOAL.slice(0, 10));

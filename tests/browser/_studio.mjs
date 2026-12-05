@@ -28,6 +28,32 @@ export async function selectBot(page, name) {
 export async function gotoWork(page) {
   await page.locator('[data-view="work"]').click();
   await expect(page.locator('#work-view')).toBeVisible();
+  // Legacy contracts inspect execution controls/artifacts explicitly. The new
+  // main calendar starts compact; expose those secondary sections for the test.
+  for (const section of await page.locator('.work-secondary').all()) {
+    if ((await section.getAttribute('open')) === null) await section.locator(':scope > summary').click();
+  }
+}
+
+export async function openCalendarDetail(page, goal, type='work') {
+  await page.getByRole('button', {name:'按工作',exact:true}).click();
+  await page.getByLabel('工作类型',{exact:true}).selectOption(type);
+  const list=page.locator('#work-grid');
+  await expect(page.getByRole('status').filter({hasText:'正在读取'})).toHaveCount(0);
+  for(let i=0;i<30;i++) {
+    const row=list.locator('.wc-row',{hasText:goal}).first();
+    if(await row.count()) {await row.locator('.wc-row-name > button').click();await expect(page.locator('#work-calendar-detail')).toBeVisible();return page.locator('#work-calendar-detail');}
+    const next=list.getByRole('button',{name:'下一页',exact:true});
+    if(!(await next.count())||await next.isDisabled())break;
+    await next.click();
+    await expect(page.getByRole('status').filter({hasText:'正在读取'})).toHaveCount(0);
+  }
+  throw new Error('Work was not found: '+goal);
+}
+export const openWorkDetail = (page,goal) => openCalendarDetail(page,goal,'work');
+export async function continueWork(page, goal) {
+  const detail=await openWorkDetail(page,goal);
+  await detail.getByRole('button',{name:'继续此 Work',exact:true}).click();
 }
 
 // Wait until a bot has no runnable turn, so a spec that measures/sends is not

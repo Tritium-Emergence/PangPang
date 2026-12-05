@@ -2,7 +2,7 @@
 // browser; approval/stop/idempotency still run against the real server in their
 // existing specs. No test-only backend routes and no client-side reality engine.
 import {test, expect} from '@playwright/test';
-import {login, gotoWork, BOT, selectBot} from './_studio.mjs';
+import {login, gotoWork, BOT, selectBot, openWorkDetail, openCalendarDetail} from './_studio.mjs';
 
 import {PNG, WEBM, WAV, project, routeArtifacts} from './_parity.mjs';
 const msg = (id, created, content, extra = {}) => ({id, created, bot_id: 'bot-main', from: 'bot-main', kind: 'assistant', content,...extra});
@@ -11,7 +11,7 @@ let errors;
 test.beforeEach(async ({page}) => { errors = []; page.on('pageerror', (e) => errors.push(e.message)); });
 test.afterEach(async ({page}) => { await page.unrouteAll({behavior: 'wait'}); expect(errors).toEqual([]); });
 
-test('four independent pagers bound cards to ten and report the exact loaded total', async ({page}) => {
+test('task and artifact pagers retain their independent bounded pages', async ({page}) => {
   await project(page, (s) => {
     s.work = Array.from({length: 23}, (_, i) => work('w' + i));
     s.routines = Array.from({length: 23}, (_, i) => ({id: 'r' + i, instruction: '计划' + i, active: true, approval_state: 'approved', schedule: {type: 'daily', time: '04:00'}, timezone: 'Asia/Shanghai'}));
@@ -21,7 +21,7 @@ test('four independent pagers bound cards to ten and report the exact loaded tot
   await routeArtifacts(page, Array.from({length: 23}, (_, i) => ({id: 'a' + i, path: 'file' + i + '.txt'})));
   await login(page); await gotoWork(page);
   // Work/Routine/Task page a bounded snapshot, so they can report its exact total.
-  for (const id of ['work-grid', 'routines', 'tasks']) {
+  for (const id of ['tasks']) {
     const grid = page.locator('#' + id), pager = grid.locator('.pager');
     await expect(grid.locator(':scope >.panel')).toHaveCount(10);
     await expect(pager.getByRole('button', {name: '‹ 上一页'})).toBeDisabled();
@@ -295,15 +295,16 @@ test('work/project/checkpoint/exchange and task evidence remain inspectable', as
   });
   await login(page); await gotoWork(page);
   for (const text of ['项目目标', '1 项工作', '1 项仍需关注']) await expect(page.locator('#projects-grid')).toContainText(text);
-  for (const text of ['创建于', '摘要', '推进中']) await expect(page.locator('#work-grid')).toContainText(text);
+  await page.getByRole('button',{name:'按工作',exact:true}).click();
+  await page.getByLabel('工作类型',{exact:true}).selectOption('work');
+  await expect(page.locator('#work-grid')).toContainText('完整工作要求');
   for (const text of ['研究', '完成项目', '下一步行动', '等待依赖']) await expect(page.locator('#work-grid')).not.toContainText(text);
-  await page.getByRole('button', {name: '查看详情', exact: true}).click();
-  for (const text of ['研究', '完成项目', '下一步行动', '等待依赖']) await expect(page.locator('#work-detail-dialog')).toContainText(text);
-  for (const text of ['完整工作要求', 'Bot 间消息', '消息历史', '胖胖 → peer']) await expect(page.locator('#work-detail-dialog')).toContainText(text);
-  await page.locator('#work-detail-dialog summary').click();
-  await expect(page.locator('#work-detail-dialog details')).toContainText('source_work_id');
-  await expect(page.locator('#work-detail-dialog details')).toContainText('detail');
-  await page.locator('#work-detail-close').click();
+  await openWorkDetail(page,'完整工作要求');
+  for (const text of ['研究', '完成项目', '下一步行动', '等待依赖']) await expect(page.locator('#work-calendar-detail')).toContainText(text);
+  for (const text of ['完整工作要求', 'Bot 间消息', '消息历史', '胖胖 → peer']) await expect(page.locator('#work-calendar-detail')).toContainText(text);
+  await page.locator('#work-calendar-detail summary').filter({hasText:'Bot 间消息'}).click();
+  await expect(page.locator('#work-calendar-detail')).toContainText('消息历史');
+  await page.keyboard.press('Escape');
   await page.locator('#tasks summary').click();
   for (const text of ['chosen', 'codex', '输入', '输出', 'pid', '123', '证据错误', '同目录的后续任务会排队']) await expect(page.locator('#tasks')).toContainText(text);
   for (const area of ['#tasks', '#recovery']) for (const name of ['确认从未启动', '确认已停止']) await expect(page.locator(area).getByRole('button', {name})).toBeVisible();
@@ -311,28 +312,40 @@ test('work/project/checkpoint/exchange and task evidence remain inspectable', as
 
 test('routine schedule, authority restrictions and derived Work truth are visible', async ({page}) => {
   await project(page, (s) => {
-    s.routines = ['daily', 'weekly', 'interval', 'one-shot'].map((type, i) => ({id: 'r' + i, instruction: type, approval_state: i === 0 ? 'pending': 'approved', active: i < 2, schedule: {type, time: '04:00', weekdays: ['mon', 'fri'], minutes: 30, at: '2026-10-05T04:00:00'}, timezone: 'Asia/Shanghai', next_run_at: 100, last_run_at: 90, owner_policy: {name: '例行 Bot', role: '研究岗位', instructions: '长期研究指令'}, authority: {grant_write: false, required_host_id: 'host-only', required_installation_id: 'cli-only'}}));
+    s.routines = ['daily', 'weekly', 'interval', 'one-shot'].map((type, i) => ({id: 'r' + i, instruction: type, approval_state: i === 0 ? 'pending': 'approved', active: i < 2, schedule: {type, time: '04:00', weekdays: [0, 4], minutes: 30, at: '2026-10-05T04:00:00'}, timezone: 'Asia/Shanghai', next_run_at: 100, last_run_at: 90, owner_policy: {name: '例行 Bot', role: '研究岗位', instructions: '长期研究指令'}, authority: {grant_write: false, required_host_id: 'host-only', required_installation_id: 'cli-only'}}));
     s.work = [work('routine-work', {routine_id: 'r0', attention: 'blocked'})];
   });
   await login(page); await gotoWork(page);
-  for (const text of ['每天 04:00', '每周 mon,fri 04:00', '每 30 分钟', '一次 · 2026-10-05', 'Asia/Shanghai', '下次', '上次', '待批准', '待触发', '已暂停', '已触发', 'host-only', 'cli-only', '研究岗位', '长期研究指令', '受阻']) await expect(page.locator('#routines')).toContainText(text);
-  await expect(page.locator('#routines input[type="checkbox"]')).not.toBeChecked();
-  await expect(page.locator('#routines')).not.toContainText('只读');
-  await expect(page.locator('#routines')).toContainText('已派生工作：1 项（已加载）受阻');
-  for (const timestamp of [100, 90]) {
-    const value = await page.evaluate(n => new Date(n * 1000).toLocaleString('zh-CN', {hour12: false}), timestamp);
-    await expect(page.locator('#routines')).toContainText(value);
+  for (const [name,schedule,state] of [['daily','每天 04:00','待批准'],['weekly','每周 0,4 04:00','待触发'],['interval','每 30 分钟','已暂停'],['one-shot','一次 · 2026-10-05','已触发']]) {
+    await openCalendarDetail(page,name,'routine');
+    const card=page.locator('#work-calendar-detail .routine');
+    for(const text of [schedule,state,'Asia/Shanghai','下次','上次','host-only','cli-only'])await expect(card).toContainText(text);
+    await card.locator('summary').click();
+    for(const text of ['研究岗位','长期研究指令'])await expect(card).toContainText(text);
+    if(name==='daily') {
+      await expect(card.locator('input[type="checkbox"]')).not.toBeChecked();
+      await expect(page.locator('#work-calendar-detail .wc-page')).toContainText('受阻');
+    }
+    await expect(card).not.toContainText('只读');
+    for (const timestamp of [100,90]) {
+      const value=await page.evaluate(n=>new Date(n*1000).toLocaleString('zh-CN',{hour12:false,timeZone:'Asia/Shanghai'}),timestamp);
+      await expect(card).toContainText(value);
+    }
+    await page.keyboard.press('Escape');
   }
+
 });
 
 test('continue selects owning Bot before installing the exact one-shot target', async ({page}) => {
   await project(page, (s) => { s.work = [work('other-owner', {goal: '另一个 Bot 的工作', owner_bot_id: s.bots.find((b) => b.name === BOT.aux).id})]; });
   await login(page); await gotoWork(page);
-  await page.locator('#work-grid').getByRole('button', {name: '打开 Bot', exact: true}).click();
+  await openWorkDetail(page,'另一个 Bot 的工作');
+  await page.locator('#work-calendar-detail').getByRole('button',{name:'打开工作对话',exact:true}).click();
   await expect(page.locator('#bot-name')).toHaveText(BOT.aux);
   await expect(page.locator('#continue-target')).toHaveCount(0);
   await selectBot(page, BOT.main); await gotoWork(page);
-  await page.locator('#work-grid').getByRole('button', {name: '继续此 Work'}).click();
+  await openWorkDetail(page,'另一个 Bot 的工作');
+  await page.locator('#work-calendar-detail').getByRole('button',{name:'继续此 Work',exact:true}).click();
   await expect(page.locator('#bot-name')).toHaveText(BOT.aux);
   await expect(page.locator('#continue-target')).toContainText('下一条消息将继续此 Work：另一个 Bot 的工作');
   let sent;

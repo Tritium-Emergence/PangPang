@@ -31,6 +31,9 @@ export default {
   work: {phase: {new: 'Just started', delivered: 'Delivered'}, checkpoint: {phase: 'Current phase', summary: 'Progress', completed: 'Completed', next_actions: 'Next', blocked_on: 'Waiting / Blocked'}},
   format: {sizeUnknown: 'Size unknown', empty: '—', daily: 'Daily at {{time}}', weekly: 'Weekly {{weekdays}} {{time}}', interval: 'Every {{minutes}} min', oneShot: 'Once · {{at}}', noTimezone: 'No timezone'},
   errors: {
+    work_calendar_expired: 'This work snapshot expired. Choose Reload to read current records.',
+    routine_time_in_past: 'The scheduled time has passed. Choose a future time.',
+    invalid_routine_title: 'Enter a schedule title of up to 100 characters.',
     cloud_upgrade_target_changed: 'The cloud version changed. Refresh and confirm the upgrade again.',
     device_upgrade_in_progress: 'A device upgrade is in progress. Check the results shortly.',
     operation_failed: 'Operation failed.',
@@ -566,7 +569,7 @@ export default {
 
   nav: {
 
-    chat: 'Bots & Chat', work: 'Work & Output', hosts: 'My Computers', brand: 'PangPang', partners: 'Long-term partners', projects: 'Projects',
+    chat: 'Bots & Chat', work: 'Work', hosts: 'My Computers', brand: 'PangPang', partners: 'Long-term partners', projects: 'Projects',
 
     createBotTitle: 'Create a long-term bot', settingsTitle: 'Edit current bot', settings: 'Settings', busyTitle: 'Server: in progress',
 
@@ -602,7 +605,7 @@ export default {
 
     botProposalTarget: 'Existing: {{name}}',
 
-    more: '{{n}} more — see Work & Output', empty: 'Nothing needs your attention.',
+    more: '{{n}} more — see Work', empty: 'Nothing needs your attention.',
 
   },
 

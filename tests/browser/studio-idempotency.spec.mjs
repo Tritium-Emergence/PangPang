@@ -3,7 +3,7 @@
 // deterministic continue_work_* invalid errors clear it. The KEY-REUSE half is
 // proven deterministically in tests/test_web_idempotency_ui.mjs (no browser race).
 import {test, expect} from '@playwright/test';
-import {login, selectBot, gotoWork} from './_studio.mjs';
+import {login, selectBot, gotoWork, continueWork} from './_studio.mjs';
 
 test('a transient send failure does NOT clear an explicit continueTarget', async ({page}) => {
   await login(page);
@@ -11,7 +11,7 @@ test('a transient send failure does NOT clear an explicit continueTarget', async
 
   // Establish an explicit continuation target on Work A.
   await gotoWork(page);
-  await page.locator('#work-grid .panel', {hasText: '当前工作 A'}).first().getByRole('button', {name: '继续此 Work'}).click();
+  await continueWork(page, '当前工作 A');
   await expect(page.getByTestId('continue-target')).toBeVisible();
 
   // A transient (non-continue_work_*) failure must keep the target.

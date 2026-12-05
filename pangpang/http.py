@@ -356,6 +356,9 @@ def serve(service, token, host="127.0.0.1", port=8790, origin=None):
                     self.respond(service.store.find("project")); return
                 if parts == ["calendar-events"]:
                     self.respond(service.calendar_events()); return
+                if parts == ["work-calendar"]:
+                    from .work_calendar import query as work_calendar_query
+                    self.respond(work_calendar_query(service, query)); return
                 if len(parts) == 3 and parts[0] == "projects" and parts[2] == "messages":
                     offset = max(0, int(query.get("offset", [0])[0]))
                     limit = min(200, max(1, int(query.get("limit", [200])[0])))
@@ -419,7 +422,7 @@ def serve(service, token, host="127.0.0.1", port=8790, origin=None):
                     self.respond(result)
                     return
                 raise Fault("not_found", 404)
-            except (BrokenPipeError, ConnectionResetError):
+            except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
                 pass
             except Exception as error:
                 self.error(error)
@@ -624,6 +627,8 @@ def serve(service, token, host="127.0.0.1", port=8790, origin=None):
                         return service.create_project(body.get("bot_id") or body.get("lead_bot_id"), body)
                     if parts == ["calendar-events"]:
                         return service.save_calendar_event(body)
+                    if parts == ["routines"]:
+                        return service.create_routine("bot-main", body, future_required=True)
                     if len(parts) == 2 and parts[0] == "calendar-events":
                         return service.save_calendar_event(body, parts[1])
                     if len(parts) == 3 and parts[0] == "calendar-events" and parts[2] == "delete":
@@ -666,6 +671,8 @@ def serve(service, token, host="127.0.0.1", port=8790, origin=None):
                         routine_id, verb = parts[1:]
                         routine = service.store.get("routine", routine_id)
                         owner = routine["owner_bot_id"]
+                        if verb == "metadata": return service.routine_metadata(routine_id, body)
+                        if verb == "edit": return service.update_routine(owner, routine_id, body, require_approval=True)
                         if verb == "run": return service.run_routine_now(owner, routine_id)
                         if verb == "pause": return service.pause_routine(owner, routine_id, False)
                         if verb == "resume": return service.pause_routine(owner, routine_id, True)
@@ -757,7 +764,7 @@ def serve(service, token, host="127.0.0.1", port=8790, origin=None):
                             "http:" + path, key, journal_body, inner)); return
                     routing[0] = service.resolve_continuation(parts[1], normalized)
                 self.respond(action() if external else service.store.once("http:" + path, key, journal_body, action))
-            except (BrokenPipeError, ConnectionResetError):
+            except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
                 pass
             except Exception as error:
                 self.error(error)
