@@ -191,6 +191,9 @@ class Broker:
         # task sends nothing here and the device's bind sees None==None (compat).
         if task.get("required_outputs"):
             payload["required_outputs"] = task["required_outputs"]
+        if payload["min_contract_version"] >= 5:
+            for key in ("required_outputs", "deadline_at", "knowledge_connections", "lean_enabled"):
+                payload[key] = payload["contract"][key]
         # Attempt-frozen host concurrency cap for device-side admission (not in
         # spec_digest). Prefer the value stamped at queued->starting so replay of
         # the durable start command stays identity-stable when the operator later

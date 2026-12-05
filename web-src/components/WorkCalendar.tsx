@@ -28,6 +28,7 @@ import { Facts } from "./Facts";
 import { ProjectStatusControl } from "./OverviewPanel";
 import { displayProjectStatus } from "../projectStatus";
 import { progressPhaseText } from "../pure";
+import { ExecutionDetails } from "./ExecutionOptions";
 
 function dateTime(stamp?: number | null) {
   return stamp == null
@@ -1181,6 +1182,7 @@ export function WorkCalendar({ store }: { store: Store }) {
                   done={reload}
                 />
               ) : null}
+              {detail.type === "project" && detail.id ? <ExecutionDetails kind="projects" id={detail.id} refreshKey={data.snapshot} /> : detail.work?.id ? <ExecutionDetails kind="works" id={detail.work.id} refreshKey={data.snapshot} /> : null}
               {detail.type === "event" && detail.event ? (
                 <>
                   <p>

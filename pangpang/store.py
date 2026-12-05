@@ -200,7 +200,7 @@ def task_lock_workspace(task):
 # highest version it speaks; broker.start holds a v3 task until the device proves 3,
 # so a device that would ignore the floor never runs it. v2 stays accepted for
 # legacy (floor-less) tasks.
-CONTRACT_VERSION = 4
+CONTRACT_VERSION = 5
 
 # Every field launch_contract emits, per version. The device requires the exact set:
 # contract_digest is only a hash — it cannot detect a DELETED field
@@ -215,7 +215,9 @@ _CONTRACT_V2_KEYS = frozenset({
 # ONLY when it declares required_outputs; a plain task stays v3 (compat preserved).
 CONTRACT_KEYS = {2: _CONTRACT_V2_KEYS,
                  3: _CONTRACT_V2_KEYS | {"supervision_floor"},
-                 4: _CONTRACT_V2_KEYS | {"supervision_floor", "required_outputs"}}
+                 4: _CONTRACT_V2_KEYS | {"supervision_floor", "required_outputs"},
+                 5: _CONTRACT_V2_KEYS | {"supervision_floor", "required_outputs", "deadline_at",
+                                         "knowledge_connections", "lean_enabled"}}
 CONTRACT_REQUIRED_KEYS = CONTRACT_KEYS[CONTRACT_VERSION]
 
 
@@ -223,6 +225,8 @@ def contract_version_for(task):
     """v4 iff the task declares a HARD required_outputs contract (those files
     must be bound cloud→device); else v3 iff it carries a frozen supervision floor
     (every task submitted by this version); a legacy floor-less task keeps v2."""
+    if task.get("deadline_at") is not None or task.get("knowledge_connections") or task.get("lean_enabled"):
+        return 5
     if task.get("required_outputs"):
         return 4
     return 3 if task.get("supervision_floor") is not None else 2
@@ -265,6 +269,10 @@ def launch_contract(task):
         # declared order; it is not sorted — a path's position is not semantic but the
         # list identity must round-trip exactly for the digest/bind to hold).
         contract["required_outputs"] = list(task.get("required_outputs", []))
+    if version >= 5:
+        contract.update(deadline_at=task.get("deadline_at"),
+                        knowledge_connections=task.get("knowledge_connections", []),
+                        lean_enabled=task.get("lean_enabled", False))
     return contract
 
 def verify_launch_contract(task, device_contract_version=CONTRACT_VERSION):
@@ -313,7 +321,7 @@ def verify_launch_contract(task, device_contract_version=CONTRACT_VERSION):
     # contract no longer matches the signed v4 contract (fail-closed). For v2/v3 both
     # sides are absent (None == None) so the compat path is unaffected.
     for k in ("execution_id", "installation_id", "outputs", "prompt", "policy_digest",
-              "supervision_floor", "required_outputs"):
+              "supervision_floor", "required_outputs", "deadline_at", "knowledge_connections", "lean_enabled"):
         if task.get(k) != contract.get(k):
             return "local_contract_payload_mismatch"
     if _contract_inputs(task) != contract.get("inputs"):

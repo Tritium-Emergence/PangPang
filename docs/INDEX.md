@@ -9,6 +9,7 @@
 | [../README.md](../README.md) | 产品入口：定位、快速开始、核心能力 |
 | [INSTALL.md](INSTALL.md) | 安装、首次启动与行为边界 |
 | [MODEL-PROVIDERS.md](MODEL-PROVIDERS.md) | 模型接入与兼容配置 |
+| [PROJECT-EXECUTION.md](PROJECT-EXECUTION.md) | 项目协作方式、用量、Knowledge MCP 接口与可选 Lean |
 
 ## 2. 运维与安全
 

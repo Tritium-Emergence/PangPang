@@ -119,6 +119,11 @@ class LocalSetup:
              "argv": [found["binary"], *cat["argv"]],
              "cwd": cwd, "prompt_mode": "stdin", "risk": "write", "resource_keys": old.get("resource_keys", []),
              "max_concurrency": old.get("max_concurrency", cat["concurrency"]), "env_allowlist": []}
+        if "knowledge_bindings" in body or old.get("knowledge_bindings"):
+            from .knowledge import validate_bindings
+            e["knowledge_bindings"] = validate_bindings(body.get("knowledge_bindings", old.get("knowledge_bindings")))
+            e["env_allowlist"] = list(dict.fromkeys(list(old.get("env_allowlist", [])) +
+                [b["bearer_token_env"] for b in e["knowledge_bindings"] if b.get("bearer_token_env")]))
         if env:
             e["env"] = dict(env)
         if extra_argv:
@@ -140,6 +145,10 @@ class LocalSetup:
                 e["secret_refs"] = {env_name: "pending-" + digest([identity, e.get("extra_env")])}
         elif old.get("secret_refs") and e.get("extra_env") != old.get("extra_env"):
             raise Fault("endpoint_change_requires_new_api_key")
+        for binding in e.get("knowledge_bindings", []):
+            env_key = binding.get("bearer_token_env")
+            if env_key in (old.get("secret_refs") or {}):
+                e.setdefault("secret_refs", {})[env_key] = old["secret_refs"][env_key]
         candidate = copy.deepcopy(self.c.config)
         candidate["installations"] = [x for x in candidate["installations"] if x["id"] != identity] + [e]
         self.save(candidate)

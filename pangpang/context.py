@@ -533,6 +533,10 @@ def projection(service, turn):
         }
     if work.get("project_id"):
         packet["project"] = model_project_view(service.store.get("project", work["project_id"]))
+    from . import project_execution
+    execution_settings = project_execution.policy(service, work,
+        turn.get("accounted_root_request_id") or turn.get("trigger_root_request_id"))
+    packet["execution_options"] = project_execution.brief(execution_settings)
     # Files attached to this turn / this Work — so the model never says "no
     # attachment" or edits the wrong file. Bounded; content stays behind read_evidence.
     manifest = _evidence_manifest(service, consumed, work)

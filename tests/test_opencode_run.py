@@ -54,25 +54,25 @@ def _execution_id(byte):
 class OpenCodeArgvTests(unittest.TestCase):
     def test_family_command_gains_one_run_and_not_the_prompt(self):
         bare = runner.executor_argv({"argv": ["opencode"]}, PROMPT)
-        self.assertEqual(bare, ["opencode", "run"])
+        self.assertEqual(bare, ["opencode", "run", "--format", "json"])
         wrapped = runner.executor_argv(
             {"argv": ["/Users/me/.local/bin/gemini-opencode"]}, PROMPT)
-        self.assertEqual(wrapped, ["/Users/me/.local/bin/gemini-opencode", "run"])
+        self.assertEqual(wrapped, ["/Users/me/.local/bin/gemini-opencode", "run", "--format", "json"])
         windows = runner.executor_argv(
             {"argv": [r"C:\Tools\Gemini-OpenCode.CMD"]}, PROMPT)
-        self.assertEqual(windows, [r"C:\Tools\Gemini-OpenCode.CMD", "run"])
+        self.assertEqual(windows, [r"C:\Tools\Gemini-OpenCode.CMD", "run", "--format", "json"])
         exe = runner.executor_argv({"argv": ["opencode.exe"]}, PROMPT)
-        self.assertEqual(exe, ["opencode.exe", "run"])
+        self.assertEqual(exe, ["opencode.exe", "run", "--format", "json"])
         flagged = runner.executor_argv(
             {"argv": ["opencode", "-m", MODEL, "--pure"]}, PROMPT)
-        self.assertEqual(flagged, ["opencode", "-m", MODEL, "--pure", "run"])
+        self.assertEqual(flagged, ["opencode", "-m", MODEL, "--pure", "run", "--format", "json"])
         inline = runner.executor_argv(
             {"argv": ["opencode", "--model=" + MODEL]}, PROMPT)
-        self.assertEqual(inline, ["opencode", "--model=" + MODEL, "run"])
+        self.assertEqual(inline, ["opencode", "--model=" + MODEL, "run", "--format", "json"])
         # A flag value of `run` is not the subcommand.
         titled = runner.executor_argv(
             {"argv": ["opencode", "--title", "run"]}, PROMPT)
-        self.assertEqual(titled, ["opencode", "--title", "run", "run"])
+        self.assertEqual(titled, ["opencode", "--title", "run", "run", "--format", "json"])
         for argv in (bare, wrapped, windows, exe, flagged, inline, titled):
             self.assertNotIn(PROMPT, argv)
             self.assertNotIn("--auto", argv)
@@ -81,7 +81,7 @@ class OpenCodeArgvTests(unittest.TestCase):
 
     def test_existing_run_is_not_doubled_and_other_commands_stay(self):
         already = ["gemini-opencode", "run"]
-        self.assertEqual(runner.executor_argv({"argv": already}, PROMPT), already)
+        self.assertEqual(runner.executor_argv({"argv": already}, PROMPT), already + ["--format", "json"])
         formatted = ["opencode", "run", "--format", "json"]
         self.assertEqual(runner.executor_argv({"argv": formatted}, PROMPT), formatted)
         serve = ["opencode", "serve", "--port", "4096"]
@@ -199,7 +199,7 @@ class OpenCodeLaunchTests(unittest.TestCase):
     def test_wrapper_with_empty_argv_runs_and_receives_stdin_prompt(self):
         spec, receipt, recorded = self._run("gemini-opencode-local", _execution_id("ab"))
         self.assertEqual(spec["argv"], [str(self.script)])
-        self.assertEqual(recorded["inner"], ["opencode", "-m", MODEL, "run"])
+        self.assertEqual(recorded["inner"], ["opencode", "-m", MODEL, "run", "--format", "json"])
         self.assertEqual(recorded["inner"].count("run"), 1)
         self.assertNotIn(PROMPT, recorded["inner"])
         self.assertEqual(recorded["stdin"], PROMPT)
@@ -213,7 +213,7 @@ class OpenCodeLaunchTests(unittest.TestCase):
     def test_wrapper_that_already_has_run_is_not_doubled(self):
         spec, receipt, recorded = self._run("gemini-opencode-run-local", _execution_id("cd"))
         self.assertEqual(spec["argv"], [str(self.script), "run"])
-        self.assertEqual(recorded["inner"], ["opencode", "-m", MODEL, "run"])
+        self.assertEqual(recorded["inner"], ["opencode", "-m", MODEL, "run", "--format", "json"])
         self.assertEqual(recorded["inner"].count("run"), 1)
         self.assertEqual(recorded["stdin"], PROMPT)
         self.assertEqual(receipt["status"], "succeeded")
