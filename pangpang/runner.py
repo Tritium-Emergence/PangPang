@@ -738,7 +738,7 @@ def executor_argv(spec, prompt, *, resume=False):
     launched, _ = opencode_usage_argv(opencode_run_argv(raw))
     return codex_exec_json_argv([
         part.replace("{prompt}", prompt) if isinstance(part, str) else part
-        for part in launched])
+        for part in launched], cli=spec.get("cli"))
 
 
 def _cli_program_name(token):
@@ -840,7 +840,7 @@ def _codex_known_bool(name):
     )
 
 
-def codex_exec_json_argv(argv):
+def codex_exec_json_argv(argv, cli=None):
     """Add one `--json` to a closed-stdin `codex exec` launch.
 
     Without it, stdout is a human transcript. Activity reads only complete
@@ -855,7 +855,10 @@ def codex_exec_json_argv(argv):
     not known, the argv is left unchanged: the value of that option must not
     be mistaken for `exec`.
     """
-    if not argv or not _codex_cli_basename(argv[0]):
+    # The launched basename is the wrapper. `cli` is the command that wrapper
+    # finally invokes, declared on the adapter row. Do not infer it from the
+    # wrapper name.
+    if not argv or (cli != "codex" and not _codex_cli_basename(argv[0])):
         return list(argv)
     if any(part == "--json" or (isinstance(part, str) and part.startswith("--json="))
            for part in argv):

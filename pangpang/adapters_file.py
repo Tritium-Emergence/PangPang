@@ -33,7 +33,7 @@ MAX_ENV_VALUE_CHARS = 4096
 NAME = re.compile(r"[a-z][a-z0-9-]{0,31}")
 ENV_NAME = re.compile(r"[A-Z][A-Z0-9_]{0,127}")
 ALLOWED_KEYS = frozenset(("binary", "argv", "concurrency", "priority", "use_when",
-                          "secret_env", "extra_env", "stdin_protocol"))
+                          "secret_env", "extra_env", "stdin_protocol", "cli"))
 REQUIRED_KEYS = ("binary", "argv", "concurrency", "priority", "use_when")
 
 
@@ -151,6 +151,14 @@ def _clean_row(path, line, name, row):
                  "stdin_protocol must be %s when set; other protocols are built-in only"
                  % CLAUDE_STREAM_JSON)
         clean["stdin_protocol"] = protocol
+    if "cli" in row:
+        # The command this wrapper finally invokes, not the wrapper's own name.
+        # Only Codex is registered: closed-stdin `codex exec` then gains --json
+        # so the run log is JSONL. This is not a stdin session protocol.
+        cli = row["cli"]
+        if cli != "codex":
+            _bad(path, line, name, "cli must be codex when set")
+        clean["cli"] = cli
     return clean
 
 

@@ -414,6 +414,20 @@ def launch_stdin_protocol(row):
     return protocol
 
 
+def cli_for(adapter):
+    """Final CLI a catalog row declares, or None.
+
+    ``cli`` names the command a wrapper finally invokes. It is not the adapter
+    name and not the wrapper filename. Only ``codex`` is registered.
+    """
+    row = ADAPTER_CATALOG.get(adapter or "")
+    if not isinstance(row, dict):
+        return None
+    if row.get("cli") == "codex":
+        return "codex"
+    return None
+
+
 def stdin_protocol_for(adapter):
     """Launch protocol for one catalog row, or None.
 
@@ -1024,6 +1038,11 @@ class Execution:
         protocol = stdin_protocol_for(e.get("adapter"))
         if protocol:
             spec["stdin_protocol"] = protocol
+        # Declared final CLI, copied from the adapter catalog row. The runner
+        # uses it only to add `--json` to a closed-stdin Codex `exec`.
+        cli = cli_for(e.get("adapter"))
+        if cli:
+            spec["cli"] = cli
         # The receipt may say tier 1 only when the catalog row declared it.
         # A custom claude-stream-json row speaks that protocol for the run log
         # and does not advertise online inject.

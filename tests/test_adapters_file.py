@@ -96,6 +96,51 @@ class AdaptersFileUnitTests(unittest.TestCase):
                 self.assertIn("stdin_protocol", ctx.exception.advice)
                 self.assertEqual(ADAPTER_CATALOG["host-claude"]["stdin_protocol"], CLAUDE_STREAM_JSON)
 
+    def test_cli_declares_the_final_codex_command(self):
+        from pangpang.execution import cli_for
+        row = dict(ROW, binary="aicore-codex.cmd", argv=["exec", "-"], cli="codex",
+                   use_when="Codex wrapper.")
+        path = self.write({"aicore-codex": row})
+        self.assertEqual(adapters_file.merge(path), ["aicore-codex"])
+        self.assertEqual(ADAPTER_CATALOG["aicore-codex"]["cli"], "codex")
+        self.assertEqual(cli_for("aicore-codex"), "codex")
+        for bad in ("claude", "codex-app-server", "", 1, True):
+            with self.subTest(bad=bad):
+                with self.assertRaises(Fault) as ctx:
+                    adapters_file.load(self.write(
+                        {"aicore-codex": dict(row, cli=bad)}, name="bad-cli.json"))
+                self.assertIn("cli", ctx.exception.advice)
+
+    def test_declared_cli_reaches_the_launch_spec(self):
+        from pangpang.execution import Execution
+        row = dict(ROW, binary="aicore-codex.cmd", argv=["exec", "-"], cli="codex",
+                   use_when="Codex wrapper.")
+        adapters_file.merge(self.write({"aicore-codex": row}))
+        workspace = self.root / "workspace"
+        workspace.mkdir()
+        cfg = {
+            "host_id": "local",
+            "hosts": [{"id": "local", "transport": "local", "os": "Linux",
+                       "allowed_roots": [str(workspace)]}],
+            "installations": [{
+                "id": "aicore-codex-local", "host_id": "local", "adapter": "aicore-codex",
+                "argv": ["aicore-codex.cmd", "exec", "-"],
+                "cwd": str(workspace), "prompt_mode": "stdin", "risk": "write",
+            }],
+            "resources": [],
+        }
+        execution = Execution(cfg, self.root / "data")
+        spec = execution.spec({
+            "installation_id": "aicore-codex-local",
+            "execution_id": "exec-" + ("ab" * 16),
+            "spec_digest": "digest-aicore-codex",
+            "prompt": "prompt", "inputs": [],
+        })
+        self.assertEqual(spec["cli"], "codex")
+        from pangpang import runner
+        self.assertEqual(runner.executor_argv(spec, "prompt"),
+                         ["aicore-codex.cmd", "exec", "--json", "-"])
+
     def test_builtin_collision_reports_line(self):
         path = self.write('{\n  "first-test": %s,\n  "codex": %s\n}' % (json.dumps(ROW), json.dumps(ROW)))
         with self.assertRaises(Fault) as ctx:
