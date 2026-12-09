@@ -122,6 +122,16 @@ class CapabilityTests(unittest.TestCase):
         self.assertIn("--output-format=stream-json", claude)
         self.assertNotIn("--json", claude)
 
+    def test_declared_final_cli_adds_json_to_a_wrapper(self):
+        # The launched file is a wrapper. The adapter row declares that the
+        # command it finally invokes is Codex. The wrapper name is not used.
+        wrapper = ["aicore-codex.cmd", "exec", "-"]
+        self.assertEqual(runner.executor_argv({"argv": wrapper}, "prompt"), wrapper)
+        declared = runner.executor_argv({"argv": wrapper, "cli": "codex"}, "prompt")
+        self.assertEqual(declared, ["aicore-codex.cmd", "exec", "--json", "-"])
+        other = runner.executor_argv({"argv": ["python", "exec", "-"], "cli": "python"}, "prompt")
+        self.assertEqual(other, ["python", "exec", "-"])
+
     def test_unknown_leading_option_is_not_treated_as_exec(self):
         # Codex CLI 0.162.1: `--remote-auth-token-env` takes a value. Treating
         # that value as the exec subcommand inserts --json and the CLI exits 2.

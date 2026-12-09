@@ -27,7 +27,7 @@ log = get_logger("onboarding")
 # configure must not carry them: argv stays the approved declaration, not a
 # later model edit of the configure call.
 _DECLARATION_FIELDS = {"binary", "argv", "concurrency", "priority", "use_when", "secret_env",
-                       "extra_env", "stdin_protocol"}
+                       "extra_env", "stdin_protocol", "cli"}
 
 
 def apply_model_concurrency(candidate, value):
