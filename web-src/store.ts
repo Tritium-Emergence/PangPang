@@ -68,7 +68,7 @@ export function useStore(): Store {
   const [messages, setMessages] = useState<Message[]>([]);
   const [previews, setPreviews] = useState<Map<string, Preview>>(new Map());
   const [pendingSends, setPendingSends] = useState<PendingSend[]>([]);
-  const [authed, setAuthed] = useState(true);
+  const [authed, setAuthed] = useState<boolean | null>(null);
   const [selected, setSelected] = useState('bot-main');
   const [selectedProjectId, setSelectedProjectId] = useState<string | null>(null);
   const [projectDateSuggestion, setProjectDateSuggestion] = useState<ProjectDateSuggestion | null>(null);
@@ -153,6 +153,8 @@ export function useStore(): Store {
       }
     } catch (e) {
       if (e instanceof ApiError && e.status === 401) setAuthed(false);
+      // A transient first snapshot error must not prevent SSE reset recovery.
+      else setAuthed(current => current ?? true);
     } finally {
       running.current = false;
       const leftover = pendingWant.current;
@@ -225,14 +227,11 @@ export function useStore(): Store {
   }, []);
   const selectionCurrent = useCallback((token: number) => generation.current === token, []);
 
-  // After a bot switch, fetch the new bot's messages (select() already cleared the old
-  // ephemeral state synchronously). Keyed on `selected`; skips the initial mount (the
-  // login/refresh path loads bot-main).
-  const firstSel = useRef(true);
+  // Initial load and login already read the transcript via refresh(). Only
+  // a change of conversation needs its own read.
   useEffect(() => {
-    if (firstSel.current) { firstSel.current = false; if (!selectedProjectId) return; }
-    if (authed) void loadMessages(selected);
-  }, [selected, selectedProjectId, authed, loadMessages]);
+    if (generation.current) void loadMessages(selected);
+  }, [selected, selectedProjectId, loadMessages]);
 
   const login = useCallback(async (token: string) => {
     await api('login', {token});
@@ -311,5 +310,5 @@ export function useStore(): Store {
   // initial load
   useEffect(() => { void refresh(); }, [refresh]);
 
-  return {previewArtifact, setPreviewArtifact, snapshot, messages, previews, pendingSends, pushPendingSend, dropPendingSend, authed, selected, selectedProjectId, projectDateSuggestion, clearProjectDateSuggestion, savingProjectDates, saveProjectTargetDate, liveSelected, liveProject, selectionToken, selectionCurrent, select, selectProject, refresh, login, logout, connection, notice, setNotice, continueTarget, setContinueTarget, attached, setAttached};
+  return {previewArtifact, setPreviewArtifact, snapshot, messages, previews, pendingSends, pushPendingSend, dropPendingSend, authed: authed !== false, selected, selectedProjectId, projectDateSuggestion, clearProjectDateSuggestion, savingProjectDates, saveProjectTargetDate, liveSelected, liveProject, selectionToken, selectionCurrent, select, selectProject, refresh, login, logout, connection, notice, setNotice, continueTarget, setContinueTarget, attached, setAttached};
 }

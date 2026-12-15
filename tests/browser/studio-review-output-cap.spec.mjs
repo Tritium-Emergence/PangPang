@@ -188,16 +188,37 @@ test.describe('a stored 32K window', () => {
   });
 });
 
-test('typing a context window loads only custom bounds and rejects a cap that window cannot hold', async ({page}) => {
+test('live window bounds match the server without a round trip and reject an oversize cap', async ({page}) => {
   await login(page);
   await page.locator('[data-view="hosts"]').click();
   await page.locator('#settings').click();
   const cap = page.locator('#model-output-tokens');
   const field = page.locator('#model-context-window');
   await expect(field).toBeVisible();
-  const pending = page.waitForResponse((r) => r.url().includes('context_window_tokens=32000') && r.ok());
+  const queries = [];
+  page.on('request', req => {
+    if (req.url().includes('model-catalog?context_window_tokens=')) queries.push(req.url());
+  });
+  const stored = await field.inputValue();
+  const initialCap = await cap.inputValue();
+  // Use the authenticated API as an independent oracle outside the page.
+  const bounds = async n => {
+    const response = await page.request.get('/api/v1/setup/model-catalog?context_window_tokens=' + n);
+    expect(response.ok()).toBe(true);
+    return response.json();
+  };
+  for (const n of ['5120', '9215', '33791', '33792', '2000000', stored]) {
+    const {custom} = await bounds(n);
+    await field.fill(n);
+    expect(await cap.getAttribute('max')).toBe(String(custom.output_ceiling));
+    expect(await cap.getAttribute('min')).toBe(String(custom.output_floor));
+    expect(await cap.inputValue()).toBe(Number(initialCap) > custom.output_ceiling ? String(custom.fitted_output) : initialCap);
+  }
+  await field.fill('');
+  await field.pressSequentially('131072');
+  expect(await cap.inputValue()).toBe(initialCap);
   await field.fill('32000');
-  const body = await (await pending).json();
+  const body = await bounds(32000);
   expect(body.providers).toBeUndefined();
   expect(Object.keys(body)).toEqual(['custom']);
   expect(body.custom.output_ceiling).toBeLessThan(32768);
@@ -215,4 +236,25 @@ test('typing a context window loads only custom bounds and rejects a cap that wi
   await expect(page.locator('#model-error')).toContainText('fixture_stop');
   expect(submitted.output_tokens).toBe(body.custom.output_ceiling);
   expect(submitted.context_window_tokens).toBe(32000);
+  expect(queries).toEqual([]);
+});
+
+test('a late picker cannot overwrite an edited context window', async ({page}) => {
+  await login(page);
+  await page.locator('[data-view="hosts"]').click();
+  let release;
+  const gate = new Promise(resolve => { release = resolve; });
+  await page.route('**/setup/model-catalog*', async route => {
+    await gate;
+    await route.continue();
+  });
+  try {
+    await page.locator('#settings').click();
+    await page.locator('#model-context-window').fill('32000');
+    await expect(page.locator('#model-output-tokens')).toHaveAttribute('max', '30976');
+  } finally {
+    release();
+  }
+  await expect(page.locator('#model-provider option[value="openai"]')).toHaveCount(1);
+  await expect(page.locator('#model-output-tokens')).toHaveAttribute('max', '30976');
 });

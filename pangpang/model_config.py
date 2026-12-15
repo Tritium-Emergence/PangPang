@@ -21,6 +21,7 @@ INPUT_RESERVE_TOKENS = 1024
 WINDOW_FIT_OUTPUT_TOKENS = 8192
 MAX_OUTPUT_TOKENS = 1048576
 MIN_CONTEXT_WINDOW_TOKENS = MIN_OUTPUT_TOKENS + INPUT_RESERVE_TOKENS
+MAX_CONTEXT_WINDOW_TOKENS = 2_000_000
 
 
 @lru_cache(maxsize=1)
@@ -64,9 +65,16 @@ def parse_context_window(raw):
         value = int(raw)
     else:
         return None
-    if MIN_CONTEXT_WINDOW_TOKENS <= value <= 2_000_000:
+    if MIN_CONTEXT_WINDOW_TOKENS <= value <= MAX_CONTEXT_WINDOW_TOKENS:
         return value
     return None
+
+
+def custom_output_limits():
+    """Numeric constraints for live form feedback. setup_profile validates every save."""
+    return {"min_window": MIN_CONTEXT_WINDOW_TOKENS, "max_window": MAX_CONTEXT_WINDOW_TOKENS,
+            "reserve": INPUT_RESERVE_TOKENS, "floor": MIN_OUTPUT_TOKENS, "ceiling": MAX_OUTPUT_TOKENS,
+            "preferred": DEFAULT_OUTPUT_TOKENS, "compact": WINDOW_FIT_OUTPUT_TOKENS}
 
 
 def custom_output_bounds(stored_window=None):
@@ -79,7 +87,7 @@ def custom_output_bounds(stored_window=None):
             "fitted_output": fitted_output(custom)}
 
 
-def operator_catalog(stored_window=None):
+def operator_catalog(stored_window=None, *, picker=False):
     """Catalog plus the output bounds a save will enforce.
 
     A catalog choice keeps min(stored window, that model's window). The numbers
@@ -87,11 +95,13 @@ def operator_catalog(stored_window=None):
     """
     raw = catalog()
     window = stored_window if type(stored_window) is int and stored_window > 0 else None
+    # Only the picker opts in. Keep the full API for existing clients.
+    fields = ("name", "api", "baseUrl", "reasoning", "thinkingLevelMap")
     providers = {}
     for provider, models in raw["providers"].items():
         copied = {}
         for name, model in models.items():
-            entry = dict(model)
+            entry = {k: model[k] for k in fields if k in model} if picker else dict(model)
             model_window = int(model["contextWindow"])
             chosen = min(window, model_window) if window is not None else model_window
             prof = {"provider": provider, "model": name, "context_window_tokens": chosen}
@@ -180,7 +190,7 @@ def setup_profile(old, body):
     # Context before the output cap: the cap has to fit the window the operator named.
     requested_window = body.get("context_window_tokens", None)
     if requested_window is not None:
-        if type(requested_window) is not int or not MIN_CONTEXT_WINDOW_TOKENS <= requested_window <= 2_000_000:
+        if type(requested_window) is not int or not MIN_CONTEXT_WINDOW_TOKENS <= requested_window <= MAX_CONTEXT_WINDOW_TOKENS:
             raise Fault("invalid_context_window", 400)
         if known and requested_window > int(known["contextWindow"]):
             raise Fault("invalid_context_window", 400)

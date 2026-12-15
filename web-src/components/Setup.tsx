@@ -1,5 +1,5 @@
 import {Modal} from './Modal';
-import {useEffect, useState} from 'react';
+import {useEffect, useMemo, useRef, useState} from 'react';
 import {useTranslation} from 'react-i18next';
 import type {Store} from '../store';
 import type {Capability, SetupRequest} from '../types';
@@ -25,43 +25,44 @@ export function SettingsDialog({store, onClose}: {store: Store; onClose: () => v
   const [budget, setBudget] = useState(model.thinking_budget?.toString() || '');
   const [keepLegacy, setKeepLegacy] = useState(true);
   const [tokenField, setTokenField] = useState(model.max_tokens_field || 'auto');
-  const [outputTokens, setOutputTokens] = useState(String(model.output_tokens || DEFAULT_OUTPUT_TOKENS));
+  const [requestedOutput, setOutputTokens] = useState(String(model.output_tokens || DEFAULT_OUTPUT_TOKENS));
   const [contextWindow, setContextWindow] = useState(model.context_window_tokens ? String(model.context_window_tokens) : '');
   const [concurrency, setConcurrency] = useState(String(store.snapshot!.setup.model_max_concurrency || 4));
   const [serviceCap, setServiceCap] = useState(String(store.snapshot!.setup.service_bot_max_active_turns || 4));
-  type CatalogModel = {api: string; baseUrl: string; name: string; reasoning: boolean; maxTokens: number; contextWindow: number; output_floor: number; output_ceiling: number; thinkingLevelMap?: Record<string, string | null>};
-  type CustomBounds = {output_floor: number; output_ceiling: number; fitted_output: number};
+  type CatalogModel = {api: string; baseUrl: string; name: string; reasoning: boolean; output_floor: number; output_ceiling: number; thinkingLevelMap?: Record<string, string | null>};
   const [catalog, setCatalog] = useState<Record<string, Record<string, CatalogModel>>>({});
-  const [customBounds, setCustomBounds] = useState<CustomBounds | null>(null);
   useEffect(() => {
     let active = true;
-    api<{providers: typeof catalog; custom: CustomBounds}>('setup/model-catalog').then(v => {
-      if (!active) return;
-      setCatalog(v.providers);
-      setCustomBounds(v.custom);
+    api<{providers: typeof catalog}>('setup/model-catalog?view=picker').then(v => {
+      if (active) setCatalog(v.providers);
     }).catch(() => {if (active) setError(t('setup.modelCatalogLoadFailed'));});
     return () => {active = false;};
   }, []);
-  useEffect(() => {
-    if (provider !== 'custom' || !contextWindow) return;
-    const typed = Number(contextWindow);
-    if (!Number.isInteger(typed) || typed === model.context_window_tokens) return;
-    let active = true;
-    const timer = window.setTimeout(() => {
-      api<{custom: CustomBounds}>(`setup/model-catalog?context_window_tokens=${typed}`).then(v => {
-        if (!active) return;
-        setCustomBounds(v.custom);
-        setOutputTokens(prev => {
-          const current = Number(prev);
-          if (!Number.isInteger(current) || current < v.custom.output_floor || current > v.custom.output_ceiling) return String(v.custom.fitted_output);
-          return prev;
-        });
-      }).catch(() => {});
-    }, 200);
-    return () => {active = false; window.clearTimeout(timer);};
-  }, [provider, contextWindow, model.context_window_tokens]);
+  const providerOptions = useMemo(() => Object.keys(catalog).sort().map(p =>
+    <option key={p} value={p}>{p}</option>), [catalog]);
+  const models = catalog[provider];
+  const modelOptions = useMemo(() => <datalist id="pi-models">{Object.entries(models || {}).map(
+    ([id, m]) => <option key={id} value={id}>{m.name}</option>)}</datalist>, [models]);
+
+  // Use the snapshot's constraints immediately, even while the picker is in flight.
+  // Keep the requested cap intact as a long window passes through shorter prefixes.
+  // Explicit cap edits must still fail native validation rather than silently fit.
+  const [fitWindow, setFitWindow] = useState(false);
+  const limits = store.snapshot!.setup.custom_output_limits;
+  const typed = Number(contextWindow);
+  const windowSize = Number.isInteger(typed) && typed >= limits.min_window && typed <= limits.max_window
+    ? typed : model.context_window_tokens;
+  const ceiling = windowSize ? Math.min(limits.ceiling, windowSize - limits.reserve) : limits.ceiling;
+  const floor = Math.min(limits.floor, ceiling);
+  const fitted = ceiling >= limits.preferred ? limits.preferred : Math.min(limits.compact, ceiling);
+  const cap = Number(requestedOutput);
+  const outputTokens = provider === 'custom' && fitWindow && (!Number.isInteger(cap) || cap < floor || cap > ceiling)
+    ? String(fitted) : requestedOutput;
   const [name, setName] = useState(model.model);
-  const [secret, setSecret] = useState('');
+  // Nothing else on this form depends on individual key strokes. Keep the
+  // secret in the password field only and clear it before awaiting the save.
+  const secret = useRef<HTMLInputElement>(null);
+  const clearSecret = () => { if (secret.current) secret.current.value = ''; };
   const [noAuth, setNoAuth] = useState(false);
   const [vision, setVision] = useState(model.vision === true);
   const [error, setError] = useState('');
@@ -69,45 +70,45 @@ export function SettingsDialog({store, onClose}: {store: Store; onClose: () => v
   const [status, setStatus] = useState('');
 
   const known = catalog[provider]?.[name];
-  const applyCap = (cap?: number) => { if (typeof cap === 'number') setOutputTokens(String(cap)); };
+  const applyCap = (value: string) => { setFitWindow(false); setOutputTokens(value); };
   const resetThinking = (selected?: {output_floor: number}) => {
     setReasoning('default'); setFormat('auto'); setBudgetField(''); setBudget(''); setTokenField('auto');
-    applyCap(selected ? selected.output_floor : customBounds?.fitted_output);
+    applyCap(String(selected ? selected.output_floor : fitted));
   };
-  const outputMin = known ? known.output_floor : customBounds?.output_floor;
-  const outputMax = known ? known.output_ceiling : customBounds?.output_ceiling;
+  const outputMin = known ? known.output_floor : floor;
+  const outputMax = known ? known.output_ceiling : ceiling;
   const levels = ['default', 'off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'].filter(level =>
     level === 'default' || (!known || (known.reasoning || level === 'off') && known.thinkingLevelMap?.[level] !== null));
   return (
-    <Modal id="settings-dialog" title={t('setup.modelDialogTitle')} onClose={() => { setSecret(''); onClose(); }} className="settings-modal">
+    <Modal id="settings-dialog" title={t('setup.modelDialogTitle')} onClose={() => { clearSecret(); onClose(); }} className="settings-modal">
       <form id="settings-form" onSubmit={async (e) => {
         e.preventDefault(); setSaving(true); setError(t('setup.validatingToolCalls'));
-        const s = secret; setSecret('');
+        const s = secret.current?.value ?? ''; clearSecret();
         try { const r = await api<any>('setup/model', {endpoint, model: name, secret: s, no_auth: noAuth, vision, provider, api: protocol, reasoning_level: reasoning, thinking_format: format, thinking_budget_field: budgetField, thinking_budget: budget ? Number(budget): null, max_tokens_field: tokenField, output_tokens: outputTokens ? Number(outputTokens): null, context_window_tokens: provider === 'custom' && contextWindow ? Number(contextWindow): null, model_max_concurrency: concurrency ? Number(concurrency): null, service_bot_max_active_turns: serviceCap ? Number(serviceCap): null, keep_generation_settings: keepLegacy}); onClose(); await store.refresh(); if (r?.vision_unverified) store.setNotice(t('setup.visionDisabled')); }
         catch (err: any) { setError(friendlyError(err) || t('setup.saveFailed')); } finally { setSaving(false); }
       }}>
         <h2 className="text-lg font-semibold">{t('setup.modelDialogTitle')}</h2>
         <p className="mt-1 text-sm text-muted">{t('setup.modelDialogDesc')}</p>
         <label className="mt-3 block text-sm">{t('setup.provider')}<select id="model-provider" className="mt-1 w-full rounded-lg border border-line px-2 py-1.5" value={provider} onChange={e => {
-          const value = e.target.value; setProvider(value); setName(''); setSecret(''); setNoAuth(false); resetThinking();
+          const value = e.target.value; setProvider(value); setName(''); clearSecret(); setNoAuth(false); resetThinking();
           const first = Object.values(catalog[value] || {})[0]; setEndpoint(first?.baseUrl || ''); setProtocol(first?.api || 'openai-completions');
         }}><option value="custom">{t('setup.providerCustom')}</option>
-          {Object.keys(catalog).sort().map(p => <option key={p} value={p}>{p}</option>)}
+          {providerOptions}
           {provider !== 'custom' && !catalog[provider] ? <option value={provider}>{provider}</option>: null}
         </select></label>
         <label className="mt-2 block text-sm">{t('setup.modelName')}<input id="model-name" list="pi-models" required value={name} onChange={e => {
           const selected = catalog[provider]?.[e.target.value]; setName(e.target.value); resetThinking(selected);
           if (selected) {setProtocol(selected.api); setEndpoint(selected.baseUrl);}
         }} className="mt-1 w-full rounded-lg border border-line px-2 py-1.5" /></label>
-        <datalist id="pi-models">{Object.entries(catalog[provider] || {}).map(([id, m]) => <option key={id} value={id}>{m.name}</option>)}</datalist>
+        {modelOptions}
         {provider === 'custom' ? <label className="mt-2 block text-sm">{t('setup.apiProtocol')}<select id="model-api" value={protocol} onChange={e => {setProtocol(e.target.value); resetThinking();}} className="mt-1 w-full rounded-lg border border-line px-2 py-1.5">
           <option value="openai-completions">{t('setup.protocolOpenaiCompletions')}</option>
           <option value="openai-responses">OpenAI Responses</option><option value="anthropic-messages">Anthropic Messages</option>
           <option value="google-generative-ai">Google Gemini</option>
         </select></label>: null}
         <label className="mt-2 block text-sm">{t('setup.apiBaseUrl')}<input id="model-endpoint" type="url" required value={endpoint} onChange={(e) => setEndpoint(e.target.value)} className="mt-1 w-full rounded-lg border border-line px-2 py-1.5" /></label>
-        {provider === 'custom' ? <label className="mt-2 block text-sm">{t('setup.contextWindow')}<input id="model-context-window" type="number" min={5120} max={2000000} step="1" value={contextWindow} onChange={e => setContextWindow(e.target.value)} className="mt-1 w-full rounded-lg border border-line px-2 py-1.5" /></label>: null}
-        <label className="mt-2 block text-sm">{t('setup.outputCap')}<input id="model-output-tokens" type="number" required min={outputMin} max={outputMax} step="1" value={outputTokens} onChange={e => setOutputTokens(e.target.value)} className="mt-1 w-full rounded-lg border border-line px-2 py-1.5" /></label>
+        {provider === 'custom' ? <label className="mt-2 block text-sm">{t('setup.contextWindow')}<input id="model-context-window" type="number" min={limits.min_window} max={limits.max_window} step="1" value={contextWindow} onChange={e => { setContextWindow(e.target.value); setFitWindow(true); }} className="mt-1 w-full rounded-lg border border-line px-2 py-1.5" /></label>: null}
+        <label className="mt-2 block text-sm">{t('setup.outputCap')}<input id="model-output-tokens" type="number" required min={outputMin} max={outputMax} step="1" value={outputTokens} onChange={e => applyCap(e.target.value)} className="mt-1 w-full rounded-lg border border-line px-2 py-1.5" /></label>
         <p className="mt-1 text-xs text-muted">{t('setup.outputCapHint', {min: outputMin})}</p>
         <label className="mt-2 block text-sm">{t('setup.concurrency')}<input id="model-concurrency" type="number" required min={1} max={16} step="1" value={concurrency} onChange={e => setConcurrency(e.target.value)} className="mt-1 w-full rounded-lg border border-line px-2 py-1.5" /></label>
         {store.snapshot?.setup.model_concurrency_restart_required ? <p className="mt-1 text-xs text-warn">{t('setup.concurrencyRestart')}</p>: null}
@@ -132,7 +133,7 @@ export function SettingsDialog({store, onClose}: {store: Store; onClose: () => v
         </details>: null}
         {model.has_legacy_generation_settings ? <label className="mt-2 flex items-center gap-2 text-xs text-muted"><input id="model-keep-legacy" type="checkbox" checked={keepLegacy} onChange={e => setKeepLegacy(e.target.checked)} />{t('setup.keepLegacy')}</label>: null}
         <p className="mt-1 text-xs text-muted">{t('setup.endpointHint')}</p>
-        <label className="mt-2 block text-sm">{t('setup.apiKey')}<input id="model-secret" type="password" autoComplete="new-password" value={secret} onChange={(e) => setSecret(e.target.value)} className="mt-1 w-full rounded-lg border border-line px-2 py-1.5" /></label>
+        <label className="mt-2 block text-sm">{t('setup.apiKey')}<input id="model-secret" type="password" autoComplete="new-password" ref={secret} className="mt-1 w-full rounded-lg border border-line px-2 py-1.5" /></label>
         <label className="mt-2 flex items-center gap-2 text-sm"><input id="model-no-auth" type="checkbox" checked={noAuth} onChange={(e) => setNoAuth(e.target.checked)} />{t('setup.noAuth')}</label>
         <label className="mt-1 flex items-center gap-2 text-sm"><input id="model-vision" type="checkbox" checked={vision} onChange={(e) => setVision(e.target.checked)} />{t('setup.vision')}</label>
         <p className="mt-2 text-xs text-muted">{t('setup.keyStorageHint')}</p>
@@ -143,13 +144,13 @@ export function SettingsDialog({store, onClose}: {store: Store; onClose: () => v
             {model.has_secret ? <button id="model-revoke" type="button" className="text-xs text-warn" disabled={saving} onClick={async () => {
               if (!confirm(t('setup.revokeConfirm'))) return;
               setSaving(true); setError(''); setStatus('');
-              try { await api('setup/model-key/revoke', {}); setSecret(''); setStatus(t('setup.keyRevoked')); await store.refresh(); }
+              try { await api('setup/model-key/revoke', {}); clearSecret(); setStatus(t('setup.keyRevoked')); await store.refresh(); }
               catch (err: any) { setError(err?.message || t('setup.revokeFailed')); }
               finally { setSaving(false); }
             }}>{t('setup.revokeKey')}</button>: null}
           </div>
           <div className="flex gap-2">
-          <button type="button" id="settings-close" className="rounded-lg border border-line px-3 py-1.5 text-sm" onClick={() => { setSecret(''); onClose(); }}>{t('setup.cancel')}</button>
+          <button type="button" id="settings-close" className="rounded-lg border border-line px-3 py-1.5 text-sm" onClick={() => { clearSecret(); onClose(); }}>{t('setup.cancel')}</button>
           <button id="model-save" className="rounded-lg bg-brand px-3 py-1.5 text-sm text-white disabled:opacity-50" disabled={saving}>{t('setup.validateAndSave')}</button>
           </div>
         </div>

@@ -3,6 +3,7 @@ import gzip
 import hmac
 import json
 import mimetypes
+import re
 import secrets
 import threading
 import time
@@ -24,6 +25,19 @@ SENSITIVE_CONFIG_KEYS = {"credential_hash", "credential_env", "credential_ref", 
 ARTIFACT_PREVIEW_TYPES = {"image/png", "image/jpeg", "image/gif", "image/webp", "image/avif", "image/bmp",
                           "audio/mpeg", "audio/wav", "audio/x-wav", "audio/ogg", "audio/flac",
                           "video/mp4", "video/webm", "video/ogg", "application/pdf"}
+
+
+def accepts_gzip(header):
+    """Require an explicit gzip offer with a nonzero quality."""
+    for item in header.lower().split(","):
+        coding, sep, weight = item.partition(";")
+        if coding.strip() != "gzip":
+            continue
+        if not sep:
+            return True
+        q = re.fullmatch(r"q\s*=\s*(0(?:\.[0-9]{0,3})?|1(?:\.0{0,3})?)", weight.strip())
+        return bool(q and float(q[1]) > 0)
+    return False
 
 
 def stream_deltas_requested(query):
@@ -101,6 +115,9 @@ def serve(service, token, host="127.0.0.1", port=8790, origin=None):
 
     class Handler(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
+        # Headers and body are separate writes. Do not hold a short body for
+        # the peer's delayed ACK of the headers on a reused connection.
+        disable_nagle_algorithm = True
 
         def log_message(self, *args):
             pass
@@ -113,18 +130,20 @@ def serve(service, token, host="127.0.0.1", port=8790, origin=None):
 
         def respond(self, value, status=200, cookie=None, media="application/json; charset=utf-8", download=None, csp=None):
             data = value if isinstance(value, bytes) else encode(value).encode()
-            encoding = None
-            # The dashboard snapshot is the large mobile payload (a 1000-Work
-            # window). Gzip it when the client asks; the body is unchanged.
-            if (urlsplit(self.path).path == "/api/v1/snapshot"
-                    and "gzip" in (self.headers.get("Accept-Encoding") or "").lower()):
-                data = gzip.compress(data, compresslevel=6)
-                encoding = "gzip"
+            path = urlsplit(self.path).path
+            # Only successful, fixed public assets, the authenticated picker
+            # and the existing snapshot. Never compress credentials or downloads.
+            compressible = status == 200 and len(data) >= 1024 and path in {
+                "/", "/app.js", "/app.css", "/api/v1/setup/model-catalog", "/api/v1/snapshot"}
+            compressed = compressible and accepts_gzip(",".join(self.headers.get_all("Accept-Encoding", [])))
+            if compressed:
+                data = gzip.compress(data, compresslevel=6 if path == "/api/v1/snapshot" else 1)
             self.send_response(status)
             self.security_headers(csp)
             self.send_header("Content-Type", media)
-            if encoding:
-                self.send_header("Content-Encoding", encoding)
+            if compressed:
+                self.send_header("Content-Encoding", "gzip")
+            if compressible:
                 self.send_header("Vary", "Accept-Encoding")
             self.send_header("Content-Length", str(len(data)))
             if download is not None:
@@ -344,7 +363,7 @@ def serve(service, token, host="127.0.0.1", port=8790, origin=None):
                         self.respond({"custom": custom_output_bounds(asked)})
                         return
                     live = next(iter(service.profiles.values()), {}).get("context_window_tokens")
-                    self.respond(operator_catalog(live if type(live) is int else None))
+                    self.respond(operator_catalog(live, picker=query.get("view") == ["picker"]))
                     return
                 if path == "/api/v1/settings":
                     self.respond(public_config(service.config)); return

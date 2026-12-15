@@ -19,7 +19,7 @@ from .execution import (ADAPTER_CATALOG, binary_matches_pin, endpoint_extra_env,
                        installation_id, validate_extra_argv, validate_profile_env,
                        validate_secret_refs, validate_staged_executor)
 from .logs import get_logger
-from .model_config import DEFAULT_OUTPUT_TOKENS, FIELDS, setup_profile
+from .model_config import DEFAULT_OUTPUT_TOKENS, FIELDS, custom_output_limits, setup_profile
 
 log = get_logger("onboarding")
 
@@ -206,6 +206,7 @@ class Onboarding:
                 **{k: p[k] for k in FIELDS if k in p},
                 "has_legacy_generation_settings": bool(p.get("generation_settings")),
                 "configured": bool(p.get("endpoint")), "has_secret": bool(p.get("credential_ref") and self.vault.has(p["credential_ref"]))},
+                "custom_output_limits": custom_output_limits(),
                 "model_max_concurrency": stored_c,
                 "model_concurrency_restart_required": stored_c != live_c,
                 # Stored and effective service Bot caps are separate values: a save
