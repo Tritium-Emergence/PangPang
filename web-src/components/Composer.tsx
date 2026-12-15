@@ -1,7 +1,7 @@
 import {useEffect, useRef, useState} from 'react';
 import {useTranslation} from 'react-i18next';
 import type {Store} from '../store';
-import {api} from '../api';
+import {api, InvalidResponse} from '../api';
 import {FileDialog} from './FileDialog';
 import {friendlyError} from '../display';
 import {sendKeyFor, clearPending} from '../idempotency';
@@ -104,11 +104,21 @@ export function Composer({store, botId}: {store: Store; botId: string}) {
       }, sessionStorage, crypto.subtle, () => crypto.randomUUID());
       const res = await api<any>(projectId ? `projects/${projectId}/messages` : `bots/${botId}/messages`, body, requestKey);
       const resolved = res?.resolved_work_id || res?.work_id;
+      if (typeof res.message_id !== 'string' || !res.message_id || typeof resolved !== 'string' || !resolved)
+        throw new InvalidResponse();
+      // An explicit retry may return a message already present before this click.
+      // Text matching deliberately excludes that row, so use the receipt's exact id.
+      if (store.messages.some(m => m.id === res.message_id)) store.dropPendingSend(pendingId);
       // Server-confirmed bookkeeping (per-bot sessionStorage) may complete regardless of
       // which bot is now selected — it is keyed by botId and pollutes no live UI state.
       // A room send must not pin the room Work onto a member's 1:1 hint.
-      if (resolved && !projectId) sessionStorage.setItem(workKey(botId), resolved);
-      clearPending(sendIdentity, sessionStorage); // confirmed: retire this identity's idempotency key
+      try {
+        clearPending(sendIdentity, sessionStorage);
+        if (!projectId) sessionStorage.setItem(workKey(botId), resolved);
+      } catch {
+        // Failed tab bookkeeping cannot turn an accepted command into a draft.
+        if (mine()) store.setNotice(t('recovery.storage'));
+      }
       // Current-UI ephemeral mutations ONLY if this send still owns the live selection.
       if (mine()) {
         if (res?.route_quality === 'fallback') store.setNotice(t('composer.routeFallback'));
@@ -127,7 +137,8 @@ export function Composer({store, botId}: {store: Store; botId: string}) {
         setContinueTarget(null);
         clearPending(sendIdentity, sessionStorage);
       }
-      store.setNotice(e?.message || t('composer.sendFailed'));
+      store.setNotice(e instanceof InvalidResponse ? t('recovery.unconfirmed') : e?.message || t('composer.sendFailed'));
+      if (e instanceof InvalidResponse) void store.refresh();
       const currentText = textRef.current;
       const currentAttached = attachedRef.current;
       const restored = restoreComposerDraft(

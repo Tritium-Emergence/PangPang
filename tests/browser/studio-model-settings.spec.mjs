@@ -11,7 +11,9 @@ test('Pi catalog selection, explicit third-party thinking, and mobile settings',
   await page.locator('#model-name').fill(id);
   await expect(page.locator('#model-endpoint')).toHaveValue('https://api.anthropic.com');
   await expect(page.locator('#model-api')).toHaveCount(0);
+  await page.locator('#model-secret').fill('discard-on-provider-change');
   await page.locator('#model-provider').selectOption('custom');
+  await expect(page.locator('#model-secret')).toHaveValue('');
   await page.locator('#model-name').fill('qwen-local');
   await page.locator('#model-endpoint').fill('http://127.0.0.1:9999/v1');
   await page.locator('#model-reasoning').selectOption('low');
@@ -55,5 +57,31 @@ test('an upstream 401 surfaces as the real 409 model_auth_failed with a localize
   await page.locator('#model-save').click();
   const err = page.locator('#model-error');
   await expect(err).toContainText('鉴权失败');
+  await expect(page.locator('#model-secret')).toHaveValue('');
   await expect(err).toContainText('model_auth_failed');
+});
+
+test('anonymous startup opens no streams and login reads one transcript before the reset', async ({page}) => {
+  // Hold invalidations to distinguish the initial read from a legitimate reset.
+  await page.addInitScript(() => {
+    window.streams = [];
+    window.EventSource = class {
+      constructor(url) { window.streams.push({url, stream: this}); }
+      close() {}
+    };
+  });
+  let reads = 0;
+  page.on('request', req => { if (req.url().endsWith('/bots/bot-main/messages')) reads++; });
+  await login(page);
+  await expect.poll(() => page.evaluate(() => window.streams.length)).toBe(2);
+  await expect.poll(() => reads).toBe(1);
+  await page.evaluate(() => window.streams.find(s => s.url.endsWith('/events')).stream.onmessage({data: '{"type":"reset"}'}));
+  await expect.poll(() => reads).toBe(2);
+});
+
+test('an authenticated reload recovers after the first snapshot fails', async ({page}) => {
+  await login(page);
+  await page.route('**/api/v1/snapshot', route => route.fulfill({status: 503, json: {code: 'retry'}}), {times: 1});
+  await page.reload();
+  await expect(page.locator('#shell')).toBeVisible();
 });

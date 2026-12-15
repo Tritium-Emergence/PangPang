@@ -106,6 +106,35 @@ class SnapshotByteTests(unittest.TestCase):
         body = json.loads(plain)
         self.assertGreaterEqual(len(body["work"]), 1000)
 
+    def test_setup_gzip_negotiation_and_exact_content(self):
+        for path in ("/", "/app.js", "/app.css", "/api/v1/setup/model-catalog?view=picker",
+                     "/api/v1/setup/model-catalog", "/api/v1/snapshot"):
+            with self.subTest(path=path):
+                _, original, plain = self._get(path, {"Accept-Encoding": "br, gzip;q=0, *;q=1"})
+                self.assertNotIn("Content-Encoding", original)
+                _, headers, wire = self._get(path, {"Accept-Encoding": "br, GZip; q=0.8"})
+                self.assertEqual(headers["Content-Encoding"], "gzip")
+                self.assertEqual(headers["Vary"], "Accept-Encoding")
+                self.assertEqual(headers["Cache-Control"], "no-store")
+                self.assertEqual(headers["Content-Security-Policy"], original["Content-Security-Policy"])
+                self.assertEqual(int(headers["Content-Length"]), len(wire))
+                self.assertEqual(gzip.decompress(wire), plain)
+                self.assertLess(len(wire), len(plain))
+        for path in ("/api/v1/setup/model-catalog?context_window_tokens=32000", "/api/v1/settings"):
+            _, headers, _ = self._get(path, {"Accept-Encoding": "gzip"})
+            self.assertNotIn("Content-Encoding", headers)
+
+    def test_picker_keeps_every_choice_and_its_service_bounds(self):
+        path = "/api/v1/setup/model-catalog"
+        full = json.loads(self._get(path)[2])["providers"]
+        picker = json.loads(self._get(path + "?view=picker")[2])["providers"]
+        self.assertEqual(list(picker), list(full))
+        fields = ("name", "api", "baseUrl", "reasoning", "thinkingLevelMap", "output_floor", "output_ceiling")
+        for provider, rows in full.items():
+            self.assertEqual(list(picker[provider]), list(rows))
+            for name, model in rows.items():
+                self.assertEqual(picker[provider][name], {k: model[k] for k in fields if k in model})
+
     def test_context_window_query_returns_only_custom_bounds(self):
         status, _, full = self._get("/api/v1/setup/model-catalog")
         self.assertEqual(status, 200)

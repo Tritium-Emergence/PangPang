@@ -1,4 +1,3 @@
-import { Agent } from '@earendil-works/pi-agent-core';
 import { resolveModel, streamModel, guardedFetch } from './pi_models.mjs';
 import { createInterface } from 'node:readline';
 
@@ -85,6 +84,8 @@ async function main() {
       send({version: 1, type: 'finished'});
       return;
     }
+    // One-shot completions (including both setup probes) only need the adapter.
+    const {Agent} = await import('@earendil-works/pi-agent-core');
     const agent = new Agent({initialState: {
       systemPrompt: init.history[0].content, model, messages: toPi(init.history, model), tools, thinkingLevel: 'off'},
       streamFn: runStream, toolExecution: 'sequential',

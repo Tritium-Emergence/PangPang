@@ -7,6 +7,12 @@ export class ApiError extends Error {
   constructor(code: string, status: number) { super(code); this.status = status; }
 }
 
+// An unreadable success leaves a mutation unconfirmed. Keep it distinct from
+// an explicit HTTP rejection (notably for calendar and command idempotency).
+export class InvalidResponse extends Error {
+  constructor() { super('invalid_response'); }
+}
+
 export async function api<T = any>(path: string, body?: unknown, requestKey?: string): Promise<T> {
   const options: RequestInit = {credentials: 'same-origin', headers: {}};
   if (body !== undefined) {
@@ -18,11 +24,17 @@ export async function api<T = any>(path: string, body?: unknown, requestKey?: st
     options.body = JSON.stringify(body);
   }
   const r = await fetch('/api/v1/' + path, options);
-  const value = await r.json().catch(() => ({}));
+  let value;
+  try { value = await r.json(); }
+  catch {
+    if (r.ok) throw new InvalidResponse();
+    throw new ApiError(r.statusText || 'http_error', r.status);
+  }
   if (!r.ok) {
-    const code = typeof value.code === 'string' && value.code ? value.code : r.statusText;
-    const advice = typeof value.advice === 'string' ? value.advice.trim() : '';
+    const code = typeof value?.code === 'string' && value.code ? value.code : r.statusText;
+    const advice = typeof value?.advice === 'string' ? value.advice.trim() : '';
     throw new ApiError(advice ? `${code}: ${advice}` : code, r.status);
   }
+  if (value === null || typeof value !== 'object') throw new InvalidResponse();
   return value as T;
 }

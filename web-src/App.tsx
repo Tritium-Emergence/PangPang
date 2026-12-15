@@ -3,6 +3,7 @@ import {useTranslation} from 'react-i18next';
 import {useStore} from './store';
 import type {Snapshot} from './types';
 import {readLocale, setLocale, type Locale} from './i18n';
+import {RecoveryBoundary} from './components/RecoveryBoundary';
 import {Login} from './components/Login';
 import {Sidebar} from './components/Sidebar';
 import type {Goto} from './components/AttentionBar';
@@ -86,7 +87,13 @@ export function App() {
   };
 
   if (!store.authed) return <Login onLogin={store.login} />;
-  if (!store.snapshot) return <div className="grid h-full place-items-center text-muted">{t('header.connecting')}</div>;
+  const warning = store.readFailed ? (
+    <div role="alert" data-testid="read-error" className="shrink-0 border-b border-warn/40 bg-warn/5 px-4 py-2 text-sm text-warn">
+      {t('recovery.stale')}
+      <button type="button" className="ml-2 underline" onClick={() => void store.refresh()}>{t('recovery.retry')}</button>
+    </div>
+  ) : null;
+  if (!store.snapshot) return <div className="grid h-full place-items-center text-muted">{warning || t('header.connecting')}</div>;
 
   const bot = store.snapshot.bots.find((b) => b.id === store.selected)
     || store.snapshot.bots.find((b) => b.lifecycle !== 'archived')
@@ -104,7 +111,9 @@ export function App() {
 
   return (
     <div id="shell" className="shell-root flex overflow-hidden text-ink">
-      <Sidebar store={store} pane={pane} setPane={(p) => { setPane(p); setNavOpen(false); }} navOpen={navOpen} onClose={() => setNavOpen(false)} />
+      <RecoveryBoundary refresh={store.refresh}>
+        <Sidebar store={store} pane={pane} setPane={(p) => { setPane(p); setNavOpen(false); }} navOpen={navOpen} onClose={() => setNavOpen(false)} />
+      </RecoveryBoundary>
       <main className="flex h-full min-h-0 min-w-0 flex-1 flex-col bg-surface">
         <header className="flex items-center gap-3 border-b border-line bg-raised px-4 py-3 sm:px-5">
           <button
@@ -128,7 +137,8 @@ export function App() {
         {project ? <div className="shrink-0 border-b border-line bg-raised px-4 py-2 sm:px-5">
           <ProjectTargetDate key={project.id} project={project} store={store} />
         </div> : null}
-        <SetupPanel store={store} />
+        {warning}
+        <RecoveryBoundary refresh={store.refresh}><SetupPanel store={store} /></RecoveryBoundary>
         {pane === 'hosts' ? <StatusStrip store={store} /> : null}
         {store.notice ? (
           <div id="notice" role="status" className="flex items-center gap-2 border-b border-warn/40 bg-warn/5 px-5 py-2 text-sm text-warn">
@@ -138,16 +148,24 @@ export function App() {
 ): null}
         {pane === 'chat' && paneBot ? (
           <>
-            <Chat key={project ? 'room:' + project.id : 'chat:' + paneBot.id} store={store} botId={paneBot.id} />
+            <RecoveryBoundary key={project ? 'room:' + project.id : 'chat:' + paneBot.id} refresh={store.refresh}>
+              <Chat store={store} botId={paneBot.id} />
+            </RecoveryBoundary>
             <Composer key={project ? 'room-composer:' + project.id : 'composer:' + paneBot.id} store={store} botId={paneBot.id} />
           </>
 ): pane === 'work' ? (
-          <WorkPane store={store} />
+          <RecoveryBoundary key="work" refresh={store.refresh}>
+            <WorkPane store={store} />
+          </RecoveryBoundary>
 ): (
-          <HostsView store={store} />
+          <RecoveryBoundary key="hosts" refresh={store.refresh}>
+            <HostsView store={store} />
+          </RecoveryBoundary>
 )}
       </main>
-      <Inspector store={store} botId={paneBot?.id} goto={goto} />
+      <RecoveryBoundary refresh={store.refresh}>
+        <Inspector store={store} botId={paneBot?.id} goto={goto} />
+      </RecoveryBoundary>
     </div>
 );
 }

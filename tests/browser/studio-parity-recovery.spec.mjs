@@ -391,7 +391,7 @@ test('live progress describes current durable activity and removes stale recover
 test('routing fallback and Work switch are reported from the send response', async ({page}) => {
   let result = {route_quality: 'fallback'};
   await login(page);
-  await page.route('**/api/v1/bots/*/messages', (r) => r.request().method() === 'POST' ? r.fulfill({json: result}): r.continue());
+  await page.route('**/api/v1/bots/*/messages', (r) => r.request().method() === 'POST' ? r.fulfill({json: {message_id: 'accepted', work_id: 'current', ...result}}): r.continue());
   await page.locator('#message').fill('第一条'); await page.locator('#send').click(); await expect(page.locator('#notice')).toContainText('路由服务暂时降级'); await expect(page.locator('#send')).toBeEnabled();
   result = {work_switched: true}; await page.locator('#message').fill('第二条'); await page.locator('#send').click(); await expect(page.locator('#notice')).toContainText('已切换到新的 Work 上下文');
 });
@@ -402,7 +402,7 @@ test('send completion preserves a newer draft and newly added attachments', asyn
   await login(page);
   await page.route('**/api/v1/bots/*/messages', async (r) => {
     if (r.request().method() !== 'POST') return r.continue();
-    body = r.request().postDataJSON(); await held; return r.fulfill({json: {}});
+    body = r.request().postDataJSON(); await held; return r.fulfill({json: {message_id: 'accepted', work_id: 'current'}});
   });
   await page.route('**/api/v1/bots/*/uploads', (r) => r.fulfill({json: {id: 'new-file', name: '后加.txt'}}));
   await page.locator('#message').fill('前一条'); await page.locator('#send').click();

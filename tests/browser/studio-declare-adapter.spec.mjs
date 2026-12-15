@@ -2,6 +2,9 @@ import {test, expect} from '@playwright/test';
 import {project} from './_parity.mjs';
 import {login} from './_studio.mjs';
 
+// A refresh triggered by the last action can still own a route.fetch response.
+test.afterEach(async ({page}) => { await page.unrouteAll({behavior: 'wait'}); });
+
 test('custom adapter approval shows the full row and posts an empty body', async ({page}) => {
   await project(page, (s) => {
     s.setup.model.configured = true;
