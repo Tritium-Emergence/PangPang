@@ -1,5 +1,5 @@
 import {useCallback, useEffect, useRef, useState} from 'react';
-import {api, ApiError} from './api';
+import {api, ApiError, InvalidResponse} from './api';
 import {applyPreviewFrame, mergeRefreshScope, mergeRefreshWant, reconcilePendingSends, refreshWant, type PendingSend, type RefreshScope, type RefreshWant} from './pure';
 import type {Snapshot, Message, Artifact} from './types';
 
@@ -19,7 +19,30 @@ export interface ContinueTarget {id: string; goal: string}
 export interface Attachment {id: string; name: string; preview?: string; uploading?: boolean}
 export interface ProjectDateSuggestion {projectId: string; date: string}
 
+// Validate the wire collections before publishing either React state or refs.
+// Keep the actual server objects, including fields added by newer servers.
+const record = (x: unknown) => x !== null && typeof x === 'object' && !Array.isArray(x);
+const rows = (x: unknown) => Array.isArray(x) && x.every(record);
+function validSnapshot(s: Snapshot) {
+  return typeof s.setup?.model?.configured === 'boolean' && rows(s.setup.requests)
+    && rows(s.setup.capabilities) && record(s.attention_summary)
+    && [s.bots, s.work, s.turns, s.tasks, s.artifacts, s.exchanges, s.notifications,
+      s.claims, s.projects, s.routines, s.hosts, s.installations, s.models, s.devices,
+      s.probes, s.routine_runs].every(rows)
+    && s.bots.length > 0 && s.bots.every(b => typeof b.id === 'string' && b.id && typeof b.name === 'string')
+    && (s.calendar_events === undefined || rows(s.calendar_events))
+    && (s.bot_proposals === undefined || rows(s.bot_proposals));
+}
+
+function validMessages(list: Message[]) {
+  return Array.isArray(list) && list.every(m => typeof m?.id === 'string' && m.id
+    && typeof m.kind === 'string' && (m.created == null ||
+      (Number.isFinite(m.created) && Math.abs(m.created) <= 8.64e12))
+    && (m.artifact_refs == null || Array.isArray(m.artifact_refs)));
+}
+
 export interface Store {
+  readFailed: boolean;
   previewArtifact: Artifact | null;
   setPreviewArtifact: (artifact: Artifact | null) => void;
   snapshot: Snapshot | null;
@@ -65,6 +88,8 @@ export interface Store {
 export function useStore(): Store {
   const [previewArtifact, setPreviewArtifact] = useState<Artifact | null>(null);
   const [snapshot, setSnapshot] = useState<Snapshot | null>(null);
+  const [snapshotFailed, setSnapshotFailed] = useState(false);
+  const [messagesFailed, setMessagesFailed] = useState(false);
   const [messages, setMessages] = useState<Message[]>([]);
   const [previews, setPreviews] = useState<Map<string, Preview>>(new Map());
   const [pendingSends, setPendingSends] = useState<PendingSend[]>([]);
@@ -94,16 +119,47 @@ export function useStore(): Store {
   const pendingWant = useRef<RefreshWant>({snapshot: false, messages: false});
   const snapRef = useRef<Snapshot | null>(null);
 
-  // Fetch the selected bot's messages, tagged with the bot id so a late response for a
-  // previous bot can never overwrite the current one (bot-switch race). Also prunes
+  const messageRead = useRef(0);
+  const session = useRef(0);
+  const endSession = useCallback(() => {
+    session.current++;
+    generation.current++;
+    pendingWant.current = {snapshot: false, messages: false};
+    snapRef.current = null;
+    setAuthed(false);
+    setSnapshot(null);
+    setMessages([]);
+    setPendingSends([]);
+    setPreviews(new Map());
+    setPreviewArtifact(null);
+    setAttached([]);
+    setContinueTarget(null);
+    setProjectDateSuggestion(null);
+    setNotice(null);
+    setSnapshotFailed(false);
+    setMessagesFailed(false);
+  }, []);
+
+  // A selection read can overlap a refresh. Fence both success and failure by
+  // selection epoch and read order, including A → B → A switches. Also prunes
   // previews whose durable final message has landed (retain-until-persisted handoff).
   const loadMessages = useCallback(async (bot: string, snap?: Snapshot) => {
     const projectId = selectedProjectIdRef.current;
-    const msgs = projectId
-      ? await api<Message[]>(`projects/${projectId}/messages`)
-      : await api<Message[]>(`bots/${bot}/messages`);
-    if (selectedRef.current !== bot) return; // selection moved on — drop stale result
-    if ((selectedProjectIdRef.current || null) !== (projectId || null)) return;
+    const epoch = generation.current;
+    const read = ++messageRead.current;
+    const current = () => epoch === generation.current && read === messageRead.current;
+    let msgs: Message[];
+    try {
+      msgs = await api<Message[]>(projectId ? `projects/${projectId}/messages` : `bots/${bot}/messages`);
+      if (!current()) return;
+      if (!validMessages(msgs)) throw new InvalidResponse();
+    } catch (e) {
+      if (!current()) return;
+      if (e instanceof ApiError && e.status === 401) endSession();
+      else setMessagesFailed(true);
+      return;
+    }
+    setMessagesFailed(false);
     setMessages(msgs);
     const pendingScope = projectId ? 'room:' + projectId : bot;
     setPendingSends((prev) => {
@@ -130,7 +186,7 @@ export function useStore(): Store {
       }
       return changed ? n: prev;
     });
-  }, []);
+  }, [endSession]);
 
   const refresh = useCallback(async (scope: RefreshScope = 'all') => {
     if (running.current) {
@@ -138,23 +194,32 @@ export function useStore(): Store {
       return;
     }
     running.current = true;
+    const activeSession = session.current;
     let want = refreshWant(scope);
     try {
       while (want.snapshot || want.messages) {
         pendingWant.current = {snapshot: false, messages: false};
         if (want.snapshot) {
           const snap = await api<Snapshot>('snapshot');
+          if (session.current !== activeSession) return;
+          if (!validSnapshot(snap)) throw new InvalidResponse();
+          setSnapshotFailed(false);
           setAuthed(true);
           snapRef.current = snap;
           setSnapshot(snap);
         }
         if (want.messages) await loadMessages(selectedRef.current, snapRef.current ?? undefined);
+        if (session.current !== activeSession) return;
         want = pendingWant.current;
       }
     } catch (e) {
-      if (e instanceof ApiError && e.status === 401) setAuthed(false);
-      // A transient first snapshot error must not prevent SSE reset recovery.
-      else setAuthed(current => current ?? true);
+      if (session.current !== activeSession) return;
+      if (e instanceof ApiError && e.status === 401) endSession();
+      else {
+        setSnapshotFailed(true);
+        // Keep initial SSE reset recovery and the last trusted view.
+        setAuthed(current => current ?? true);
+      }
     } finally {
       running.current = false;
       const leftover = pendingWant.current;
@@ -164,7 +229,7 @@ export function useStore(): Store {
         void refresh(next);
       }
     }
-  }, [loadMessages]);
+  }, [loadMessages, endSession]);
 
   const saveProjectTargetDate = useCallback(async (projectId: string, targetDate: string | null) => {
     // Keep the lock across room unmounts: an A → B → A switch cannot send an
@@ -195,6 +260,7 @@ export function useStore(): Store {
     setSelectedProjectId(null);
     setSelected(botId);
     setMessages([]);
+    setMessagesFailed(false);
     setPreviews(new Map());
     setContinueTarget(null);
     setAttached(() => []);
@@ -215,6 +281,7 @@ export function useStore(): Store {
     generation.current += 1;
     setSelectedProjectId(projectId);
     setMessages([]);
+    setMessagesFailed(false);
     setPreviews(new Map());
     setContinueTarget(null);
     setAttached(() => []);
@@ -241,9 +308,8 @@ export function useStore(): Store {
 
   const logout = useCallback(async () => {
     await api('logout', {});
-    setAuthed(false);
-    setProjectDateSuggestion(null);
-  }, []);
+    endSession();
+  }, [endSession]);
 
   // Global events stream: a server tick only invalidates -> one debounced refresh.
   // Mounted once; stable; never reconnects on snapshot renders (SSE continuity).
@@ -310,5 +376,5 @@ export function useStore(): Store {
   // initial load
   useEffect(() => { void refresh(); }, [refresh]);
 
-  return {previewArtifact, setPreviewArtifact, snapshot, messages, previews, pendingSends, pushPendingSend, dropPendingSend, authed: authed !== false, selected, selectedProjectId, projectDateSuggestion, clearProjectDateSuggestion, savingProjectDates, saveProjectTargetDate, liveSelected, liveProject, selectionToken, selectionCurrent, select, selectProject, refresh, login, logout, connection, notice, setNotice, continueTarget, setContinueTarget, attached, setAttached};
+  return {readFailed: snapshotFailed || messagesFailed, previewArtifact, setPreviewArtifact, snapshot, messages, previews, pendingSends, pushPendingSend, dropPendingSend, authed: authed !== false, selected, selectedProjectId, projectDateSuggestion, clearProjectDateSuggestion, savingProjectDates, saveProjectTargetDate, liveSelected, liveProject, selectionToken, selectionCurrent, select, selectProject, refresh, login, logout, connection, notice, setNotice, continueTarget, setContinueTarget, attached, setAttached};
 }
