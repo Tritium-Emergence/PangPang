@@ -1,6 +1,9 @@
 import {test, expect} from '@playwright/test';
 import {login, selectBot, BOT} from './_studio.mjs';
 
+// A refresh triggered by the last action can still own a route.fetch response.
+test.afterEach(async ({page}) => { await page.unrouteAll({behavior: 'wait'}); });
+
 for (const resource of ['snapshot', 'bots/bot-main/messages']) {
   test('a partial ' + resource + ' after send keeps the shell and command intact', async ({page}) => {
     const errors = [];
