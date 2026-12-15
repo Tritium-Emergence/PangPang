@@ -1,6 +1,15 @@
 // Chinese (zh-CN) UI strings. Keys are stable semantic names; values are display
 // labels only — never used for state/permission decisions (those use raw codes).
 export default {
+  recovery: {
+    storage: '命令已接收，但未能保存标签页状态。请核对当前工作，勿重复发送。',
+    stale: '未能读取最新数据，当前内容可能已过时。',
+    retry: '重新读取',
+    pane: '这部分暂时无法显示。请重新读取数据。',
+    shell: '工作台暂时无法显示。任务可能仍在运行，请重新加载后核对进度。',
+    reload: '重新加载工作台',
+    unconfirmed: '未收到完整的发送回执。请先核对对话与任务进度，避免重复发送。',
+  },
   calendar: {retry:'重试保存', unconfirmed:'保存结果尚未确认。请重试保存以核对结果，确认前暂不能修改内容。', newEvent:'新建事件', editEvent:'编辑事件', title:'标题', allDay:'全天', timezone:'上海时间（UTC+8）', start:'开始', end:'结束', endDate:'结束日期（含当天）', project:'关联项目（可选）', noProject:'不关联项目', notes:'备注', save:'保存', saving:'保存中…', cancel:'取消', close:'关闭', delete:'删除事件', confirmDelete:'确认删除', deletePrompt:'删除这个事件？此操作不会删除关联项目。', invalid:'请填写标题，并检查起止日期和时间。', conflict:'事件已被修改或删除，请关闭窗口并重新打开后编辑。', todayDate:'今天：{{date}}', hint:'点日期新建事件，点事件条编辑，点数量查看当天全部日程。', unavailable:'事件功能暂不可用，请在服务更新后刷新页面。', createOnDay:'{{date}}，新建事件', showDay:'{{date}}，查看 {{count}} 项日程', count:'{{count}}项', continues:'续', projectDate:'项目目标日', projectMarker:'项目', emptyDay:'当天没有日程。'},
   projectStatus: {active: '进行中', paused: '暂停', blocked: '阻塞', done: '完成', archived: '归档', reopen: '重开', change: '项目状态', reason: '原因（可选）', noProjects: '还没有项目。'},
   overview: {title: '总览', machines: '已连入的电脑', noMachines: '还没有连入的电脑。', projects: '项目状态', calendar: '日历', today: '今天', weekdays: '一 二 三 四 五 六 日', openProject: '打开项目', previousMonth: '上个月', nextMonth: '下个月', chooseMonth: '选择月份', calendarHint: '点击日期查看项目；选择项目后，可进入项目设置目标日期。', selectDay: '{{date}}，{{count}} 个项目', moreProjects: '另有 {{count}} 个', noProjectsOnDay: '当天还没有安排项目。', chooseProject: '选择要安排的项目', scheduleProject: '进入项目设置日期', createProjectFirst: '先创建项目，再为它设置目标日期。'},

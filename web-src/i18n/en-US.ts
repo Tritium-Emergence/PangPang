@@ -1,6 +1,15 @@
 // English (en-US) UI strings. Key set MUST match zh-CN.ts exactly (a node guard
 // asserts this). Display labels only — never used for state/permission decisions.
 export default {
+  recovery: {
+    storage: 'Command accepted. Tab state could not be saved. Check the current work before sending again.',
+    stale: 'Could not refresh. Displayed data may be out of date.',
+    retry: 'Retry read',
+    pane: 'This panel could not be displayed. Reload its data to try again.',
+    shell: 'The console could not be displayed. Work may still be running. Reload to check progress.',
+    reload: 'Reload console',
+    unconfirmed: 'Incomplete send receipt. Check the conversation and task progress before sending again.',
+  },
   calendar: {retry:'Retry save', unconfirmed:'The save result is unconfirmed. Retry to check the same save before editing its contents.', newEvent:'New event', editEvent:'Edit event', title:'Title', allDay:'All day', timezone:'Shanghai time (UTC+8)', start:'Start', end:'End', endDate:'End date (inclusive)', project:'Project (optional)', noProject:'No linked project', notes:'Notes', save:'Save', saving:'Saving…', cancel:'Cancel', close:'Close', delete:'Delete event', confirmDelete:'Confirm delete', deletePrompt:'Delete this event? The linked project will be kept.', invalid:'Enter a title and check the start and end dates and times.', conflict:'This event was changed or deleted. Close and reopen it before editing.', todayDate:'Today: {{date}}', hint:'Select a date to create an event, an event to edit it, or a count for the full agenda.', unavailable:'Events are unavailable. Refresh after the service is updated.', createOnDay:'{{date}}, create event', showDay:'{{date}}, show {{count}} items', count:'{{count}}', continues:'Cont.', projectDate:'Project target date', projectMarker:'Project', emptyDay:'No events on this day.'},
   projectStatus: {active: 'In progress', paused: 'Paused', blocked: 'Blocked', done: 'Done', archived: 'Archived', reopen: 'Reopen', change: 'Project status', reason: 'Reason (optional)', noProjects: 'No projects yet.'},
   overview: {title: 'Overview', machines: 'Connected computers', noMachines: 'No computers connected yet.', projects: 'Project status', calendar: 'Calendar', today: 'Today', weekdays: 'Mon Tue Wed Thu Fri Sat Sun', openProject: 'Open project', previousMonth: 'Previous month', nextMonth: 'Next month', chooseMonth: 'Choose month', calendarHint: 'Select a day to see its projects, or choose a project to set its target date.', selectDay: '{{date}}, {{count}} projects', moreProjects: '{{count}} more', noProjectsOnDay: 'No projects scheduled for this day.', chooseProject: 'Choose a project to schedule', scheduleProject: 'Open project to set date', createProjectFirst: 'Create a project first, then set its target date.'},

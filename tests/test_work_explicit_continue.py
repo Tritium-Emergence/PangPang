@@ -333,7 +333,7 @@ const code = src.slice(src.indexOf('const select = useCallback('), src.indexOf('
 const ctx = vm.createContext({
   selectedRef: {current: 'bot-a'}, selectedProjectIdRef: {current: null}, generation: {current: 0},
   selected: 'bot-a', attached: ['art-1'], target: 'work-a',
-  messages: ['old-message'], previews: new Map([['old', 'preview']]),
+  messages: ['old-message'], messagesFailed: true, previews: new Map([['old', 'preview']]),
   projectDateSuggestion: {projectId: 'proj-1', date: '2026-01-02'}, previewArtifact: 'art-x',
   useCallback(fn) {return fn;},
 });
@@ -342,6 +342,7 @@ ctx.setPreviewArtifact = (value) => {ctx.previewArtifact = typeof value === 'fun
 ctx.setSelected = (id) => {ctx.selected = id;};
 ctx.setSelectedProjectId = (id) => {ctx.selectedProjectIdRef.current = id;};
 ctx.setMessages = (value) => {ctx.messages = value;};
+ctx.setMessagesFailed = (value) => {ctx.messagesFailed = value;};
 ctx.setPreviews = (value) => {ctx.previews = value;};
 ctx.setContinueTarget = (value) => {ctx.target = value;};
 ctx.setAttached = (value) => {ctx.attached = typeof value === 'function' ? value(ctx.attached): value;};
@@ -350,7 +351,9 @@ vm.runInContext(js + ';globalThis.switchBot = select;', ctx);
 const out = [];
 const snap = () => out.push({selected: ctx.selected, attached: [...ctx.attached], target: ctx.target});
 ctx.switchBot('bot-a'); snap();
+if (!ctx.messagesFailed) throw Error('same selection lost its warning');
 ctx.switchBot('bot-b'); snap();
+if (ctx.messagesFailed) throw Error('warning leaked to another bot');
 ctx.switchBot('bot-a'); snap();
 if (ctx.generation.current !== 2 || ctx.messages.length || ctx.previews.size) throw Error('selection isolation failed');
 if (ctx.projectDateSuggestion !== null || ctx.previewArtifact !== null) throw Error('switch did not clear date suggestion / preview artifact');
