@@ -218,3 +218,36 @@ test('a tab write failure after acceptance never restores the sent draft', async
   await expect(page.locator('#messages .bubble.user').filter({hasText:text})).toHaveCount(1);
   await expect(page.locator('#notice')).not.toContainText('private-storage-detail');
 });
+
+test('room recovery only reads the project and retires its pending message', async ({page}) => {
+  await quietLogin(page);
+  const title = '会议室断流 ' + Date.now();
+  await page.locator('#new-project').click();
+  const dialog = page.locator('#project-dialog');
+  await dialog.locator('input[required]').first().fill(title);
+  await dialog.getByRole('button', {name:'创建项目',exact:true}).click();
+  const room = '**/api/v1/projects/*/messages';
+  const posts = [];
+  page.on('request', req => {
+    if (req.method() === 'POST' && req.url().endsWith('/messages')) posts.push(req.url());
+  });
+  const initial = page.waitForResponse(room);
+  await page.locator('#projects-grid [role=button]').filter({hasText:title}).click();
+  const url = (await initial).url();
+  await expect(page.locator('#bot-name')).toHaveText(title);
+  await page.route(room, r => r.request().method() === 'GET'
+    ? r.fulfill({status:200, body:'[{"id":'}) : r.continue());
+  await page.locator('#message').fill(title);
+  await page.locator('#send').click();
+  const warning = page.getByTestId('read-error');
+  await expect(warning).toBeVisible();
+  await expect(page.getByTestId('pending-msg')).toHaveCount(1);
+  await page.unroute(room);
+  await warning.getByRole('button').click();
+  await expect(warning).toHaveCount(0);
+  await expect(page.getByTestId('pending-msg')).toHaveCount(0);
+  await expect(page.locator('#messages .bubble.user').filter({hasText:title})).toHaveCount(1);
+  expect(posts).toEqual([url]);
+  const stored = await (await page.request.get(url)).json();
+  expect(stored.filter(m => m.content === title)).toHaveLength(1);
+});
