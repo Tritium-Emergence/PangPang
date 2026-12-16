@@ -193,9 +193,7 @@ class TurnScheduler:
         # User messages and settlements bypass downstream backpressure. Scan
         # newest to oldest with a stable cursor, retaining only the best turn
         # per Bot. Last-started fairness is constant within that Bot.
-        running = self._running_turns()
-        if len(running) >= self.config["model_max_concurrency"]:
-            return []
+        running = None
         allowed, best = {}, {}
         cursor = None
         while True:
@@ -206,6 +204,11 @@ class TurnScheduler:
             for turn in reversed(page):
                 if turn.get("not_before", 0) > now:
                     continue
+                # Empty or entirely deferred queues need no admission snapshot.
+                if running is None:
+                    running = self._running_turns()
+                    if len(running) >= self.config["model_max_concurrency"]:
+                        return []
                 bot = turn["bot_id"]
                 priority = int(turn.get("priority", 2))
                 lane = (bot, priority == 0)

@@ -57,6 +57,21 @@ class DispatchProgressTests(unittest.TestCase):
         self.sched.stop()
         self.assertIsNotNone(self.sched.claim_one())
 
+    def test_empty_and_deferred_queues_skip_running_snapshot(self):
+        self.send("in flight")
+        self.assertIsNotNone(self.sched.claim_one())
+        with patch.object(self.sched, "_running_turns", wraps=self.sched._running_turns) as snapshot:
+            self.assertIsNone(self.sched.claim_one())
+            later = self.send("later", self.editor)
+            turn = self.store.get("turn", later["turn_id"])
+            self.store.put("turn", dict(turn, not_before=time.time() + 60))
+            self.assertIsNone(self.sched.claim_one())
+            snapshot.assert_not_called()
+            self.store.put("turn", dict(turn, not_before=0))
+            self.assertEqual(self.sched.claim_one()["id"], turn["id"])
+            # Admission is still checked again under the transaction lock.
+            self.assertEqual(snapshot.call_count, 2)
+
     def test_oldest_p0_beyond_first_page_survives_saturated_bot(self):
         for i in range(2):
             self.send(f"running{i}")
