@@ -47,7 +47,7 @@ export function Sidebar({store, pane, setPane, navOpen, onClose}: {
   }, [snap.notifications, workById]);
 
   const nav: {id: 'chat' | 'work' | 'hosts'; label: string}[] = [
-    {id: 'chat', label: '◉ ' + t('nav.chat')}, {id: 'work', label: '▤ ' + t('nav.work')}, {id: 'hosts', label: '▦ ' + t('nav.hosts')},
+    {id: 'chat', label: '◉ ' + t('nav.chat')}, {id: 'work', label: '▤ ' + t('nav.work')}, {id: 'hosts', label: '▦ ' + t('nav.hosts') + ' · ' + t('hosts.upgradeTitle')},
   ];
 
   const railProjects = sidebarProjects(snap.projects || []);

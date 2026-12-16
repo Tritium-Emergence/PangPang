@@ -11,7 +11,7 @@ import {Chat} from './components/Chat';
 import {Composer} from './components/Composer';
 import {Inspector} from './components/Inspector';
 import {WorkPane} from './components/WorkPane';
-import {HostsView} from './components/HostsView';
+import {HostsView, useUpgradeState} from './components/HostsView';
 import {SetupPanel, StatusStrip} from './components/Setup';
 import {ProjectTargetDate} from './components/ProjectTargetDate';
 
@@ -68,6 +68,7 @@ function LangToggle() {
 export function App() {
   const {t} = useTranslation();
   const store = useStore();
+  const upgrades = useUpgradeState(store);
   const [pane, setPane] = useState<'chat' | 'work' | 'hosts'>('chat');
   const [navOpen, setNavOpen] = useState(false); // mobile drawer open state
 
@@ -159,7 +160,7 @@ export function App() {
           </RecoveryBoundary>
 ): (
           <RecoveryBoundary key="hosts" refresh={store.refresh}>
-            <HostsView store={store} />
+            <HostsView store={store} upgrades={upgrades} />
           </RecoveryBoundary>
 )}
       </main>
