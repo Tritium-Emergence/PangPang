@@ -650,6 +650,7 @@ export default {
   },
 
   login: {
+    verifyUpdate: 'Sign in again to verify that the cloud server restarted on the requested version.',
 
     failed: 'Login failed', headline: 'A place for every piece of work.', subtitle: 'One steward, a team of long-term bots, connected to all your computers.',
 

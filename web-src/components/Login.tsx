@@ -3,7 +3,7 @@ import {useTranslation} from 'react-i18next';
 
 // Login gate. Preserves the selectors the onboarding/attention tests use:
 // #token input and the #login-form submit button.
-export function Login({onLogin}: {onLogin: (token: string) => Promise<void>}) {
+export function Login({onLogin, verifyingUpdate}: {onLogin: (token: string) => Promise<void>; verifyingUpdate?: boolean}) {
   const {t} = useTranslation();
   const [token, setToken] = useState('');
   const [error, setError] = useState('');
@@ -19,7 +19,7 @@ export function Login({onLogin}: {onLogin: (token: string) => Promise<void>}) {
       >
         <p className="text-xs tracking-widest text-muted">PANGPANG</p>
         <h1 className="mt-2 text-xl font-semibold">{t('login.headline')}</h1>
-        <p className="mt-1 text-sm text-muted">{t('login.subtitle')}</p>
+        <p className="mt-1 text-sm text-muted">{t(verifyingUpdate ? 'login.verifyUpdate' : 'login.subtitle')}</p>
         <p id="login-key-hint" className="mt-2 text-xs text-muted">{t('login.keyHint')}</p>
         <label className="mt-6 block text-sm">
           {t('login.accessKey')}

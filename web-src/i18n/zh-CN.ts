@@ -453,6 +453,7 @@ export default {
     tooBig: '文件较大，请下载查看。', loadFailed: '预览加载失败，请下载查看。',
   },
   login: {
+    verifyUpdate: '请重新登录，以核对云端是否已重启并运行目标版本。',
     failed: '登录失败', headline: '让工作各有所归。', subtitle: '一个管家，长期陪伴的 Bot，与你的每一台电脑。',
     accessKey: '访问密钥', enter: '进入工作室 →',
     keyHint: '密钥在协调器首次启动的终端里显示一次。找回：在那台电脑上执行 pangpang cloud --show-access-key（需要交互终端）。密钥不会写入聊天。',

@@ -296,7 +296,13 @@ export function useUpgradeState(store: Store) {
   const refresh = store.refresh;
 
   useEffect(() => {
-    if (!store.authed) { setStep(null); setBusy(null); return; }
+    if (!store.authed) {
+      // A successor process has no old cookies. Retain only the read-only
+      // verification tuple in this tab, never an actionable plan.
+      if (step && step.phase !== 'restarting' && step.phase !== 'unconfirmed') setStep(null);
+      setBusy(null);
+      return;
+    }
     if (!step || step.phase === 'error') return;
     if ('base' in step) {
       if (cloud?.source !== 'git' || cloud.commit !== step.base || cloud.boot_id !== step.boot) setStep(null);
@@ -310,15 +316,13 @@ export function useUpgradeState(store: Store) {
   }, [step, store.authed, cloud?.source, cloud?.boot_id, cloud?.commit]);
 
   useEffect(() => {
-    if (step?.phase !== 'restarting') return;
+    if (step?.phase !== 'restarting' || !store.authed) return;
+    // SSE may itself receive a 401 and never reopen. One delayed read
+    // reaches the normal login gate even when no events arrive.
+    const probe = window.setTimeout(() => void refresh('snapshot'), 5000);
     const timeout = window.setTimeout(() => setStep({...step, phase: 'unconfirmed'}), 45000);
-    return () => window.clearTimeout(timeout);
-  }, [step]);
-
-  // SSE can reconnect with no missed events. Read once on reconnection.
-  useEffect(() => {
-    if (step?.phase === 'restarting' && store.connection === 'connected') void refresh('snapshot');
-  }, [step, store.connection, refresh]);
+    return () => { window.clearTimeout(probe); window.clearTimeout(timeout); };
+  }, [step, store.authed, refresh]);
 
   return {busy, setBusy, step, setStep};
 }

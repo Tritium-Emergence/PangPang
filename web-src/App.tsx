@@ -87,7 +87,8 @@ export function App() {
     pane: () => setPane('work'),
   };
 
-  if (!store.authed) return <Login onLogin={store.login} />;
+  if (!store.authed) return <Login onLogin={store.login}
+    verifyingUpdate={upgrades.step?.phase === 'restarting' || upgrades.step?.phase === 'unconfirmed'} />;
   const warning = store.readFailed ? (
     <div role="alert" data-testid="read-error" className="shrink-0 border-b border-warn/40 bg-warn/5 px-4 py-2 text-sm text-warn">
       {t('recovery.stale')}

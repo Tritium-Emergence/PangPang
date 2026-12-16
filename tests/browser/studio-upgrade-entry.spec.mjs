@@ -1,5 +1,5 @@
 import {test, expect} from '@playwright/test';
-import {login} from './_studio.mjs';
+import {login, TOKEN} from './_studio.mjs';
 import {project} from './_parity.mjs';
 
 const current = 'a'.repeat(40), target = 'b'.repeat(40);
@@ -184,3 +184,29 @@ test('restart without a changed boot times out without claiming success or repla
   await expect(button).toHaveText('检查更新');
   expect(calls.map(c => c[0])).toEqual(['check','apply']);
 });
+
+for (const matches of [true, false]) {
+  test('restart expires the cookie, then verifies a ' + (matches ? 'matching' : 'different') + ' target after login', async ({page}) => {
+    await page.clock.install();
+    const build = {...git};
+    const calls = await setup(page, build);
+    const button = page.locator('#upgrade-cloud'), status = page.locator('#cloud-upgrade-status');
+    await button.click();
+    await expect(button).toHaveText('升级云端');
+    page.once('dialog', d => d.accept());
+    await button.click();
+    await expect(status).toContainText('重启');
+    // The new process has no sessions from its predecessor. The real
+    // snapshot endpoint must return 401 even if SSE never opens again.
+    await page.context().clearCookies();
+    build.boot_id = 'second';
+    build.commit = matches ? target : 'e'.repeat(40);
+    await page.clock.fastForward(6000);
+    await expect(page.locator('#login-form')).toContainText('重新登录');
+    await page.locator('#token').fill(TOKEN);
+    await page.locator('#login-form button').click();
+    await expect(status).toContainText(matches ? '升级完成' : '尚未确认');
+    await expect(button).toHaveText('检查更新');
+    expect(calls.map(c => c[0])).toEqual(['check','apply']);
+  });
+}
