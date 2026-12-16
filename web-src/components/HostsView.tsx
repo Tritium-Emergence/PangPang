@@ -2,7 +2,7 @@ import {Modal} from './Modal';
 import {useEffect, useState} from 'react';
 import {useTranslation} from 'react-i18next';
 import type {Store} from '../store';
-import {api} from '../api';
+import {api, ApiError, InvalidResponse} from '../api';
 import {SettingsDialog} from './Setup';
 import {clock, dateTime, friendlyError} from '../display';
 import {shortVersion} from '../fileDisplay';
@@ -282,16 +282,65 @@ function DreamingForm({store}: {store: Store}) {
 // Hosts view (#hosts-view): devices + their executors, the global-model settings
 // entry, and device pairing. Reads server truth (hosts/devices/installations/probes);
 // never derives readiness.
-export function HostsView({store}: {store: Store}) {
+type CloudStep =
+  | {phase: 'available' | 'latest' | 'verified'; base: string; boot?: string; target: string}
+  | {phase: 'restarting' | 'unconfirmed'; boot?: string; target: string}
+  | {phase: 'error'; reason: string};
+
+// Lives with the authenticated shell so leaving My Computers cannot unlock
+// another submission. A checkout can report the new SHA before it restarts.
+export function useUpgradeState(store: Store) {
+  const [busy, setBusy] = useState<string | null>(null);
+  const [step, setStep] = useState<CloudStep | null>(null);
+  const cloud = store.snapshot?.cloud_build;
+  const refresh = store.refresh;
+
+  useEffect(() => {
+    if (!store.authed) {
+      // A successor process has no old cookies. Retain only the read-only
+      // verification tuple in this tab, never an actionable plan.
+      if (step && step.phase !== 'restarting' && step.phase !== 'unconfirmed') setStep(null);
+      setBusy(null);
+      return;
+    }
+    if (!step || step.phase === 'error') return;
+    if ('base' in step) {
+      if (cloud?.source !== 'git' || cloud.commit !== step.base || cloud.boot_id !== step.boot) setStep(null);
+      return;
+    }
+    if (cloud?.boot_id && step.boot && cloud.boot_id !== step.boot) {
+      if (cloud.source === 'git' && cloud.commit === step.target) {
+        setStep({phase: 'verified', base: step.target, target: step.target, boot: cloud.boot_id});
+      } else if (step.phase === 'restarting') setStep({...step, phase: 'unconfirmed'});
+    }
+  }, [step, store.authed, cloud?.source, cloud?.boot_id, cloud?.commit]);
+
+  useEffect(() => {
+    if (step?.phase !== 'restarting' || !store.authed) return;
+    // SSE may itself receive a 401 and never reopen. One delayed read
+    // reaches the normal login gate even when no events arrive.
+    const probe = window.setTimeout(() => void refresh('snapshot'), 5000);
+    const timeout = window.setTimeout(() => setStep({...step, phase: 'unconfirmed'}), 45000);
+    return () => { window.clearTimeout(probe); window.clearTimeout(timeout); };
+  }, [step, store.authed, refresh]);
+
+  return {busy, setBusy, step, setStep};
+}
+
+export function HostsView({store, upgrades}: {store: Store; upgrades: ReturnType<typeof useUpgradeState>}) {
   const {t} = useTranslation();
   const snap = store.snapshot!;
   const cloud = (snap.cloud_build || {}) as InstallBuild;
   const [pairCode, setPairCode] = useState<string | null>(null);
   const [showSettings, setShowSettings] = useState(false);
-  const [busy, setBusy] = useState<string | null>(null);
+  const {busy, setBusy, step, setStep} = upgrades;
   const candidates = (snap.hosts || []).filter((host) =>
     deviceUpgradeEligible(host, snap.devices.find((device) => device.id === host.id), cloud.commit));
-  const upgrading = busy != null || snap.devices.some((device) => device.upgrade_pending);
+  const devicePending = snap.devices.some((device) => device.upgrade_pending);
+  const upgrading = busy != null || devicePending || step?.phase === 'restarting';
+  const git = cloud.source === 'git';
+  const available = step?.phase === 'available' && step.base === cloud.commit && step.boot === cloud.boot_id;
+  const validSha = (sha?: string): sha is string => typeof sha === 'string' && /^[0-9a-f]{40}$/i.test(sha);
 
   async function upgradeAllDevices() {
     if (upgrading || !candidates.length) return;
@@ -316,31 +365,48 @@ export function HostsView({store}: {store: Store}) {
   }
 
   async function upgradeCloud() {
-    if (upgrading) return;
-    setBusy('cloud-plan');
+    if (upgrading || !git || store.readFailed) return;
+    if (!available) {
+      setBusy('cloud-plan');
+      setStep(null);
+      try {
+        const plan = await api<{tip_commit: string; current_commit: string; already_current: boolean}>('setup/upgrade-plan', {});
+        const {tip_commit: target, current_commit: base} = plan;
+        if (!validSha(target) || !validSha(base) || plan.already_current !== (base === target)) {
+          setStep({phase: 'error', reason: 'invalid_response'});
+        } else if (base !== cloud.commit) {
+          setStep({phase: 'error', reason: 'cloud_upgrade_target_changed'});
+          void store.refresh('snapshot');
+        } else {
+          setStep({phase: plan.already_current ? 'latest' : 'available', base, target, boot: cloud.boot_id});
+        }
+      } catch (e) {
+        setStep({phase: 'error', reason: e instanceof ApiError ? e.message.split(':')[0]
+          : e instanceof InvalidResponse ? 'invalid_response' : 'update_check_interrupted'});
+      } finally {
+        setBusy(null);
+      }
+      return;
+    }
+
+    const {base, target, boot} = step;
+    setStep(null);
+    if (!confirm(t('hosts.upgradeConfirmCloud', {sha: target}))) return;
+    setBusy('cloud-upgrade');
     try {
-      const plan = await api<{
-        tip_commit: string;
-        current_commit: string;
-        already_current?: boolean;
-      }>('setup/upgrade-plan', {});
-      if (plan.already_current) {
-        store.setNotice(t('hosts.upgradeCurrent'));
-        return;
-      }
-      if (!confirm(t('hosts.upgradeConfirmCloud', {sha: plan.tip_commit}))) return;
-      setBusy('cloud-upgrade');
-      const result = await api<{status?: string; restarting?: boolean}>('setup/upgrade', {
-        target_commit: plan.tip_commit,
+      const result = await api<{status?: string; restarting?: boolean; commit?: string}>('setup/upgrade', {
+        target_commit: target, expected_current: base,
       });
-      if (result.restarting || result.status === 'updated') {
-        store.setNotice(t('hosts.upgradeRestarting'));
-      } else {
-        store.setNotice(t('hosts.upgradeCurrent'));
-      }
-      try { await store.refresh(); } catch { /* cloud may already be restarting */ }
-    } catch (e: any) {
-      store.setNotice(friendlyError(e) || t('hosts.upgradePlanFailed'));
+      if (result.commit === target && result.status === 'updated' && result.restarting === true) {
+        setStep({phase: 'restarting', boot, target});
+      } else if (result.commit === target && result.status === 'already_current') {
+        setStep({phase: 'latest', base: target, boot, target});
+        void store.refresh('snapshot');
+      } else setStep({phase: 'unconfirmed', boot, target});
+    } catch (e) {
+      // An interrupted response may still have changed the checkout.
+      if (e instanceof ApiError && e.status < 500) setStep({phase: 'error', reason: e.message.split(':')[0]});
+      else setStep({phase: 'unconfirmed', boot, target});
     } finally {
       setBusy(null);
     }
@@ -381,34 +447,50 @@ export function HostsView({store}: {store: Store}) {
     }
   }
 
-  const cloudMismatchable = Boolean(cloud.commit && cloud.commit !== 'unknown');
-  const canUpgradeCloud = cloud.source === 'git';
+  const cloudMismatchable = validSha(cloud.commit);
+  function cloudStatus() {
+    if (busy === 'cloud-plan') return t('hosts.checkingUpdate');
+    if (busy === 'cloud-upgrade') return t('hosts.cloudApplying');
+    if (step?.phase === 'restarting') return t('hosts.cloudRestart', {sha: shortHash(step.target)});
+    if (step?.phase === 'unconfirmed') return t('hosts.cloudUnconfirmed');
+    if (!git) return t(cloud.source === 'build' ? 'hosts.cloudPackage' : 'hosts.cloudUnknown');
+    if (store.readFailed) return t('recovery.stale');
+    if (devicePending || busy === 'devices' || busy?.startsWith('device:')) return t('hosts.devicePending');
+    if (step?.phase === 'error') return t('hosts.cloudError', {reason: friendlyError(step.reason, t)});
+    if (step?.phase === 'verified') return t('hosts.cloudVerified', {sha: shortHash(step.target)});
+    if (step?.phase === 'latest') return t('hosts.cloudLatest');
+    if (available) return t('hosts.cloudAvailable', {sha: shortHash(step.target)});
+    return t('hosts.cloudCheckHint');
+  }
 
   return (
     <section id="hosts-view" className="scroll-none flex-1 overflow-auto p-5">
+      <section aria-labelledby="upgrade-title" className="mb-3 rounded-xl border border-line bg-raised p-4 [overflow-wrap:anywhere]">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="min-w-0">
+            <h2 id="upgrade-title" className="font-medium">{t('hosts.upgradeTitle')}</h2>
+            <p id="cloud-version" className="mt-1 text-sm text-muted" title={cloud.commit}>
+              {t('hosts.cloudServer')} · {versionLabel(t, cloud)}
+              {cloud.ref && cloud.ref !== 'unknown' ? ' · ' + cloud.ref : ''}
+            </p>
+          </div>
+          <button id="upgrade-cloud" type="button" aria-describedby="cloud-upgrade-status"
+            className="min-h-11 rounded-lg bg-brand px-3 py-2 text-sm text-white disabled:opacity-50"
+            disabled={!git || upgrading || store.readFailed} onClick={() => void upgradeCloud()}>
+            {available || !git || busy === 'cloud-upgrade' || step?.phase === 'restarting'
+              ? t('hosts.upgradeCloud') : t('hosts.checkUpdates')}
+          </button>
+        </div>
+        <p id="cloud-upgrade-status" role="status" aria-live="polite"
+          className={'mt-2 text-sm ' + (step?.phase === 'error' || step?.phase === 'unconfirmed' ? 'text-warn' : 'text-muted')}>
+          {cloudStatus()}
+        </p>
+      </section>
       <div className="panel setup-panel-top rounded-xl border border-line bg-raised p-4">
         <h3 className="font-medium">{t('hosts.connectWorkspace')}</h3>
         <p className="text-sm text-muted">{t('hosts.connectWorkspaceDesc')}</p>
         <div id="models" className="model-line mt-2 text-sm text-muted">
           {(snap.models || []).map((m) => <p key={m.id}>{m.id} · {m.model || t('hosts.noModelSet')} · {m.configured ? t('hosts.endpointConfigured'): t('hosts.endpointUnconfigured')}</p>)}
-        </div>
-        <div className="mt-3 flex flex-wrap items-center gap-2 text-sm">
-          <span className="font-medium">{t('hosts.cloudServer')}</span>
-          <span
-            className="text-xs text-muted"
-            title={cloud.commit && cloud.commit !== 'unknown' ? cloud.commit : undefined}
-          >
-            {versionLabel(t, cloud)}
-            {cloud.ref && cloud.ref !== 'unknown' ? ` · ${cloud.ref}` : ''}
-          </span>
-          {canUpgradeCloud ? (
-            <button
-              id="upgrade-cloud"
-              className="rounded-lg border border-line px-2 py-1 text-xs"
-              disabled={upgrading}
-              onClick={() => { void upgradeCloud(); }}
-            >{t('hosts.upgradeCloud')}</button>
-          ) : null}
         </div>
         <div className="setup-actions mt-2 flex gap-2">
           <button id="settings" className="rounded-lg border border-line px-3 py-1.5 text-sm" onClick={() => setShowSettings(true)}>{t('hosts.setGlobalModel')}</button>
@@ -420,6 +502,9 @@ export function HostsView({store}: {store: Store}) {
       </div>
 
       <h2 className="mt-6 text-sm font-semibold tracking-widest text-muted">{t('hosts.myComputers')}</h2>
+      <p className="mt-1 text-sm text-muted">{devicePending ? t('hosts.devicePending')
+        : candidates.length ? t('hosts.deviceAlign') : !validSha(cloud.commit) ? t('hosts.upgradeNeedCommit')
+        : t('hosts.deviceNoCandidates')}</p>
       <button id="upgrade-all-devices" type="button"
         className="mt-2 rounded-lg border border-line px-3 py-1.5 text-sm disabled:opacity-50"
         disabled={upgrading || !candidates.length} onClick={() => { void upgradeAllDevices(); }}>
@@ -454,9 +539,10 @@ export function HostsView({store}: {store: Store}) {
           const canUpgradeDevice = deviceUpgradeEligible(h, device, cloud.commit);
           // Both are "not a confirmed upgradable git checkout"; unknown must not
           // claim the install is definitely not git.
-          const upgradeNotice = h.transport === 'connector' && mismatch && !canUpgradeDevice
-            ? (device?.source === 'build' ? t('hosts.upgradeUnavailable')
-              : device?.source === 'unknown' ? t('hosts.upgradeSourceUnknown') : null)
+          const upgradeNotice = h.transport === 'connector' && device?.online && !device.revoked && !canUpgradeDevice
+            ? (device.source === 'build' ? t('hosts.upgradeUnavailable')
+              : device.source !== 'git' ? t('hosts.upgradeSourceUnknown')
+              : !cloudMismatchable ? t('hosts.upgradeNeedCommit') : t('hosts.upgradeCurrent'))
             : null;
           return (
             <section key={h.id} className="device-section rounded-xl border border-line bg-raised p-4">

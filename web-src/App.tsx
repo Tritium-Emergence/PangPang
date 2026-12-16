@@ -11,7 +11,7 @@ import {Chat} from './components/Chat';
 import {Composer} from './components/Composer';
 import {Inspector} from './components/Inspector';
 import {WorkPane} from './components/WorkPane';
-import {HostsView} from './components/HostsView';
+import {HostsView, useUpgradeState} from './components/HostsView';
 import {SetupPanel, StatusStrip} from './components/Setup';
 import {ProjectTargetDate} from './components/ProjectTargetDate';
 
@@ -68,6 +68,7 @@ function LangToggle() {
 export function App() {
   const {t} = useTranslation();
   const store = useStore();
+  const upgrades = useUpgradeState(store);
   const [pane, setPane] = useState<'chat' | 'work' | 'hosts'>('chat');
   const [navOpen, setNavOpen] = useState(false); // mobile drawer open state
 
@@ -86,7 +87,8 @@ export function App() {
     pane: () => setPane('work'),
   };
 
-  if (!store.authed) return <Login onLogin={store.login} />;
+  if (!store.authed) return <Login onLogin={store.login}
+    verifyingUpdate={upgrades.step?.phase === 'restarting' || upgrades.step?.phase === 'unconfirmed'} />;
   const warning = store.readFailed ? (
     <div role="alert" data-testid="read-error" className="shrink-0 border-b border-warn/40 bg-warn/5 px-4 py-2 text-sm text-warn">
       {t('recovery.stale')}
@@ -159,7 +161,7 @@ export function App() {
           </RecoveryBoundary>
 ): (
           <RecoveryBoundary key="hosts" refresh={store.refresh}>
-            <HostsView store={store} />
+            <HostsView store={store} upgrades={upgrades} />
           </RecoveryBoundary>
 )}
       </main>

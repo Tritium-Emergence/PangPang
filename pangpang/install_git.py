@@ -200,16 +200,20 @@ def require_tracking_ancestor(target_commit, root=None):
     return tip
 
 
-def apply_upgrade(target_commit, root=None):
+def apply_upgrade(target_commit, root=None, *, expected_current=None):
     """Reset this checkout to ``target_commit`` when it sits on the tracking tip history."""
     root = Path(root) if root is not None else install_root()
     if root is None:
         raise Fault("install_not_git_checkout", 400)
     target = require_target_commit(target_commit)
     remote, branch = tracking_ref()
-    current = _rev_parse(root, "HEAD")
+    current = _rev_parse(root, "HEAD") if expected_current is None else require_target_commit(expected_current)
     _fetch_tracking(root, remote, branch)
     tip = _rev_parse(root, "FETCH_HEAD")
+    # The panel confirmed a specific checkout and tracking tip. Device
+    # alignment still allows an ancestor of the tip, including a pinned cloud.
+    if expected_current is not None and (tip != target or _rev_parse(root, "HEAD") != current):
+        raise Fault("cloud_upgrade_target_changed", 409)
     if current == target:
         # Still require target to sit on the fetched tracking history.
         ancestor = _git(root, ["merge-base", "--is-ancestor", target, tip], timeout=5)

@@ -339,7 +339,7 @@ def serve(service, token, host="127.0.0.1", port=8790, origin=None):
                                   "notifications": notifications,
                                   "exchanges": exchanges,
                                   "attention_summary": attention_summary,
-                                  "cloud_build": install_identity(),
+                                  "cloud_build": dict(install_identity(), boot_id=service.boot_id),
                                   "devices": service.broker.devices(),
                                   "hosts": project_hosts(list(service.execution.hosts.values())),
                                   "installations": public_config(list(service.execution.installations.values())),

@@ -32,6 +32,19 @@ class HttpTests(unittest.TestCase):
         with self.request('login',{'token':self.token},key='login') as r:
             self.assertEqual(r.status,200)
 
+    def test_upgrade_snapshot_and_confirmed_base(self):
+        from unittest.mock import patch
+        self.login()
+        with self.request("snapshot") as response:
+            self.assertEqual(json.load(response)["cloud_build"]["boot_id"], self.app.boot_id)
+        with patch("pangpang.install_git.restart_argv"), \
+             patch("pangpang.install_git.schedule_self_restart") as restart, \
+             patch("pangpang.install_git.apply_upgrade", return_value={"status": "already_current"}) as apply:
+            with self.request("setup/upgrade", {"target_commit": "b"*40, "expected_current": "a"*40}) as response:
+                self.assertEqual(json.load(response)["status"], "already_current")
+            apply.assert_called_once_with("b"*40, expected_current="a"*40)
+            restart.assert_not_called()
+
     def test_chat_upload_accepts_a_file_above_the_default_body_bound(self):
         import base64
         self.login()

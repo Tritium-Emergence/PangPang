@@ -251,6 +251,7 @@ export interface Host {
   limits?: HostLimits;
 }
 export interface InstallBuild {
+  boot_id?: string;
   version?: string;
   commit?: string;
   ref?: string;

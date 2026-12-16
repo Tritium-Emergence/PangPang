@@ -114,7 +114,13 @@ class ApplyUpgrade(unittest.TestCase):
         _git(work, "commit", "-m", "two")
         tip = subprocess.check_output(["git", "-C", str(work), "rev-parse", "HEAD"], text=True).strip()
         _git(work, "push", "origin", "main")
-        result = apply_upgrade(tip, root=root)
+        # Moving either end of the confirmed cloud plan must fail before reset.
+        for target, expected in [(tip, "f"*40), (head, head)]:
+            with self.assertRaises(Fault) as stale:
+                apply_upgrade(target, root=root, expected_current=expected)
+            self.assertEqual(stale.exception.code, "cloud_upgrade_target_changed")
+            self.assertEqual(install_git_mod._rev_parse(root, "HEAD"), head)
+        result = apply_upgrade(tip, root=root, expected_current=head)
         self.assertEqual(result["status"], "updated")
         self.assertEqual(result["commit"], tip)
         self.assertEqual(result["previous"], head)

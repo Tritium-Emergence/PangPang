@@ -4347,7 +4347,8 @@ class Service:
         # Fail closed on restartability *before* mutating the checkout.
         # Pass the live data dir so a relative argparse default cannot switch trees.
         restart_argv("pangpang", data=live_data)
-        result = apply_upgrade((body or {}).get("target_commit"))
+        result = apply_upgrade((body or {}).get("target_commit"),
+                               expected_current=(body or {}).get("expected_current"))
         if result.get("status") == "updated":
             schedule_self_restart("pangpang", delay=1.5, data=live_data)
             result = dict(result, restarting=True)
