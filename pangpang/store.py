@@ -581,13 +581,13 @@ class Store:
                     if committed:
                         for callback in callbacks.values():
                             callback()
-                    # Fire AFTER commit only. Best-effort:
-                    # a wake callback must never turn a durable commit into a failure.
-                    if committed and kinds and self.on_commit:
-                        try:
-                            self.on_commit(kinds)
-                        except Exception:
-                            pass
+        # Only signal workers after publication and lock release. A signal
+        # is a hint, never a reason to report a durable commit as failed.
+        if committed and kinds and self.on_commit:
+            try:
+                self.on_commit(kinds)
+            except Exception:
+                pass
 
     def staged(self, key):
         """True when the current transaction already staged an after_commit for key."""
@@ -624,21 +624,22 @@ class Store:
                 raise Fault("not_found", 404)
             return json.loads(row[0])
 
+    @staticmethod
+    def _projection(kind, omit):
+        omit = tuple(omit or ())
+        for field in omit:
+            if not isinstance(field, str) or not field.replace("_", "").isalnum():
+                raise ValueError("invalid projection")
+        if not omit:
+            return "data", [kind]
+        return "json_remove(data," + ",".join("?" for _ in omit) + ")", ["$." + field for field in omit] + [kind]
+
     def find(self, kind, *, limit=200, after=0, newest=False, omit=(), **where):
         # Field names are internal constants, values are always bound parameters.
         # omit lets read-heavy UI paths remove bulky top-level JSON fields in
         # SQLite before Python deserializes them. It is projection only; stored data
         # and authority semantics are unchanged.
-        omit = tuple(omit or ())
-        for field in omit:
-            if not isinstance(field, str) or not field.replace("_", "").isalnum():
-                raise ValueError("invalid projection")
-        if omit:
-            select = "json_remove(data," + ",".join("?" for _ in omit) + ")"
-            params = ["$." + field for field in omit] + [kind]
-        else:
-            select = "data"
-            params = [kind]
+        select, params = self._projection(kind, omit)
         sql = "SELECT " + select + " FROM objects WHERE kind=?"
         clause, values = _where_clause(where)
         sql += clause
@@ -713,10 +714,9 @@ class Store:
 
     def soonest_future(self, kind, status, deadline_field, now):
         """The nearest FUTURE deadline_field value for (kind,status), or None.
-        Index-direct MIN via ORDER BY... LIMIT 1 —
-        O(log n), NOT an O(backlog) deserialize-and-scan (which the per-second
-        worker wake would otherwise re-introduce). Only the scalar is read; no row
-        is deserialized. deadline_field is an internal constant inlined as a literal."""
+        Return only a scalar, without deserializing rows in Python. SQLite
+        can seek directly with a matching deadline index, otherwise it scans
+        the matching status. deadline_field is an internal constant."""
         if not deadline_field.replace("_", "").isalnum():
             raise ValueError("invalid deadline field")
         path = "$." + deadline_field
@@ -744,7 +744,7 @@ class Store:
             row = self.db.execute(sql, [bot_id]).fetchone()
         return row[0] if row and row[0] is not None else None
 
-    def find_page(self, kind, *, cursor=None, limit=1000, newest=False, **where):
+    def find_page(self, kind, *, cursor=None, limit=1000, newest=False, omit=(), **where):
         """Keyset-paginated scan for _all. The cursor
         value stays (created, id) — NOT OFFSET (which gets linearly more expensive
         and can skip/repeat rows under concurrent inserts). Equal timestamps break
@@ -754,8 +754,8 @@ class Store:
         Equal timestamps neither drop nor duplicate when the cursor id resolves
         to a rowid. A cursor id with no row compares created alone and drops
         other rows that share that timestamp."""
-        params = [kind]
-        sql = "SELECT data,created,id FROM objects WHERE kind=?"
+        select, params = self._projection(kind, omit)
+        sql = "SELECT " + select + ",created,id FROM objects WHERE kind=?"
         clause, values = _where_clause(where)
         sql += clause
         params += values
@@ -804,6 +804,8 @@ class Store:
             if seq % EVENT_PRUNE_EVERY == 0:
                 self.db.execute("DELETE FROM events WHERE seq<=?", (seq - EVENT_RETENTION,))
             self._dirty_kinds.add(kind)
+            if kind == "turn" and data.get("status") == "queued":
+                self._dirty_kinds.add("turn.queued")
             return data
 
     def once_lookup(self, scope, key, payload):

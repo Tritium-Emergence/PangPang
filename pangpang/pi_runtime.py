@@ -10,6 +10,7 @@ import time
 from pathlib import Path
 from urllib.parse import urlsplit
 from .store import Fault, encode, uid
+from .planner_prompt import MAX_TOOL_BATCH
 from .runner import command
 from .logs import get_logger
 from .pi_worker_command import _SELECTORS, worker_invocation
@@ -351,7 +352,7 @@ class PiModel:
                 calls = message.get("tool_calls", [])
                 final_round = runtime.final_round(t)
                 prior_ids = {c["id"] for m in t["history"] for c in m.get("tool_calls", [])}
-                if len(calls) > 8 or len({c["id"] for c in calls}) != len(calls) or any(c["id"] in prior_ids for c in calls):
+                if len(calls) > MAX_TOOL_BATCH or len({c["id"] for c in calls}) != len(calls) or any(c["id"] in prior_ids for c in calls):
                     raise Fault("invalid_tool_batch")
                 t["rounds"] += 1; t["usage"] = event["usage"]
                 message = runtime.accept_reply(t, message)
