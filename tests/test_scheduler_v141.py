@@ -202,7 +202,8 @@ class SchedulerTests(unittest.TestCase):
         self.assertAlmostEqual(nearer, now + 10, delta=1e-3)
         self.assertEqual(seen, [])
         self.assertTrue(soon)
-        self.assertTrue(all(call[:3] == ('dependency', 'pending', 'deadline') for call in soon))
+        self.assertEqual({call[:3] for call in soon}, {
+            ('dependency', 'pending', 'deadline'), ('turn', 'queued', 'not_before')})
         self.assertNotIn('dependency', [kind for kind, _ in finds])
         self.assertTrue(any(kind == 'turn' and omit == ('history',) for kind, omit in finds))
 

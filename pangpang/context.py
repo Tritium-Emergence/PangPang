@@ -215,36 +215,41 @@ def _bounded_checkpoint(checkpoint):
     return view, clipped
 
 
-def _handoff_dependencies(service, work):
-    """Pending dependencies first, then newest settled, capped. No dependency id:
-    this is another Work, and the id would let the model cancel it from here."""
-    shown, seen = [], set()
-    clipped = False
-    pending_ids = [dep_id for dep_id in (work.get("pending_dep_ids") or []) if isinstance(dep_id, str)]
-    if len(pending_ids) > _HANDOFF_DEPS:
-        clipped = True
-    for dep_id in pending_ids[:_HANDOFF_DEPS]:
+def dependency_rows(store, work, limit, current=()):
+    """Pin live obligations and this turn's results before recent history.
+    A stale pointer must never grant visibility into a different Work.
+    """
+    recent = store.find("dependency", source_work_id=work["id"], newest=True, limit=limit + 1)
+    by_id = {row["id"]: row for row in recent}
+    shown = {}
+    clipped = len(recent) > limit
+    for dep_id in [*(work.get("pending_dep_ids") or []), *current]:
+        if not isinstance(dep_id, str) or dep_id in shown:
+            continue
+        if len(shown) == limit:
+            clipped = True
+            break
         try:
-            dep = service.store.get("dependency", dep_id)
+            dep = by_id.get(dep_id) or store.get("dependency", dep_id)
         except Fault as error:
             if error.code == "not_found":
                 continue
             raise
-        if dep.get("source_work_id") != work.get("id") or dep.get("status") not in ("pending", "settled"):
+        if dep.get("source_work_id") == work["id"] and dep.get("status") in ("pending", "settled"):
+            shown[dep_id] = dep
+    for dep in recent:
+        if dep["id"] in shown or dep.get("status") not in ("pending", "settled"):
             continue
-        shown.append(dep)
-        seen.add(dep["id"])
-    extra = service.store.find("dependency", source_work_id=work["id"], newest=True, limit=_HANDOFF_DEPS + 1)
-    if len(extra) > _HANDOFF_DEPS:
-        clipped = True
-    for dep in extra:
-        if dep.get("id") in seen or dep.get("status") not in ("pending", "settled"):
-            continue
-        if len(shown) >= _HANDOFF_DEPS:
+        if len(shown) == limit:
             clipped = True
             break
-        shown.append(dep)
-        seen.add(dep["id"])
+        shown[dep["id"]] = dep
+    return list(shown.values()), clipped
+
+
+def _handoff_dependencies(service, work):
+    """Cross-Work handoffs expose no actionable dependency id."""
+    shown, clipped = dependency_rows(service.store, work, _HANDOFF_DEPS)
     views = []
     for dep in shown:
         view = {"kind": dep.get("kind"), "status": dep.get("status")}
@@ -499,11 +504,12 @@ def projection(service, turn):
     # Every turn sees this Work's pending + settled dependency
     # projection (allowlisted business fields only; own=True exposes dep id so the
     # model can cancel_dependency on its own Work).
-    dep_rows = service.store.find("dependency", source_work_id=work["id"], limit=200)
+    dep_rows, _ = dependency_rows(service.store, work, 200,
+                                  (m["dependency_id"] for m in consumed if m.get("dependency_id")))
     dependencies = [model_dependency_view(
                         d, own=True, store=service.store, installations=service.execution.installations,
                         hosts=service.execution.hosts)
-                    for d in dep_rows if d.get("status") in ("pending", "settled")]
+                    for d in dep_rows]
     # Activity is attached after the dependency view is built. The view itself
     # stays free of file reads so read_work can keep using it inside a transaction.
     attach_dependency_activity(service, dependencies)
@@ -534,9 +540,17 @@ def projection(service, turn):
     if work.get("project_id"):
         packet["project"] = model_project_view(service.store.get("project", work["project_id"]))
     from . import project_execution
-    execution_settings = project_execution.policy(service, work,
-        turn.get("accounted_root_request_id") or turn.get("trigger_root_request_id"))
-    packet["execution_options"] = project_execution.brief(execution_settings)
+    root_id = turn.get("accounted_root_request_id") or turn.get("trigger_root_request_id")
+    options = project_execution.brief(project_execution.policy(service, work, root_id))
+    # Hints only. Each admission still checks current capacity and authority.
+    limits = service.scheduler_config
+    options["free_dependencies"] = max(0, limits["max_outstanding_dependencies_per_work"]
+                                       - len(work.get("pending_dep_ids") or []))
+    if root_id:
+        root = service.store.get("root_request", root_id)
+        options["remaining_root_turns"] = max(0, limits["max_model_turns_per_root"]
+                                              - root.get("model_turn_count", 0))
+    packet["execution_options"] = options
     # Files attached to this turn / this Work — so the model never says "no
     # attachment" or edits the wrong file. Bounded; content stays behind read_evidence.
     manifest = _evidence_manifest(service, consumed, work)

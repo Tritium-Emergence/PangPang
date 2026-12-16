@@ -1446,7 +1446,7 @@ class Service:
             work["status"] = "failed"
             work["error"] = "root_turn_budget"
             self.store.put("work", work)
-            dep = self._dependency_for("child_work", work["id"])
+            dep = self._parent_dependency(work)
             if dep:
                 self.settle_dependency(dep["id"], "failed", summary="root turn budget exhausted")
         else:
@@ -1468,7 +1468,7 @@ class Service:
             work["status"] = "failed"
             work["error"] = error
             self.store.put("work", work)
-            dep = self._dependency_for("child_work", work["id"])
+            dep = self._parent_dependency(work)
             if dep:
                 self.settle_dependency(dep["id"], "failed", summary=summary)
         else:
@@ -1944,10 +1944,10 @@ class Service:
             work = None
         if work and work.get("kind") == "dreaming" and work.get("project_id"):
             ids.append(work["project_id"])
-        for task in self._all("task", work_id=work_id):
+        for task in self._iter_rows("task", work_id=work_id):
             if task.get("dreaming"):
                 ids.append(task.get("dreaming_project_id") or "")
-        for child in self.store.find("work", parent_work_id=work_id, limit=1000):
+        for child in self._iter_rows("work", parent_work_id=work_id):
             ids.extend(self._dream_projects_for_cancel(child["id"], seen))
         return ids
 
@@ -1977,7 +1977,7 @@ class Service:
             with dreaming.hold_publication(self._dream_projects_for_cancel(work_id)):
                 self._cancel_work_txn(work_id, visited)
         for wid in visited:
-            for task in self._all("task", work_id=wid):
+            for task in self._iter_rows("task", work_id=wid):
                 if task.get("status") == "unknown" and task.get("cancel_requested"):
                     self._settle_stopped_local(task, immediate=True)
         return self.store.get("work", work_id)
@@ -2008,15 +2008,13 @@ class Service:
     def _propagate_cancel(self, work, visited):
         work_id = work["id"]
         # 2. Recursively cancel own delegated children.
-        for child in self.store.find("work", parent_work_id=work_id, limit=1000):
+        for child in self._iter_rows("work", parent_work_id=work_id):
             if child.get("status") not in {"cancelled", "delivered", "failed", "linked"}:
                 self._cancel_work_txn(child["id"], visited)
         # 3. Withdraw this Work's own pending dependencies (as source): child deps
         # are handled above; exchange deps notify + settle cancelled; task deps
         # cancel the task.
-        for dep in self.store.find("dependency", source_work_id=work_id, limit=1000):
-            if dep.get("status") != "pending":
-                continue
+        for dep in self._iter_rows("dependency", source_work_id=work_id, status="pending"):
             if dep["kind"] == "exchange":
                 self.compare_and_set_exchange(dep["target_id"], "cancelled")
                 self._withdraw_exchange_target(dep["target_id"])
@@ -2028,17 +2026,17 @@ class Service:
             # cancelled -> its parent dep settles); nothing to do here.
         # 4. This Work as the TARGET of someone else's pending dependency: settle
         # the waiting source immediately (do not wait 900s).
-        for dep in self.store.find("dependency", target_id=work_id, status="pending", limit=1000):
-            if dep["kind"] == "child_work":
+        if work.get("parent_work_id"):
+            dep = self._parent_dependency(work)
+            if dep:
                 self.settle_dependency(dep["id"], "cancelled", summary="target cancelled")
-        for ex in self.store.find("exchange", target_work_id=work_id, limit=1000):
-            if ex.get("status") == "pending":
-                self.compare_and_set_exchange(ex["id"], "cancelled")
-                d = self._dependency_for("exchange", ex["id"])
-                if d:
-                    self.settle_dependency(d["id"], "cancelled", summary="target cancelled")
+        for ex in self._iter_rows("exchange", target_work_id=work_id, status="pending"):
+            self.compare_and_set_exchange(ex["id"], "cancelled")
+            dep = self._dependency_for("exchange", ex["id"])
+            if dep:
+                self.settle_dependency(dep["id"], "cancelled", summary="target cancelled")
         # 5. Cancel queued turns; 6. ask running turns to stop.
-        for t in self.store.find("turn", work_id=work_id, limit=1000):
+        for t in self._iter_rows("turn", work_id=work_id, status=("queued", "running")):
             if t["status"] == "queued":
                 t["status"] = "cancelled"
                 t["cancel_requested"] = True
@@ -2048,7 +2046,7 @@ class Service:
                 self.store.put("turn", t)
         # 7/8. Cancel this Work's own tasks (queued locally; running -> cancel_requested,
         # task_step sends the device cancel outside the lock).
-        for task in self.store.find("task", work_id=work_id, limit=1000):
+        for task in self._iter_rows("task", work_id=work_id):
             if task["status"] not in TERMINAL:
                 self._cancel_task_local(task["id"])
 
@@ -3739,6 +3737,30 @@ class Service:
         self.store.put("work", source_work)
         return dep
 
+    def _parent_dependency(self, child):
+        """Follow the parent's live join, independent of unrelated history."""
+        parent_id = child["parent_work_id"]
+        try:
+            parent = self.store.get("work", parent_id)
+        except Fault as error:
+            if error.code == "not_found":
+                return None
+            raise
+        for dep_id in parent.get("pending_dep_ids") or ():
+            try:
+                dep = self.store.get("dependency", dep_id)
+            except Fault as error:
+                if error.code == "not_found":
+                    continue
+                raise
+            if (dep["source_work_id"] == parent_id and dep["kind"] == "child_work"
+                    and dep["target_id"] == child["id"] and dep["status"] == "pending"):
+                return dep
+        # A legacy join may be missing its pointer. Scope repair to that
+        # parent, never to another Work's similarly named target.
+        return next((d for d in self._all("dependency", source_work_id=parent_id,
+                     target_id=child["id"], status="pending") if d["kind"] == "child_work"), None)
+
     def _dependency_for(self, kind, target_id):
         for dep in self.store.find("dependency", target_id=target_id, limit=50):
             if dep["kind"] == kind and dep["status"] == "pending":
@@ -3825,7 +3847,7 @@ class Service:
                     # normal result message (inbox), then let ensure_work_turn wake
                     # it. The Work stays non-terminal so the turn can run.
                     self.store.put("message", self._stamp_message({"id": uid("msg"), "bot_id": work["owner_bot_id"], "work_id": work["id"],
-                        "kind": "result", "from": child["owner_bot_id"], "artifact_refs": list(refs),
+                        "kind": "result", "dependency_id": dep["id"], "from": child["owner_bot_id"], "artifact_refs": list(refs),
                         "content": encode({"summary": summary, "outcome": outcome, "artifact_refs": list(refs),
                             "source_work_id": child["id"], "verification_status": "bot_report_not_independent_verification"}),
                         "created": time.time()}, root_request_id=dep.get("root_request_id"),
@@ -3838,7 +3860,7 @@ class Service:
             work["refs"] = list(set(work.get("refs", []) + output_refs))
             self.store.put("work", work)
             self.store.put("message", self._stamp_message({"id": uid("msg"), "bot_id": work["owner_bot_id"], "work_id": work["id"],
-                "kind": "result", "from": child["owner_bot_id"], "artifact_refs": output_refs,
+                "kind": "result", "dependency_id": dep["id"], "from": child["owner_bot_id"], "artifact_refs": output_refs,
                 "content": encode({"summary": summary, "outcome": outcome, "artifact_refs": output_refs,
                     "source_work_id": child["id"], "verification_status": "bot_report_not_independent_verification"}),
                 "created": time.time()}, root_request_id=dep.get("root_request_id"),
@@ -3846,7 +3868,7 @@ class Service:
             self.notification(work["owner_bot_id"], "result", str(summary or outcome)[:300], work_id=work["id"], refs=output_refs)
         elif kind == "exchange":
             peer_result = {"id": uid("msg"), "bot_id": work["owner_bot_id"],
-                "work_id": work["id"], "kind": "peer_result", "from": dep.get("responder_bot_id", "peer"),
+                "work_id": work["id"], "kind": "peer_result", "dependency_id": dep["id"], "from": dep.get("responder_bot_id", "peer"),
                 "content": str(summary or ""), "exchange_id": dep["target_id"], "outcome": outcome, "created": time.time()}
             try:
                 exchange = self.store.get("exchange", dep["target_id"])
@@ -3934,7 +3956,7 @@ class Service:
         self.store.put("work", work)
         if work.get("parent_work_id"):
             output_refs = list(dict.fromkeys(work["refs"] + [a["id"] for a in self._all("artifact", work_id=work["id"])]))
-            parent_dep = self._dependency_for("child_work", work["id"])
+            parent_dep = self._parent_dependency(work)
             if parent_dep:
                 self.settle_dependency(parent_dep["id"], "success", summary=content, refs=output_refs)
         else:
@@ -4023,12 +4045,15 @@ class Service:
         """Paginate ALL rows matching (kind, **where) past find()'s 1000 clamp.
         Keyset (created,id) cursor, not OFFSET — constant per-page cost and
         no skip/duplicate under concurrent inserts."""
-        rows, cursor = [], None
+        return list(self._iter_rows(kind, **where))
+
+    def _iter_rows(self, kind, **where):
+        cursor = None
         while True:
             page, cursor = self.store.find_page(kind, cursor=cursor, limit=1000, **where)
-            rows.extend(page)
+            yield from page
             if cursor is None:
-                return rows
+                return
 
     # --- live streaming buffer (UI-only, ephemeral; never persisted) ----------
     def record_delta(self, turn_id, attempt, text, rev):
@@ -5180,7 +5205,7 @@ class Service:
                     return
                 work["status"] = "failed"
                 self.store.put("work", work)
-                dep = self._dependency_for("child_work", work["id"])
+                dep = self._parent_dependency(work)
                 if dep:
                     self.settle_dependency(dep["id"], "failed", summary="child turn blocked")
 
@@ -8049,6 +8074,9 @@ class Service:
         can create runnable execution-plane work (new queued task, settled dep,
         cancel, terminal task) — wake the worker instead of relying on a fixed scan.
         Best-effort; runs after COMMIT so the worker always sees the change."""
+        scheduler = getattr(self, "scheduler", None)
+        if scheduler is not None and "turn.queued" in kinds:
+            scheduler.notify()
         wake = getattr(self, "execution_wake", None)
         if wake is not None and ("task" in kinds or "dependency" in kinds):
             wake.set()

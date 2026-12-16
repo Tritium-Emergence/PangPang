@@ -154,9 +154,6 @@ class TurnScheduler:
             self._model_call_cv.notify()
 
     # --- runnable filter (single authority) -------------------------------
-    def _running_count(self):
-        return self.store.count("turn", status="running")
-
     def _work_running(self, work_id, exclude=None):
         running = self.store.running_turn_id(work_id)
         return running is not None and running != exclude
@@ -193,13 +190,39 @@ class TurnScheduler:
         return True
 
     def _candidates(self, now):
-        # Fetch newest-first so that if the queue ever exceeds the fetch cap, a
-        # recent high-priority (P0) turn is not hidden behind older low-priority
-        # ones. max_global_runnable_turns (128) keeps the real queue far
-        # below this cap; the ordering is defence-in-depth.
-        return [t for t in self.store.find(
-                "turn", status="queued", newest=True, limit=1000, omit=("history",))
-                if self._is_runnable(t, now)]
+        # User messages and settlements bypass downstream backpressure. Scan
+        # newest to oldest with a stable cursor, retaining only the best turn
+        # per Bot. Last-started fairness is constant within that Bot.
+        running = None
+        allowed, best = {}, {}
+        cursor = None
+        while True:
+            page, cursor = self.store.find_page(
+                "turn", status="queued", cursor=cursor, newest=True, omit=("history",))
+            # Try the oldest first within each page so a same-priority
+            # backlog normally requires only one Work lookup per Bot/page.
+            for turn in reversed(page):
+                if turn.get("not_before", 0) > now:
+                    continue
+                # Empty or entirely deferred queues need no admission snapshot.
+                if running is None:
+                    running = self._running_turns()
+                    if len(running) >= self.config["model_max_concurrency"]:
+                        return []
+                bot = turn["bot_id"]
+                priority = int(turn.get("priority", 2))
+                lane = (bot, priority == 0)
+                if running and lane not in allowed:
+                    allowed[lane] = self._admission_ok(turn, running)
+                if not allowed.get(lane, True):
+                    continue
+                rank = (priority, float(turn.get("created", 0)))
+                if bot in best and best[bot][0] <= rank:
+                    continue
+                if self._is_runnable(turn, now) and not self._resource_busy(turn):
+                    best[bot] = (rank, turn)
+            if cursor is None:
+                return [turn for _, turn in best.values()]
 
     def _last_started(self, bot_id):
         # Least-recently-started Bot fairness, derived from turn.started_at (no
@@ -215,11 +238,7 @@ class TurnScheduler:
     def _next_deadline(self, now):
         """Nearest FUTURE not_before / dependency deadline, for the wake timeout.
         Overdue timestamps are excluded (they must not create a zero-time loop)."""
-        soonest = None
-        for t in self.store.find("turn", status="queued", limit=1000, omit=("history",)):
-            nb = float(t.get("not_before") or 0)
-            if nb > now:
-                soonest = nb if soonest is None else min(soonest, nb)
+        soonest = self.store.soonest_future("turn", "queued", "not_before", now)
         deadline = self.store.soonest_future("dependency", "pending", "deadline", now)
         if deadline is not None and (soonest is None or deadline < soonest):
             soonest = deadline
@@ -232,7 +251,10 @@ class TurnScheduler:
         return False
 
     def _running_turns(self):
-        return [t for t in self.store.find("turn", status="running", limit=1000)]
+        rows = self.store.find("turn", status="running", limit=1000, omit=("history",))
+        if len(rows) == 1000 and self.config["model_max_concurrency"] > 1000:
+            return self.service._all("turn", status="running", omit=("history",))
+        return rows
 
     def _admission_ok(self, turn, running):
         """Priority-0 reservation + per-Bot cap. `running` is the list
@@ -266,14 +288,8 @@ class TurnScheduler:
         Never busy-loops on a stale candidate: a lost/capped claim
         removes that candidate from this pass and we recompute."""
         now = time.time()
-        if self._running_count() >= self.config["model_max_concurrency"]:
-            return None
         candidates = sorted(self._candidates(now), key=self._order_key)
         for cand in candidates:
-            # Pre-claim resource gate: if a shared model resource is busy, leave the
-            # turn queued (do NOT claim then fail it with model_resource_busy).
-            if self._resource_busy(cand):
-                continue
             try:
                 with self.store.atomic():
                     # Re-check everything inside the transaction (rule A).
@@ -365,7 +381,6 @@ class TurnScheduler:
                 self.store.put("turn", current)
                 log.warning("turn retry-requeued id=%s error=%s attempt=%s/%s not_before=+%ss",
                             turn["id"], code, done_count + 1, budget, delay)
-                self.notify()
                 return
             current.update(status="cancelled" if code == "turn_cancelled" else "blocked", error=code)
             self._stamp_metrics(current)
@@ -438,6 +453,11 @@ class TurnScheduler:
         max_c = self.config["model_max_concurrency"]
         self._pool = concurrent.futures.ThreadPoolExecutor(max_workers=max_c) if max_c > 1 else None
         while not self._stop.is_set():
+            # Clear before observing the queue. A commit after the empty
+            # check must remain signalled until wait consumes it.
+            self._wake.clear()
+            if self._stop.is_set():
+                break
             claimed = False
             # Only claim while there is pool headroom (running + submitted-not-yet-
             # running < max). The claim txn re-counts running authoritatively; this
@@ -455,9 +475,6 @@ class TurnScheduler:
                     claimed = True
             if claimed:
                 continue # keep claiming until nothing runnable / pool full
-            # Clear BEFORE recomputing/waiting so a notify that races the recheck
-            # is not erased (lost-notify window). The 1s safety tick is a backstop.
-            self._wake.clear()
             now = time.time()
             deadline = self._next_deadline(now)
             timeout = 1.0

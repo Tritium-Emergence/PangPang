@@ -4,6 +4,7 @@ import time
 
 from .runner import command
 from .store import Fault, encode, uid
+from .planner_prompt import MAX_TOOL_BATCH
 from .logs import get_logger
 from .replies import reply_message, history_reply_text
 
@@ -51,7 +52,7 @@ TOOLS = [
          {"work_id": S, "phase": S, "summary": S, "completed": L,
           "next_actions": L, "blocked_on": L, "evidence_refs": L}, ["work_id"]),
     tool("link_work", "Associate the current new conversation instruction to a confirmed existing work of your own; use only on a unique hit after find_work/read_work.", {"work_id": S}, ["work_id"]),
-    tool("submit_task", "Submit heavy CLI work; the body must contain the task goal and acceptance criteria. Optional host_id/installation_id express which machine/executor to use — an adapter name seen in catalog (e.g. codex) or an installation id both work, the system resolves it; add host only when several machines have same-named executors. Choose the executor from each catalog.installations entry's use_when (it states what each executor is good at and may have been customized by an operator — go by the actual use_when content, not a fixed impression); when unsure do not specify installation_id, let the system auto-pick by priority (smaller first) only among executors that share the same directory and permissions. Executor availability is adjudicated by the system; no need to pre-check. Returns asynchronously and ends this round. A result status of awaiting_approval means the task is waiting for operator ops approval; spec_digest in that result is the approval record. Missing permission_asks is not 'no approval record'. A chat upload in artifact_refs is copied onto the chosen executor's device before the task starts; any other artifact_ref must already be on that device. required_outputs: when this task is only delivered if specific files are produced, list each artifact's EXACT relative path here (relative to the execution output dir $XPP_OUTPUT_DIR, e.g. report.docx or out/chart.png), not a type label (do not write docx/image). The system deterministically injects these paths into the executor prompt, and on receipt verifies each file truly exists and is non-empty; missing any one fails delivery; leave empty when no file artifact is mandatory. outputs: artifacts to register are file paths, not type labels (do not write docx/image). Optional timeout_s (seconds) overrides the computer's task time limit for this dispatch only; omit to use the operator host default (else installation, else 3600).",
+    tool("submit_task", "Submit heavy CLI work; the body must contain the task goal and acceptance criteria. Use catalog.installations use_when. Honor executor intent via installation_id (adapter or id) and host_id where ambiguous. Auto-pick only within equivalent scopes. Executor availability is adjudicated by the system; no need to pre-check. Returns asynchronously and ends this round. A result status of awaiting_approval means the task is waiting for operator ops approval; spec_digest in that result is the approval record. Missing permission_asks is not 'no approval record'. A chat upload in artifact_refs is copied onto the chosen executor's device before the task starts; any other artifact_ref must already be on that device. required_outputs: when this task is only delivered if specific files are produced, list each artifact's EXACT relative path here (relative to the execution output dir $XPP_OUTPUT_DIR, e.g. report.docx or out/chart.png), not a type label (do not write docx/image). The system deterministically injects these paths into the executor prompt, and on receipt verifies each file truly exists and is non-empty; missing any one fails delivery; leave empty when no file artifact is mandatory. outputs: artifacts to register are file paths, not type labels (do not write docx/image). Optional timeout_s (seconds) overrides the computer's task time limit for this dispatch only; omit to use the operator host default (else installation, else 3600).",
          {"prompt": S, "host_id": S, "installation_id": S, "execution_role": {"type": "string", "enum": ["owner", "review", "expert", "research", "verify", "integrate"]}, "artifact_refs": L, "outputs": L, "required_outputs": L, "timeout_s": I}, ["prompt"]),
     tool("inspect_task", "Read your own task's status and artifacts; does not poll or wait. When status is awaiting_approval, spec_digest is the operator ops-approval record. permission_asks are in-run tool permissions and are not that record; their absence is not 'no approval record'.", {"task_id": S}, ["task_id"]),
     tool("cancel_dependency", "Deterministically withdraw a dependency the current work created (child_work / synchronous peer request / task). dep_id comes from read_work's dependencies. Withdrawing a child_work recursively cancels that child Work and its downstream dependencies; no need to wake the target Bot to interpret 'stop' again. On an explicit stop by the user, withdraw this dependency first. For a running task whose target.interjection_tier is 3 or absent, on a user correction or reversal also withdraw the old dependency first, then resubmit per the new request. For a tier 1 or 2 correction or redirection, first send into the same session via send_bot_message's dep_id, and only cancel-and-resubmit when that call returns that it cannot be accepted online.",
@@ -877,7 +878,7 @@ class Runtime:
             selected = visible_work(self.store, bot_id, body["work_id"])
             if not project_room.same_scope(work, selected):
                 raise Fault("work_forbidden", 403)
-            from .context import model_work_view, model_dependency_view
+            from .context import dependency_rows, model_work_view, model_dependency_view
             children = [{"id": w["id"], "owner_bot_id": w["owner_bot_id"], "goal": w["goal"], "status": w["status"],
                          "checkpoint": w.get("checkpoint")} for w in self.store.find("work", parent_work_id=selected["id"], newest=True, limit=20)]
             exchanges = [{"id": x["id"], "status": x.get("status"), "requires_response": x.get("requires_response"),
@@ -893,10 +894,11 @@ class Runtime:
                 else:
                     item["evidence_ref"] = m["id"]
                 messages.append(item)
+            rows, _ = dependency_rows(self.store, selected, 20)
             deps = [model_dependency_view(
                 d, own=True, store=self.store, installations=service.execution.installations,
                 hosts=service.execution.hosts)
-                for d in self.store.find("dependency", source_work_id=selected["id"], newest=True, limit=20)]
+                for d in rows]
             from .activity import annotate_dependency_reachability
             annotate_dependency_reachability(service, deps)
             return {"work": model_work_view(selected), "messages": messages,
@@ -1252,7 +1254,7 @@ class Runtime:
                 raise Fault("turn_budget")
             if calls:
                 prior_ids = {c["id"] for m in turn["history"] for c in m.get("tool_calls", [])}
-                if len(calls) > 8 or len({c["id"] for c in calls}) != len(calls) or any(c["id"] in prior_ids for c in calls):
+                if len(calls) > MAX_TOOL_BATCH or len({c["id"] for c in calls}) != len(calls) or any(c["id"] in prior_ids for c in calls):
                     raise Fault("invalid_tool_batch")
                 turn["history"].append({"role": "assistant", "content": message.get("content"), "tool_calls": calls})
                 turn = self.store.put("turn", turn)
