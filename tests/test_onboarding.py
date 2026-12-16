@@ -181,6 +181,51 @@ class SetupTests(unittest.TestCase):
         self.assertEqual(next(iter(self.app.profiles.values()))["credential_env"], "LEGACY_TEST_KEY")
         self.assertNotIn("legacy-private-value", encode(self.app.store.find("settings")))
 
+    def test_recent_models_roundtrip_and_rollback(self):
+        setup = self.app.onboarding
+        a = dict(endpoint="https://a.example/v1", model="same", secret="original-key",
+                 context_window_tokens=64000, output_tokens=12000, reasoning_level="low")
+        b = dict(endpoint="https://b.example/v1", model="same", secret="other-key")
+        with patch("pangpang.pi_runtime.PiModel.complete", return_value=(call("setup_probe", value="pangpang-ready"), {})):
+            setup.model(a)
+            ref = self.app.config["models"][0]["credential_ref"]
+            with patch.object(setup, "_remember_previous_model", side_effect=RuntimeError):
+                with self.assertRaises(RuntimeError):
+                    setup.model(b)
+            self.assertTrue(self.app.vault.has(ref))
+            self.assertEqual(self.app.config["models"][0]["endpoint"], a["endpoint"])
+            self.assertEqual(setup.model_history(), [])
+            setup.model(b)
+            self.assertFalse(self.app.vault.has(ref))
+            self.app.store.close()
+            self.app = Service(empty_config(), self.root.parent/"cloud")
+            setup = self.app.onboarding
+            entry, = setup.model_history()
+            for k in ("endpoint", "model", "context_window_tokens", "output_tokens", "reasoning_level"):
+                self.assertEqual(entry[k], a[k])
+            for value in ("credential", "secret", "original-key", ref, "other-key"):
+                self.assertNotIn(value, encode(entry))
+            with self.assertRaisesRegex(Fault, "new_endpoint_requires_credential_choice"):
+                setup.model(entry)
+            self.assertEqual(setup.model_history(), [entry])
+            setup.model(dict(entry, secret="replacement"))
+            setup.model(dict(a, output_tokens=14000))
+            previous, = setup.model_history()
+            self.assertEqual(previous["endpoint"], b["endpoint"])
+            self.assertEqual(setup.forget_model(previous["id"]), [])
+            self.assertEqual(self.app.config["models"][0]["output_tokens"], 14000)
+
+    def test_recent_models_limit_and_failed_probe(self):
+        setup = self.app.onboarding
+        with patch("pangpang.pi_runtime.PiModel.complete", return_value=(call("setup_probe", value="pangpang-ready"), {})):
+            for i in range(12):
+                setup.model(dict(endpoint="https://a.example/v1", model=str(i), no_auth=True))
+        with patch("pangpang.pi_runtime.PiModel.complete", return_value=({}, {})):
+            with self.assertRaises(Fault):
+                setup.model(dict(endpoint="https://a.example/v1", model="failed"))
+        self.assertEqual([e["model"] for e in setup.model_history()], list(map(str, range(10, 0, -1))))
+        self.assertEqual(self.app.config["models"][0]["model"], "11")
+
     def test_endpoint_change_does_not_reuse_old_key_or_fall_back(self):
         from pangpang.pi_runtime import PiModel
         p = next(iter(self.app.profiles.values()))

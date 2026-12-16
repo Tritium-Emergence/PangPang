@@ -253,6 +253,11 @@ export default {
 
     modelDialogTitle: "PangPang's global chat model",
 
+    recentModels: 'Recent primary models',
+    pickRecent: 'Load a previous configuration',
+    forgetRecent: 'Forget',
+    recentHint: 'The last 10 configurations exclude keys. For a different endpoint, enter a key or choose no authentication. Switching requires validation.',
+    historyLoadFailed: 'Could not load recent models.',
     modelDialogDesc: 'The supervisor and all sub-bots share this endpoint. Tool-calling is verified before saving.',
 
     modelCatalogLoadFailed: 'Failed to load the model catalog. Use a custom endpoint or reopen settings.',

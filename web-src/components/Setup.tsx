@@ -31,8 +31,14 @@ export function SettingsDialog({store, onClose}: {store: Store; onClose: () => v
   const [serviceCap, setServiceCap] = useState(String(store.snapshot!.setup.service_bot_max_active_turns || 4));
   type CatalogModel = {api: string; baseUrl: string; name: string; reasoning: boolean; output_floor: number; output_ceiling: number; thinkingLevelMap?: Record<string, string | null>};
   const [catalog, setCatalog] = useState<Record<string, Record<string, CatalogModel>>>({});
+  type RecentModel = Omit<typeof model, 'configured' | 'has_secret'> & {id: string};
+  const [recent, setRecent] = useState<RecentModel[]>([]);
+  const [recentId, setRecentId] = useState('');
   useEffect(() => {
     let active = true;
+    api<{entries: RecentModel[]}>('setup/model-history').then(v => {
+      if (active) setRecent(v.entries);
+    }).catch(() => {if (active) setError(t('setup.historyLoadFailed'));});
     api<{providers: typeof catalog}>('setup/model-catalog?view=picker').then(v => {
       if (active) setCatalog(v.providers);
     }).catch(() => {if (active) setError(t('setup.modelCatalogLoadFailed'));});
@@ -75,6 +81,19 @@ export function SettingsDialog({store, onClose}: {store: Store; onClose: () => v
     setReasoning('default'); setFormat('auto'); setBudgetField(''); setBudget(''); setTokenField('auto');
     applyCap(String(selected ? selected.output_floor : fitted));
   };
+  const selectedRecent = recent.find(item => item.id === recentId);
+  const recall = (item: RecentModel | typeof model) => {
+    clearSecret(); setNoAuth(false); setError(''); setStatus('');
+    setProvider(item.provider || 'custom'); setProtocol(item.api || 'openai-completions');
+    setName(item.model); setEndpoint(item.endpoint); setVision(item.vision === true);
+    setReasoning(item.reasoning_level || 'default'); setFormat(item.thinking_format || 'auto');
+    setBudgetField(item.thinking_budget_field || ''); setBudget(String(item.thinking_budget ?? ''));
+    setTokenField(item.max_tokens_field || 'auto'); setKeepLegacy(item === model);
+    setContextWindow(String(item.context_window_tokens ?? ''));
+    applyCap(String(item.output_tokens || DEFAULT_OUTPUT_TOKENS));
+  };
+  const savedWindow = selectedRecent && selectedRecent.provider === provider &&
+    selectedRecent.model === name && selectedRecent.endpoint === endpoint ? selectedRecent.context_window_tokens : null;
   const outputMin = known ? known.output_floor : floor;
   const outputMax = known ? known.output_ceiling : ceiling;
   const levels = ['default', 'off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'].filter(level =>
@@ -84,11 +103,36 @@ export function SettingsDialog({store, onClose}: {store: Store; onClose: () => v
       <form id="settings-form" onSubmit={async (e) => {
         e.preventDefault(); setSaving(true); setError(t('setup.validatingToolCalls'));
         const s = secret.current?.value ?? ''; clearSecret();
-        try { const r = await api<any>('setup/model', {endpoint, model: name, secret: s, no_auth: noAuth, vision, provider, api: protocol, reasoning_level: reasoning, thinking_format: format, thinking_budget_field: budgetField, thinking_budget: budget ? Number(budget): null, max_tokens_field: tokenField, output_tokens: outputTokens ? Number(outputTokens): null, context_window_tokens: provider === 'custom' && contextWindow ? Number(contextWindow): null, model_max_concurrency: concurrency ? Number(concurrency): null, service_bot_max_active_turns: serviceCap ? Number(serviceCap): null, keep_generation_settings: keepLegacy}); onClose(); await store.refresh(); if (r?.vision_unverified) store.setNotice(t('setup.visionDisabled')); }
+        try { const r = await api<any>('setup/model', {endpoint, model: name, secret: s, no_auth: noAuth, vision, provider, api: protocol, reasoning_level: reasoning, thinking_format: format, thinking_budget_field: budgetField, thinking_budget: budget ? Number(budget): null, max_tokens_field: tokenField, output_tokens: outputTokens ? Number(outputTokens): null, context_window_tokens: provider === 'custom' && contextWindow ? Number(contextWindow) : savedWindow, model_max_concurrency: concurrency ? Number(concurrency): null, service_bot_max_active_turns: serviceCap ? Number(serviceCap): null, keep_generation_settings: keepLegacy}); onClose(); await store.refresh(); if (r?.vision_unverified) store.setNotice(t('setup.visionDisabled')); }
         catch (err: any) { setError(friendlyError(err) || t('setup.saveFailed')); } finally { setSaving(false); }
       }}>
         <h2 className="text-lg font-semibold">{t('setup.modelDialogTitle')}</h2>
         <p className="mt-1 text-sm text-muted">{t('setup.modelDialogDesc')}</p>
+        {recent.length > 0 && <div className="mt-3 text-sm">
+          <label htmlFor="model-history">{t('setup.recentModels')}</label>
+          <div className="flex items-center gap-2">
+            <select id="model-history" className="min-w-0 flex-1 rounded-lg border border-line px-2 py-1.5"
+              disabled={saving} value={recentId} onChange={e => {
+                setRecentId(e.target.value);
+                const item = recent.find(entry => entry.id === e.target.value);
+                recall(item || model);
+              }}>
+              <option value="">{t('setup.pickRecent')}</option>
+              {recent.map(item => <option key={item.id} value={item.id}>
+                {item.model} · {item.provider || 'custom'} · {item.api || 'openai-completions'} · {item.endpoint}
+              </option>)}
+            </select>
+            {selectedRecent && <button type="button" id="model-forget" disabled={saving} onClick={async () => {
+              setSaving(true);
+              try {
+                const result = await api<{entries: RecentModel[]}>('setup/model-history/forget', {id: recentId});
+                setRecent(result.entries); setRecentId(''); recall(model);
+              } catch (err) { setError(friendlyError(err) || t('setup.saveFailed')); }
+              finally { setSaving(false); }
+            }}>{t('setup.forgetRecent')}</button>}
+          </div>
+          <p className="mt-1 text-xs text-muted">{t('setup.recentHint')}</p>
+        </div>}
         <label className="mt-3 block text-sm">{t('setup.provider')}<select id="model-provider" className="mt-1 w-full rounded-lg border border-line px-2 py-1.5" value={provider} onChange={e => {
           const value = e.target.value; setProvider(value); setName(''); clearSecret(); setNoAuth(false); resetThinking();
           const first = Object.values(catalog[value] || {})[0]; setEndpoint(first?.baseUrl || ''); setProtocol(first?.api || 'openai-completions');

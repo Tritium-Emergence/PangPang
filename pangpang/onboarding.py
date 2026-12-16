@@ -220,6 +220,42 @@ class Onboarding:
                 "requests": self.store.find("setup_request", newest=True, limit=30),
                 "inventory": self.store.find("inventory", limit=100)}
 
+    def model_history(self):
+        try:
+            return self.store.get("settings", "model_history")["entries"]
+        except Fault as error:
+            if error.status != 404:
+                raise
+            return []
+
+    def forget_model(self, entry_id):
+        with self.store.atomic():
+            entries = [e for e in self.model_history() if e["id"] != entry_id]
+            self.store.put("settings", {"id": "model_history", "entries": entries})
+            return entries
+
+    def _remember_previous_model(self, old, current):
+        # The active choice already lives in managed settings. Only keep
+        # previous form fields, never credentials, arbitrary kwargs or quotas.
+        def identity(p):
+            return (p.get("provider", "custom"), p.get("api", "openai-completions"),
+                    p.get("endpoint", "").rstrip("/"), p.get("model"))
+
+        if identity(old) == identity(current):
+            return
+        entries = [e for e in self.model_history() if identity(e) not in (identity(current), identity(old))]
+        if old.get("model") and old.get("endpoint"):
+            try:
+                address = endpoint(old["endpoint"])
+            except (Fault, ValueError):
+                # Never persist a legacy URL containing userinfo or a query.
+                address = ""
+            if address:
+                fields = (*FIELDS, "model", "vision", "context_window_tokens", "output_tokens")
+                entries.insert(0, {"id": uid("model"), "endpoint": address,
+                                   **{k: old[k] for k in fields if k in old}})
+        self.store.put("settings", {"id": "model_history", "entries": entries[:10]})
+
     def model(self, body):
         from .pi_runtime import PiModel
         # The candidate is born here, from this snapshot; its revision is the CAS
@@ -288,7 +324,9 @@ class Onboarding:
                     p["vision"] = False
                     vision_unverified = True
             candidate["models"] = [p]
-            self.s.commit_managed_config(candidate, base_revision=base)
+            with self.store.atomic():
+                self.s.commit_managed_config(candidate, base_revision=base)
+                self._remember_previous_model(old, p)
         except Exception:
             # The new secret is only referenced once the config commits (G).
             if new_ref:
