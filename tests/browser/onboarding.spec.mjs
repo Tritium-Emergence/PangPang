@@ -77,5 +77,34 @@ test('first setup, real Pi bot creation, device configuration and sealed credent
   await expect(page.locator('#pair-code')).toHaveText(/^[A-Za-z0-9_-]{32}$/);
   await page.locator('#pair-close').click();
   await page.screenshot({path:'test-results/workspace.png',fullPage:true});
+
+  // Exercise the authenticated history API against the real setup probe.
+  const settings = page.locator('#settings');
+  const history = page.locator('#model-history');
+  await settings.click();
+  await page.locator('#model-name').fill('second-model');
+  await page.locator('#model-context-window').fill('64000');
+  await page.locator('#model-save').click();
+  await expect(page.locator('#settings-dialog')).not.toBeVisible({timeout: 20000});
+  await settings.click();
+  await expect(page.locator('#model-name')).toHaveValue('second-model');
+  await page.locator('#model-secret').fill('unsaved-key');
+  await page.locator('#model-no-auth').check();
+  await history.selectOption({index: 1});
+  await expect(page.locator('#model-name')).toHaveValue('test');
+  await expect(page.locator('#model-context-window')).toHaveValue('40000');
+  await expect(page.locator('#model-secret')).toHaveValue('');
+  await expect(page.locator('#model-no-auth')).not.toBeChecked();
+  await page.locator('#model-save').click();
+  await expect(page.locator('#settings-dialog')).not.toBeVisible({timeout: 20000});
+  await settings.click();
+  await expect(page.locator('#model-name')).toHaveValue('test');
+  await expect(history).toContainText('second-model');
+  await history.selectOption({index: 1});
+  await page.setViewportSize({width: 390, height: 844});
+  expect(await page.locator('#settings-dialog').evaluate(e => e.scrollWidth <= e.clientWidth)).toBeTruthy();
+  await page.locator('#model-forget').click();
+  await expect(history).toHaveCount(0);
+  await expect(page.locator('#model-name')).toHaveValue('test');
   expect(errors).toEqual([]);
 });

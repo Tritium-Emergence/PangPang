@@ -191,6 +191,11 @@ export default {
   },
   setup: {
     modelDialogTitle: '胖胖的全局对话模型',
+    recentModels: '最近用过的主模型',
+    pickRecent: '选择配置以回填',
+    forgetRecent: '移除记录',
+    recentHint: '保留最近 10 条配置，不保存历史密钥。跨端点切换请重新填入密钥或选择无需认证，验证通过后才会切换。',
+    historyLoadFailed: '无法加载最近使用的模型。',
     modelDialogDesc: '主管和所有子 Bot 共用此端点。保存前会验证工具调用能力。',
     modelCatalogLoadFailed: '模型目录加载失败，可使用自定义接入或重新打开设置。',
     validatingToolCalls: '正在验证工具调用与结果续接…', saveFailed: '保存失败',

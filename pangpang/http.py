@@ -349,6 +349,8 @@ def serve(service, token, host="127.0.0.1", port=8790, origin=None):
                                   "probes": service.store.find("probe"),
                                   "dreaming": service.dreaming_view()})
                     return
+                if path == "/api/v1/setup/model-history":
+                    self.respond({"entries": service.onboarding.model_history()}); return
                 if path == "/api/v1/setup/model-catalog":
                     from .model_config import operator_catalog, parse_context_window, custom_output_bounds
                     # A context-window query only needs the custom bounds. The full
@@ -603,6 +605,8 @@ def serve(service, token, host="127.0.0.1", port=8790, origin=None):
                         with auth_lock:
                             sessions.pop(cookie["pangpang"].value, None)
                     self.respond({"ok": True}, cookie="pangpang=; Path=/; Max-Age=0; HttpOnly; SameSite=Strict"); return
+                if parts == ["setup", "model-history", "forget"]:
+                    self.respond({"entries": service.onboarding.forget_model(body.get("id"))}); return
                 if parts == ["setup", "model"]:
                     self.respond(service.onboarding.model(body)); return
                 if parts == ["setup", "model-key", "revoke"]:
