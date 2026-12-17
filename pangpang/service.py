@@ -2253,19 +2253,27 @@ class Service:
         except Fault:
             return None
 
+    def _bound_room_work(self, project):
+        room_id = project.get("room_work_id")
+        if not room_id:
+            return None
+        try:
+            work = self.store.get("work", room_id)
+        except Fault as error:
+            if error.status != 404:
+                raise
+            return None
+        if project_room.is_room_work(work) and work.get("project_id") == project["id"]:
+            return work
+        return None
+
     def _ensure_room_work(self, project):
-        """Bind (or create) the single conversation Work for a project room."""
+        """Bind the conversation Work atomically on first write."""
         with self.store.atomic():
             project = self.store.get("project", project["id"])
-            room_id = project.get("room_work_id")
-            if room_id:
-                try:
-                    work = self.store.get("work", room_id)
-                except Fault:
-                    work = None
-                else:
-                    if project_room.is_room_work(work) and work.get("project_id") == project["id"]:
-                        return work
+            work = self._bound_room_work(project)
+            if work is not None:
+                return work
             title = project.get("title") or project.get("goal") or "project"
             work = {"id": uid("work"), "owner_bot_id": project["owner_bot_id"],
                     "goal": project.get("goal") or title, "status": "active",
@@ -2281,7 +2289,9 @@ class Service:
 
     def list_project_messages(self, project_id, *, offset=0, limit=200):
         project = self.store.get("project", project_id)
-        work = self._ensure_room_work(project)
+        work = self._bound_room_work(project)
+        if work is None:
+            return []
         offset = max(0, int(offset))
         limit = min(200, max(1, int(limit)))
         return list(reversed(self.store.find(
@@ -2293,25 +2303,7 @@ class Service:
         self.bot(bot_id)
         offset = max(0, int(offset))
         limit = min(200, max(1, int(limit)))
-        rooms, picked, skipped, cursor = {}, [], 0, None
-        for _ in range(10):
-            rows, cursor = self.store.find_page(
-                "message", cursor=cursor, limit=400, newest=True, bot_id=bot_id)
-            for message in rows:
-                work_id = message.get("work_id")
-                if work_id not in rooms:
-                    rooms[work_id] = project_room.is_room_work_id(self.store, work_id)
-                if rooms[work_id]:
-                    continue
-                if skipped < offset:
-                    skipped += 1
-                    continue
-                picked.append(message)
-                if len(picked) >= limit:
-                    return list(reversed(picked))
-            if cursor is None:
-                break
-        return list(reversed(picked))
+        return self.store.private_messages(bot_id, offset=offset, limit=limit)
 
     def send_project(self, project_id, body, key):
         """User message into the project room. External attach is allowed here."""

@@ -128,13 +128,13 @@ def serve(service, token, host="127.0.0.1", port=8790, origin=None):
             self.send_header("Content-Security-Policy", csp or "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'")
             self.send_header("Referrer-Policy", "no-referrer")
 
-        def respond(self, value, status=200, cookie=None, media="application/json; charset=utf-8", download=None, csp=None):
+        def respond(self, value, status=200, cookie=None, media="application/json; charset=utf-8", download=None, csp=None, compress_read=False):
             data = value if isinstance(value, bytes) else encode(value).encode()
             path = urlsplit(self.path).path
-            # Only successful, fixed public assets, the authenticated picker
-            # and the existing snapshot. Never compress credentials or downloads.
-            compressible = status == 200 and len(data) >= 1024 and path in {
-                "/", "/app.js", "/app.css", "/api/v1/setup/model-catalog", "/api/v1/snapshot"}
+            # Only opt in selected authenticated reads at their GET call sites.
+            # Credential responses, errors, mutations and downloads stay excluded.
+            compressible = status == 200 and len(data) >= 1024 and (compress_read or path in {
+                "/", "/app.js", "/app.css", "/api/v1/setup/model-catalog", "/api/v1/snapshot"})
             compressed = compressible and accepts_gzip(",".join(self.headers.get_all("Accept-Encoding", [])))
             if compressed:
                 data = gzip.compress(data, compresslevel=6 if path == "/api/v1/snapshot" else 1)
@@ -388,11 +388,11 @@ def serve(service, token, host="127.0.0.1", port=8790, origin=None):
                     self.respond(service.calendar_events()); return
                 if parts == ["work-calendar"]:
                     from .work_calendar import query as work_calendar_query
-                    self.respond(work_calendar_query(service, query)); return
+                    self.respond(work_calendar_query(service, query), compress_read=True); return
                 if len(parts) == 3 and parts[0] == "projects" and parts[2] == "messages":
                     offset = max(0, int(query.get("offset", [0])[0]))
                     limit = min(200, max(1, int(query.get("limit", [200])[0])))
-                    self.respond(service.list_project_messages(parts[1], offset=offset, limit=limit)); return
+                    self.respond(service.list_project_messages(parts[1], offset=offset, limit=limit), compress_read=True); return
                 if parts == ["routines"]:
                     self.respond([service.routine_review(r) for r in service.store.find("routine")]); return
                 if len(parts) == 3 and parts[0] == "hosts" and parts[2] == "executors":
@@ -401,14 +401,14 @@ def serve(service, token, host="127.0.0.1", port=8790, origin=None):
                     turn = service.store.get("turn", parts[1])
                     self.respond({"messages": turn["history"], "metrics": turn.get("context_metrics"), "usage": turn.get("usage")}); return
                 if len(parts) == 3 and parts[0] == "bots" and parts[2] in {"messages", "state"}:
-                    service.bot(parts[1])
                     if parts[2] == "state":
+                        service.bot(parts[1])
                         result = service.store.get("state", parts[1])
                     else:
                         offset = max(0, int(query.get("offset", [0])[0]))
                         limit = min(200, max(1, int(query.get("limit", [200])[0])))
                         result = service.list_bot_messages(parts[1], offset=offset, limit=limit)
-                    self.respond(result); return
+                    self.respond(result, compress_read=parts[2] == "messages"); return
                 if parts == ["artifacts"]:
                     # Long-lived artifact browser: bounded server keyset pagination.
                     # /snapshot intentionally stays bounded; this read view lets the

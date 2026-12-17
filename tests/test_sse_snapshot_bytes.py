@@ -106,6 +106,19 @@ class SnapshotByteTests(unittest.TestCase):
         body = json.loads(plain)
         self.assertGreaterEqual(len(body["work"]), 1000)
 
+    def test_message_gzip_is_opt_in_and_errors_are_not_compressed(self):
+        self.app.store.put("message", {"id": "large", "bot_id": "bot-main", "content": "正文" * 500})
+        path = "/api/v1/bots/bot-main/messages"
+        _, headers, plain = self._get(path, {"Accept-Encoding": "gzip;q=0"})
+        self.assertNotIn("Content-Encoding", headers)
+        self.assertEqual(headers["Vary"], "Accept-Encoding")
+        _, headers, wire = self._get(path, {"Accept-Encoding": "gzip"})
+        self.assertEqual(headers["Content-Encoding"], "gzip")
+        self.assertEqual(gzip.decompress(wire), plain)
+        with self.assertRaises(urllib.error.HTTPError) as error:
+            self._get("/api/v1/bots/absent/messages", {"Accept-Encoding": "gzip"})
+        self.assertNotIn("Content-Encoding", error.exception.headers)
+
     def test_setup_gzip_negotiation_and_exact_content(self):
         for path in ("/", "/app.js", "/app.css", "/api/v1/setup/model-catalog?view=picker",
                      "/api/v1/setup/model-catalog", "/api/v1/snapshot"):
