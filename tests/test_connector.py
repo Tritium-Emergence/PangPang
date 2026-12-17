@@ -500,7 +500,12 @@ class ConnectorTests(unittest.TestCase):
         with self.assertRaises(TimeoutError):
             c.tick()
         self.assertIn("result", c.store.get("local_command", "sent"))
-        c.request = lambda body: {"ack": ["sent", "sent", "not-sent"]}
+        c.close()
+        self.connector = c = Connector(c.config, self.root.parent / "device")
+        def retry(body):
+            self.assertEqual(body["reports"], [{"id": "sent", "result": {"value": "x" * 100000}}])
+            return {"ack": ["sent", "sent", "not-sent"]}
+        c.request = retry
         c.tick()
         ack = c.store.get("local_command", "sent")
         self.assertEqual(ack["status"], "acknowledged")
@@ -511,6 +516,20 @@ class ConnectorTests(unittest.TestCase):
         self.assertEqual(c.store.get("local_command", "sent"), ack)
         with self.assertRaisesRegex(Fault, "command_replay_changed"):
             c.execute(dict(cmd, payload={}))
+
+        # Changing a report in flight must not let the old ACK discard its replacement.
+        def stale(body):
+            self.assertEqual([r["id"] for r in body["reports"]], ["not-sent"])
+            newer = c.store.get("local_command", "not-sent")
+            newer["result"] = {"value": "replacement"}
+            c.store.put("local_command", newer)
+            return {"ack": ["not-sent"]}
+        c.request = stale
+        with self.assertRaisesRegex(Fault, "state_conflict"):
+            c.tick()
+        newer = c.store.get("local_command", "not-sent")
+        self.assertEqual(newer["status"], "report")
+        self.assertEqual(newer["result"], {"value": "replacement"})
 
     def test_legacy_ack_cleanup_is_bounded_and_restarts_without_rewriting_tombstones(self):
         c = self.connector
