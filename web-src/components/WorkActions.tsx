@@ -179,14 +179,13 @@ export function RoutineCard({r, store, timezone}: {r: Routine; store: Store; tim
 }
 
 export function Act({label, run, store, ghost}: {label: string; run: () => Promise<unknown>; store: Store; ghost?: boolean}) {
-  const {t: tr} = useTranslation();
   return (
     <button
       className={`rounded-lg px-3 py-1.5 text-sm ${ghost ? 'border border-line text-muted': 'bg-brand text-white'}`}
       onClick={async (e) => {
         const b = e.currentTarget; b.disabled = true;
         try { await run(); store.setNotice(null); await store.refresh(); }
-        catch (err: any) { store.setNotice(err?.message || tr('workpane.actionFailed')); }
+        catch (err: any) { store.setNotice(friendlyError(err)); }
         finally { b.disabled = false; }
       }}
     >{label}</button>

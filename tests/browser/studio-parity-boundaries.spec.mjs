@@ -8,7 +8,7 @@ import {project, PNG, routeArtifacts} from './_parity.mjs';
 test.afterEach(async ({page}) => { await page.unrouteAll({behavior: 'wait'}); });
 
 test('file browser navigates parents, switches hosts and rejects stale browse responses', async ({page}) => {
-  await project(page, s => { s.hosts.push({id: 'second-host', name: '第二设备', transport: 'connector'}); });
+  await project(page, s => { s.devices.push({id: 'second-host', online: true}); s.hosts.push({id: 'second-host', name: '第二设备', transport: 'connector'}); });
   let release, received = false, finished = false;
   const held = new Promise(r => { release = r; });
   await page.route('**/api/v1/hosts/*/browse', async r => {

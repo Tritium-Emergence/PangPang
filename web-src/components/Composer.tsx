@@ -87,6 +87,7 @@ export function Composer({store, botId}: {store: Store; botId: string}) {
         ? clearedAttached
         : prev.filter((a) => !sentIds.has(a.id))
     ));
+    let prepared = false;
     try {
       const streamKey = projectId ? 'room:' + projectId : botId;
       const body: Record<string, unknown> = {text: sentText, refs: sentAttached.map((a) => a.id), stream_id: streamId(streamKey)};
@@ -102,6 +103,7 @@ export function Composer({store, botId}: {store: Store; botId: string}) {
         text: sentText, refs: sentAttached.map((a) => a.id), continueWorkId: projectId ? null : (ct?.id || null),
         correctToWorkId: !projectId && ct && movePrevious ? ct.id : null,
       }, sessionStorage, crypto.subtle, () => crypto.randomUUID());
+      prepared = true;
       const res = await api<any>(projectId ? `projects/${projectId}/messages` : `bots/${botId}/messages`, body, requestKey);
       const resolved = res?.resolved_work_id || res?.work_id;
       if (typeof res.message_id !== 'string' || !res.message_id || typeof resolved !== 'string' || !resolved)
@@ -137,7 +139,7 @@ export function Composer({store, botId}: {store: Store; botId: string}) {
         setContinueTarget(null);
         clearPending(sendIdentity, sessionStorage);
       }
-      store.setNotice(e instanceof InvalidResponse ? t('recovery.unconfirmed') : e?.message || t('composer.sendFailed'));
+      store.setNotice(!prepared ? t('recovery.prepareFailed') : e instanceof InvalidResponse ? t('recovery.unconfirmed') : friendlyError(e));
       if (e instanceof InvalidResponse) void store.refresh();
       const currentText = textRef.current;
       const currentAttached = attachedRef.current;

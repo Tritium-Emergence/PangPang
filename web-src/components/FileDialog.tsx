@@ -16,7 +16,11 @@ export function FileDialog({store, botId, onClose}: {store: Store; botId: string
   const {t} = useTranslation();
   const snap = store.snapshot!;
   const hosts = [...(snap.hosts || [])].sort((a, b) => (a.transport === 'local' ? 0: 1) - (b.transport === 'local' ? 0: 1));
-  const [host, setHost] = useState(hosts[0]?.id || '');
+  const devices = new Map(snap.devices.map(d => [d.id, d]));
+  const available = (h: typeof hosts[number]) => h.transport === 'local' ||
+    (h.transport === 'connector' && devices.get(h.id)?.online === true && !devices.get(h.id)?.revoked);
+  const [host, setHost] = useState(() => hosts.find(available)?.id || '');
+  const eligible = hosts.some(h => h.id === host && available(h));
   const [browse, setBrowse] = useState<Browse | null>(null);
   const [picked, setPicked] = useState('');
   const [err, setErr] = useState('');
@@ -30,13 +34,22 @@ export function FileDialog({store, botId, onClose}: {store: Store; botId: string
     try { const result = await api<Browse>(`hosts/${encodeURIComponent(host)}/browse`, {path}); if (seq === sequence.current) setBrowse(result); }
     catch (e) { if (seq === sequence.current) { setErr(friendlyError(e)); setBrowse({path: '', entries: []}); } }
   };
-  useEffect(() => { if (host) void load(''); /* eslint-disable-next-line */ }, [host]);
+  useEffect(() => {
+    if (eligible) void load('');
+    else {
+      sequence.current++;
+      setBrowse(null);
+      setPicked('');
+      setErr('');
+      setHost('');
+    }
+  }, [host, eligible]);
 
   const sep = (browse?.path || '').includes('\\') && !(browse?.path || '').includes('/') ? '\\': '/';
   const full = (n: string) => (browse?.path ? browse.path.replace(/[\\/]$/, '') + sep + n: n);
 
   const save = async () => {
-    if (saving || !picked) return;
+    if (saving || !eligible || !picked) return;
     setSaving(true);
     const token = store.selectionToken(); // capture the selection epoch at reference start
     try {
@@ -54,12 +67,20 @@ export function FileDialog({store, botId, onClose}: {store: Store; botId: string
     <Modal id="file-dialog" title={t('file.title')} onClose={onClose}>
       <h2 className="text-lg font-semibold">{t('file.title')}</h2>
       <label className="mt-3 block text-sm">{t('file.deviceLabel')}
-        <select id="file-host" value={host} onChange={(e) => setHost(e.target.value)} className="mt-1 w-full rounded-lg border border-line px-2 py-1.5">
-          {hosts.map((h) => <option key={h.id} value={h.id}>{(h.transport === 'local' ? t('file.mainServer') + ' · ': t('file.onlineDevice') + ' · ') + (h.name || h.id)}</option>)}
+        <select id="file-host" value={host} disabled={saving} onChange={(e) => {
+          sequence.current++;
+          setBrowse(null); setPicked(''); setHost(e.target.value);
+        }} className="mt-1 w-full rounded-lg border border-line px-2 py-1.5">
+          {!host ? <option value="" disabled>{t('file.deviceLabel')}</option> : null}
+          {hosts.map(h => {
+            const label = h.transport === 'local' ? t('file.mainServer') : devices.get(h.id)?.revoked
+              ? t('hosts.deviceRevoked') : available(h) ? t('file.onlineDevice') : t('hosts.offline');
+            return <option key={h.id} value={h.id} disabled={!available(h)}>{label} · {h.name || h.id}</option>;
+          })}
         </select>
       </label>
       <div id="file-browser" className="file-browser mt-3 overflow-auto rounded-lg border border-line" aria-live="polite">
-        {browse ? (
+        {!eligible ? <p role="status" className="p-3 text-sm text-muted">{t('file.deviceLabel')}</p> : browse ? (
           <>
             <div className="browse-head flex items-center justify-between border-b border-line px-3 py-1.5 text-xs text-muted">
               <span className="browse-path truncate">{browse.path || t('file.workingDir')}</span>
@@ -89,7 +110,7 @@ export function FileDialog({store, botId, onClose}: {store: Store; botId: string
       {err ? <p className="mt-1 text-xs text-warn">{err}</p>: null}
       <div className="mt-3 flex justify-end gap-2">
         <button type="button" id="file-close" className="rounded-lg border border-line px-3 py-1.5 text-sm" onClick={onClose}>{t('file.cancel')}</button>
-        <button type="button" id="file-save" className="rounded-lg bg-brand px-3 py-1.5 text-sm text-white disabled:opacity-50" disabled={!picked || saving} onClick={() => void save()}>{t('file.reference')}</button>
+        <button type="button" id="file-save" className="rounded-lg bg-brand px-3 py-1.5 text-sm text-white disabled:opacity-50" disabled={!eligible || !picked || saving} onClick={() => void save()}>{t('file.reference')}</button>
       </div>
     </Modal>
 );

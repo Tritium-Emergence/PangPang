@@ -1,3 +1,4 @@
+import {friendlyError} from '../display';
 import {useEffect, useLayoutEffect, useRef} from 'react';
 import {useTranslation} from 'react-i18next';
 import type {Store} from '../store';
@@ -51,23 +52,26 @@ export function Chat({store, botId}: {store: Store; botId: string}) {
   const persistedTurnIds = new Set(store.messages.filter((m) => m.kind === 'assistant' && m.turn_id).map((m) => m.turn_id));
   const livePreviews = [...store.previews.entries()].filter(([turnId, p]) => p.text && !persistedTurnIds.has(turnId));
 
-  // record whether we're pinned to the bottom BEFORE paint so a background refresh
-  // that changes nothing keeps the scroll position (React keyed reconcile does the
-  // no-rebuild; this only governs auto-follow).
+  // A height change matters for following the tail. Token frames that stay
+  // on the same line need no synchronous layout read.
+  const timelineRef = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => {
     const el = scrollRef.current;
     if (el && atBottomRef.current) el.scrollTop = el.scrollHeight;
-  });
+  }, [store.messages, store.pendingSends, taskCards.length, unknownTasks.length]);
 
-  // Record the newest rendered message id as this tab's last-seen event (per
-  // bot×stream), so the next send can establish correction-lineage adjacency on the
-  // server (service._stream_context). Mirrors the old app.js setLastSeenEventId.
+  // Room messages must never replace the adjacency marker for a private chat.
+  // The first pending send can create this tab's stream after the initial read.
+  const lastId = visible[visible.length - 1]?.id;
   useEffect(() => {
-    const last = visible[visible.length - 1];
-    if (!last?.id) return;
-    const sid = sessionStorage.getItem('conversationStreamId:' + botId);
-    if (sid) sessionStorage.setItem('lastSeenEventId:' + botId + ':' + sid, last.id);
-  });
+    if (!lastId || store.selectedProjectId) return;
+    try {
+      const sid = sessionStorage.getItem('conversationStreamId:' + botId);
+      if (!sid) return;
+      const key = 'lastSeenEventId:' + botId + ':' + sid;
+      if (sessionStorage.getItem(key) !== lastId) sessionStorage.setItem(key, lastId);
+    } catch { /* Optional adjacency hint. Sending checks storage separately. */ }
+  }, [lastId, botId, store.selectedProjectId, store.pendingSends]);
 
   useEffect(() => {
     const el = scrollRef.current;
@@ -82,14 +86,11 @@ export function Chat({store, botId}: {store: Store; botId: string}) {
   useEffect(() => {
     const el = scrollRef.current;
     if (!el || typeof ResizeObserver === 'undefined') return;
-    let height = el.clientHeight;
     const observer = new ResizeObserver(() => {
-      const next = el.clientHeight;
-      if (next === height) return;
-      height = next;
       if (atBottomRef.current) el.scrollTop = el.scrollHeight;
     });
     observer.observe(el);
+    if (timelineRef.current) observer.observe(timelineRef.current);
     return () => observer.disconnect();
   }, []);
 
@@ -136,7 +137,8 @@ export function Chat({store, botId}: {store: Store; botId: string}) {
   // The empty hint centers with h-full, which needs a parent of definite height.
   // Stretch this live region only while the chat is empty. The progress line is a
   // sibling below it; a permanent h-full overflows the scroller by that line.
-  const showEmpty = visible.length === 0 && taskCards.length === 0 && unknownTasks.length === 0 && !pendingSends.length && !progress && !livePreviews.length;
+  const needsExecutor = snap.setup.capabilities.some(c => c.capability === 'executor' && c.state === 'unconfigured');
+  const showEmpty = !store.messagesLoading && !store.readFailed && visible.length === 0 && taskCards.length === 0 && unknownTasks.length === 0 && !pendingSends.length && !progress && !livePreviews.length;
 
   // Re-read the snapshot while this chat has active work and the tab is visible.
   // The run log can grow without a status change, and that growth does not emit
@@ -162,12 +164,13 @@ export function Chat({store, botId}: {store: Store; botId: string}) {
       ref={scrollRef}
       className="scroll-none flex-1 px-5 py-4"
     >
-      <div aria-live="polite" className={showEmpty ? 'h-full' : undefined}>
+      <div ref={timelineRef} aria-live="polite" className={showEmpty ? 'h-full' : undefined}>
+        {store.messagesLoading && !store.readFailed ? <p role="status" className="text-sm text-muted">{t('file.loading')}</p> : null}
         {showEmpty ? (
           <div data-testid="chat-empty" className="grid h-full place-items-center text-center text-muted">
             <div>
-              <h2 className="text-lg font-medium text-ink">{t('chat.emptyTitle')}</h2>
-              <p className="mt-1 text-sm">{t('chat.emptyHint')}</p>
+              <h2 className="text-lg font-medium text-ink">{t(needsExecutor ? 'chat.emptyTitle' : 'chat.startTitle')}</h2>
+              <p className="mt-1 text-sm">{t(needsExecutor ? 'chat.emptyHint' : 'chat.startHint')}</p>
             </div>
           </div>
 ): null}
@@ -250,7 +253,6 @@ function RecoveryCard({task, snap, store}: {task: Task; snap: Store['snapshot'];
 // then a store refresh reflects the durable server truth. It never writes committed
 // state locally (RCB).
 function ActionButton({label, run, store, ghost}: {label: string; run: () => Promise<unknown>; store: Store; ghost?: boolean}) {
-  const {t} = useTranslation();
   const busy = useRef(false);
   return (
     <button
@@ -260,7 +262,7 @@ function ActionButton({label, run, store, ghost}: {label: string; run: () => Pro
         if (busy.current) return;
         busy.current = true; btn.disabled = true;
         try { await run(); store.setNotice(null); await store.refresh(); }
-        catch (err: any) { store.setNotice(err?.message || t('chat.operationFailed')); btn.disabled = false; }
+        catch (err: any) { store.setNotice(friendlyError(err)); btn.disabled = false; }
         finally { busy.current = false; }
       }}
     >

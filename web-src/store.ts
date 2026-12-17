@@ -42,6 +42,8 @@ function validMessages(list: Message[]) {
 }
 
 export interface Store {
+  gotoChat: () => void;
+  messagesLoading: boolean;
   readFailed: boolean;
   previewArtifact: Artifact | null;
   setPreviewArtifact: (artifact: Artifact | null) => void;
@@ -85,11 +87,12 @@ export interface Store {
   setAttached: (fn: (prev: Attachment[]) => Attachment[]) => void;
 }
 
-export function useStore(): Store {
+export function useStore(gotoChat: () => void): Store {
   const [previewArtifact, setPreviewArtifact] = useState<Artifact | null>(null);
   const [snapshot, setSnapshot] = useState<Snapshot | null>(null);
   const [snapshotFailed, setSnapshotFailed] = useState(false);
   const [messagesFailed, setMessagesFailed] = useState(false);
+  const [messagesLoading, setMessagesLoading] = useState(true);
   const [messages, setMessages] = useState<Message[]>([]);
   const [previews, setPreviews] = useState<Map<string, Preview>>(new Map());
   const [pendingSends, setPendingSends] = useState<PendingSend[]>([]);
@@ -129,6 +132,7 @@ export function useStore(): Store {
     setAuthed(false);
     setSnapshot(null);
     setMessages([]);
+    setMessagesLoading(true);
     setPendingSends([]);
     setPreviews(new Map());
     setPreviewArtifact(null);
@@ -156,10 +160,11 @@ export function useStore(): Store {
     } catch (e) {
       if (!current()) return;
       if (e instanceof ApiError && e.status === 401) endSession();
-      else setMessagesFailed(true);
+      else { setMessagesFailed(true); setMessagesLoading(false); }
       return;
     }
     setMessagesFailed(false);
+    setMessagesLoading(false);
     setMessages(msgs);
     const pendingScope = projectId ? 'room:' + projectId : bot;
     setPendingSends((prev) => {
@@ -260,6 +265,7 @@ export function useStore(): Store {
     setSelectedProjectId(null);
     setSelected(botId);
     setMessages([]);
+    setMessagesLoading(true);
     setMessagesFailed(false);
     setPreviews(new Map());
     setContinueTarget(null);
@@ -281,6 +287,7 @@ export function useStore(): Store {
     generation.current += 1;
     setSelectedProjectId(projectId);
     setMessages([]);
+    setMessagesLoading(true);
     setMessagesFailed(false);
     setPreviews(new Map());
     setContinueTarget(null);
@@ -340,11 +347,13 @@ export function useStore(): Store {
     if (!authed) return;
     const bot = selected;
     const projectId = selectedProjectId;
+    const epoch = generation.current;
     let refreshTimer: number | undefined;
     const es = new EventSource(projectId
       ? '/api/v1/projects/' + projectId + '/stream?deltas=1'
       : '/api/v1/bots/' + bot + '/stream?deltas=1');
     es.onmessage = (e) => {
+      if (generation.current !== epoch) return;
       let m: any;
       try { m = JSON.parse(e.data); } catch { return; }
       if (!m.turn_id) return;
@@ -376,5 +385,5 @@ export function useStore(): Store {
   // initial load
   useEffect(() => { void refresh(); }, [refresh]);
 
-  return {readFailed: snapshotFailed || messagesFailed, previewArtifact, setPreviewArtifact, snapshot, messages, previews, pendingSends, pushPendingSend, dropPendingSend, authed: authed !== false, selected, selectedProjectId, projectDateSuggestion, clearProjectDateSuggestion, savingProjectDates, saveProjectTargetDate, liveSelected, liveProject, selectionToken, selectionCurrent, select, selectProject, refresh, login, logout, connection, notice, setNotice, continueTarget, setContinueTarget, attached, setAttached};
+  return {gotoChat, messagesLoading, readFailed: snapshotFailed || messagesFailed, previewArtifact, setPreviewArtifact, snapshot, messages, previews, pendingSends, pushPendingSend, dropPendingSend, authed: authed !== false, selected, selectedProjectId, projectDateSuggestion, clearProjectDateSuggestion, savingProjectDates, saveProjectTargetDate, liveSelected, liveProject, selectionToken, selectionCurrent, select, selectProject, refresh, login, logout, connection, notice, setNotice, continueTarget, setContinueTarget, attached, setAttached};
 }

@@ -120,7 +120,21 @@ test('a failed artifact page read reports and leaves the reader where they were'
 
 test('warm palette and desktop scrollbars match ', async ({page}) => {
   await login(page);
-  expect(await page.evaluate(() => ['--surface', '--raised', '--soft', '--ink', '--brand', '--muted', '--line'].map((n) => getComputedStyle(document.documentElement).getPropertyValue(n).trim()))).toEqual(['#faf7f1', '#fffdf9', '#f2ede4', '#2b2723', '#1f6f6b', '#8a8178', '#e9e3da']);
+  expect(await page.evaluate(() => ['--surface', '--raised', '--soft', '--ink', '--brand', '--muted', '--line'].map((n) => getComputedStyle(document.documentElement).getPropertyValue(n).trim()))).toEqual(['#faf7f1', '#fffdf9', '#f2ede4', '#2b2723', '#1f6f6b', '#665e56', '#e9e3da']);
+  const colors = await page.evaluate(() => Object.fromEntries(
+    ['surface','raised','soft','muted','brand','danger','line-strong','warn','good'].map(name =>
+      [name, getComputedStyle(document.documentElement).getPropertyValue('--' + name).trim()])));
+  const luminance = hex => {
+    const [r,g,b] = hex.slice(1).match(/../g).map(part => parseInt(part, 16) / 255)
+      .map(v => v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4);
+    return 0.2126*r + 0.7152*g + 0.0722*b;
+  };
+  for (const bg of ['surface','raised','soft']) {
+    for (const fg of ['muted','brand','danger','warn','good','line-strong']) {
+      const ratio = (luminance(colors[bg]) + 0.05) / (luminance(colors[fg]) + 0.05);
+      expect(ratio, fg + ' on ' + bg).toBeGreaterThanOrEqual(fg === 'line-strong' ? 3 : 4.5);
+    }
+  }
   expect(await page.locator('#messages').evaluate((e) => getComputedStyle(e).scrollbarWidth)).not.toBe('none');
   await gotoWork(page);
   expect(await page.locator('#work-view').evaluate((e) => getComputedStyle(e).scrollbarWidth)).not.toBe('none');

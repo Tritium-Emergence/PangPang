@@ -14,7 +14,7 @@ export function Login({onLogin, verifyingUpdate}: {onLogin: (token: string) => P
         className="w-80 rounded-2xl border border-line bg-raised p-8 shadow-sm"
         onSubmit={async (e) => {
           e.preventDefault();
-          try { await onLogin(token); setToken(''); } catch (err: any) { setError(err?.message || t('login.failed')); }
+          try { await onLogin(token); setToken(''); } catch (err: any) { setError(t('login.failed')); }
         }}
       >
         <p className="text-xs tracking-widest text-muted">PANGPANG</p>

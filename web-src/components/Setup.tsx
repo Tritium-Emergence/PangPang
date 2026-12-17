@@ -101,10 +101,10 @@ export function SettingsDialog({store, onClose}: {store: Store; onClose: () => v
   return (
     <Modal id="settings-dialog" title={t('setup.modelDialogTitle')} onClose={() => { clearSecret(); onClose(); }} className="settings-modal">
       <form id="settings-form" onSubmit={async (e) => {
-        e.preventDefault(); setSaving(true); setError(t('setup.validatingToolCalls'));
+        e.preventDefault(); setSaving(true); setError(''); setStatus(t('setup.validatingToolCalls'));
         const s = secret.current?.value ?? ''; clearSecret();
         try { const r = await api<any>('setup/model', {endpoint, model: name, secret: s, no_auth: noAuth, vision, provider, api: protocol, reasoning_level: reasoning, thinking_format: format, thinking_budget_field: budgetField, thinking_budget: budget ? Number(budget): null, max_tokens_field: tokenField, output_tokens: outputTokens ? Number(outputTokens): null, context_window_tokens: provider === 'custom' && contextWindow ? Number(contextWindow) : savedWindow, model_max_concurrency: concurrency ? Number(concurrency): null, service_bot_max_active_turns: serviceCap ? Number(serviceCap): null, keep_generation_settings: keepLegacy}); onClose(); await store.refresh(); if (r?.vision_unverified) store.setNotice(t('setup.visionDisabled')); }
-        catch (err: any) { setError(friendlyError(err) || t('setup.saveFailed')); } finally { setSaving(false); }
+        catch (err: any) { setError(friendlyError(err) || t('setup.saveFailed')); } finally { setStatus(''); setSaving(false); }
       }}>
         <h2 className="text-lg font-semibold">{t('setup.modelDialogTitle')}</h2>
         <p className="mt-1 text-sm text-muted">{t('setup.modelDialogDesc')}</p>
@@ -185,11 +185,11 @@ export function SettingsDialog({store, onClose}: {store: Store; onClose: () => v
         {status ? <p role="status" className="mt-1 text-xs text-good">{status}</p>: null}
         <div className="mt-3 flex items-center justify-between gap-2">
           <div>
-            {model.has_secret ? <button id="model-revoke" type="button" className="text-xs text-warn" disabled={saving} onClick={async () => {
+            {model.has_secret ? <button id="model-revoke" type="button" className="text-xs text-danger" disabled={saving} onClick={async () => {
               if (!confirm(t('setup.revokeConfirm'))) return;
               setSaving(true); setError(''); setStatus('');
               try { await api('setup/model-key/revoke', {}); clearSecret(); setStatus(t('setup.keyRevoked')); await store.refresh(); }
-              catch (err: any) { setError(err?.message || t('setup.revokeFailed')); }
+              catch (err: any) { setError(friendlyError(err)); }
               finally { setSaving(false); }
             }}>{t('setup.revokeKey')}</button>: null}
           </div>

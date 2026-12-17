@@ -4,7 +4,14 @@
 
 export class ApiError extends Error {
   status: number;
-  constructor(code: string, status: number) { super(code); this.status = status; }
+  code: string;
+  advice: string;
+  constructor(code: string, status: number, advice = '') {
+    super(code);
+    this.code = code;
+    this.advice = advice;
+    this.status = status;
+  }
 }
 
 // An unreadable success leaves a mutation unconfirmed. Keep it distinct from
@@ -33,7 +40,7 @@ export async function api<T = any>(path: string, body?: unknown, requestKey?: st
   if (!r.ok) {
     const code = typeof value?.code === 'string' && value.code ? value.code : r.statusText;
     const advice = typeof value?.advice === 'string' ? value.advice.trim() : '';
-    throw new ApiError(advice ? `${code}: ${advice}` : code, r.status);
+    throw new ApiError(code, r.status, advice);
   }
   if (value === null || typeof value !== 'object') throw new InvalidResponse();
   return value as T;

@@ -41,7 +41,7 @@ test('a storage failure before the request returns the cleared draft', async ({p
     };
   });
   await page.locator('#send').click();
-  await expect(page.locator('#notice')).toContainText('storage blocked');
+  await expect(page.locator('#notice')).toContainText('消息尚未发出。请检查浏览器存储权限');
   await expect(page.locator('#message')).toHaveValue('还在');
   await expect(page.getByTestId('pending-msg')).toHaveCount(0);
   await expect(page.locator('#send')).toBeEnabled();
