@@ -896,9 +896,24 @@ A run that has ALREADY been reported/acknowledged is IMMUTABLE — the
         record.update(status="report", receipt=receipt)
         self.store.put("local_run", record)
 
+    def compact_acknowledged_commands(self, cursor):
+        """One small page per successful sync, never on the startup path.
+        Re-scanning after a restart is safe. Skip already compacted records.
+        The local_run receipt and narration journal are separate and immutable here.
+        """
+        with self.store.atomic():
+            rows, cursor = self.store.find_page("local_command", status="acknowledged",
+                                                cursor=cursor, limit=4)
+            for row in rows:
+                if "result" in row and row.get("fingerprint"):
+                    del row["result"]
+                    self.store.put("local_command", row, expected=row["revision"])
+        return cursor
+
     def tick(self):
         self.collect()
-        reports = [{"id": r["id"], "result": r["result"]} for r in self.store.find("local_command", status="report", limit=1)]
+        pending = self.store.find("local_command", status="report", limit=1)
+        reports = [{"id": r["id"], "result": r["result"]} for r in pending]
         runs = self.store.find("local_run", status="report", limit=16)
         receipts = [r["receipt"] for r in runs]
         for record in self._active_runs():
@@ -934,10 +949,14 @@ A run that has ALREADY been reported/acknowledged is IMMUTABLE — the
                                  "narrations": narrations,
                                  "declared_adapters": self.declared_adapters})
         self._note_narration_sent(narrations)
-        for identity in response.get("ack", []):
-            record = self.store.get("local_command", identity)
-            record["status"] = "acknowledged"
-            self.store.put("local_command", record)
+        # ACKs only apply to the exact revision sent by this sync. Losing the
+        # response leaves the complete report available for retransmission.
+        ack = response.get("ack")
+        for record in pending:
+            if isinstance(ack, list) and record["id"] in ack:
+                record.pop("result")
+                record["status"] = "acknowledged"
+                self.store.put("local_command", record, expected=record["revision"])
         # Receipt ACK still settles the run. Unsent prose keeps draining on
         # later ticks; a restart reads the persisted cursor and does not
         # upload an already-accepted seq again.
@@ -947,9 +966,18 @@ A run that has ALREADY been reported/acknowledged is IMMUTABLE — the
 
     def run(self):
         failures = 0
+        compact, cursor = True, None
         while not self.stop.is_set():
             try:
                 self.tick()
+                if compact:
+                    try:
+                        cursor = self.compact_acknowledged_commands(cursor)
+                        compact = cursor is not None
+                    except Exception:
+                        # Maintenance must never delay live sync or force retransmits.
+                        compact = False
+                        print("Command history cleanup deferred until restart.", flush=True)
                 failures = 0
                 delay = 2
             except Exception as exc:
