@@ -29,6 +29,22 @@ export function WorkDetail({work, store, onClose}: {work: Work; store: Store; on
   </Modal>;
 }
 
+function ArtifactWarnings({receipt}: {receipt: unknown}) {
+  const {t} = useTranslation();
+  if (!receipt || typeof receipt !== 'object') return null;
+  const {output_warnings: warnings, artifacts} = receipt as Record<string, unknown>;
+  return <>
+    {Array.isArray(warnings) && warnings.slice(0, 20).map((w, i) => {
+      if (w?.issue !== 'artifact_too_large' || w.limit !== 8 * 1024 * 1024 ||
+          !Number.isSafeInteger(w.size) || w.size <= w.limit) return null;
+      const name = typeof w.output === 'string' && /^[^\\/\x00-\x1f:\u202a-\u202e\u2066-\u2069]{1,120}$/u.test(w.output)
+        ? w.output : t('filePreview.unknown');
+      return <p key={i} className="mt-1 break-words text-sm text-warn">{t('workpane.artifactTooLarge', {name, size:w.size})}</p>;
+    })}
+    {Array.isArray(artifacts) && artifacts.some(a => a?.snapshot_error) && <p className="mt-1 text-sm text-warn">{t('workpane.snapshotFailed')}</p>}
+  </>;
+}
+
 export function TaskPanel({t, store}: {t: Task; store: Store}) {
   const {t: tr} = useTranslation();
   const activity = activitySummary(t, tr);
@@ -43,6 +59,7 @@ export function TaskPanel({t, store}: {t: Task; store: Store}) {
       </div>
       <p className="mt-1 line-clamp-2 text-sm">{(t.prompt || '').slice(0, 160)}</p>
       <Created at={t.created} />
+      <ArtifactWarnings receipt={t.receipt} />
       {activity ? <p className="mt-1 text-xs text-muted" data-activity-status={t.status}>{activity}</p> : null}
       {note ? <p className="mt-1 text-xs" data-testid="operator-resolve-note"><span className="font-medium text-warn">{tr('workpane.operatorResolveNoteLabel')}</span><span className="mt-0.5 block whitespace-pre-wrap text-muted">{note}</span></p> : null}
       <details className="mt-2"><summary className="cursor-pointer text-xs text-brand">{tr('workpane.viewTaskAndLogs')}</summary><Value value={{id: t.id, route: t.route, inputs: t.inputs, outputs: t.outputs, receipt: t.receipt, error: t.error}} /></details>

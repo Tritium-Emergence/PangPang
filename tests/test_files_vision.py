@@ -103,6 +103,24 @@ class ServiceFileTests(unittest.TestCase):
         text = self.upload(b"not an image", name="fake.png") # a name is not a type
         self.assertNotIn("model_image", text)
 
+    def test_upload_and_model_limits_are_separate_and_inclusive(self):
+        from pangpang.service import MODEL_IMAGE_MAX_BYTES, UPLOAD_MAX_BYTES
+        for limit in (MODEL_IMAGE_MAX_BYTES, UPLOAD_MAX_BYTES):
+            for n in (limit - 1, limit, limit + 1):
+                with self.subTest(size=n):
+                    raw = PNG.ljust(n, b"x")
+                    if n > UPLOAD_MAX_BYTES:
+                        with self.assertRaises(Fault) as error:
+                            self.upload(raw)
+                        self.assertEqual(error.exception.code, "upload_too_large")
+                        continue
+                    art = self.upload(raw, name=str(n) + ".png")
+                    self.assertEqual(art["size"], n)
+                    self.assertEqual("model_image" in art, n <= MODEL_IMAGE_MAX_BYTES)
+                    self.assertEqual(art.get("model_image_limit"), MODEL_IMAGE_MAX_BYTES if n > MODEL_IMAGE_MAX_BYTES else None)
+        fake = self.upload(b"x" * (MODEL_IMAGE_MAX_BYTES + 1), name="fake.png")
+        self.assertNotIn("model_image_limit", fake)
+
     def test_upload_rejects_bad_input(self):
         for body, code in (({"host_id": "local", "data": "@@"}, "invalid_upload"),
                            ({"host_id": "local", "data": ""}, "invalid_upload"),

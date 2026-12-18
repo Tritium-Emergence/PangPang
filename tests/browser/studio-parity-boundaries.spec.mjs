@@ -102,9 +102,29 @@ test('upload accepts exactly 8 MiB and rejects one byte over without sending it'
     {name: 'over.bin', mimeType: 'application/octet-stream', buffer: Buffer.alloc(8 * 1024 * 1024 + 1)},
     {name: 'exact.bin', mimeType: 'application/octet-stream', buffer: Buffer.alloc(8 * 1024 * 1024)},
   ]);
-  await expect(page.locator('#notice')).toContainText('over.bin: 单个文件最大 8MB');
+  await expect(page.locator('#notice')).toContainText('over.bin（8388609 字节）超过上传上限 8 MiB');
   await expect(page.locator('#send')).toBeEnabled(); await expect(page.locator('#attached')).toContainText('exact.bin');
   expect(names).toEqual(['exact.bin']); await expect(page.locator('#attached')).not.toContainText('over.bin');
+});
+
+test('attachment limits describe only confirmed model and harvest exclusions', async ({page}) => {
+  const size = 5*1024*1024+1;
+  await project(page, s => {
+    s.tasks = [{id:'limits',status:'succeeded',receipt:{output_warnings:[
+      {issue:'artifact_too_large', output:'large.png',size:8388609,limit:8388608},
+      {issue:'artifact_too_large', output:'small.png',size:20,limit:8388608},
+    ],artifacts:[{snapshot_error:'OSError'}]}}];
+  });
+  await page.route('**/api/v1/bots/*/uploads',r=>r.fulfill({json:{id:'large-image',name:'test.png',size,model_image_limit:size-1}}));
+  await login(page);
+  await page.locator('#file-pick').setInputFiles({name:'test.png',mimeType:'image/png',buffer:Buffer.alloc(size)});
+  await expect(page.locator('#attached')).toContainText('test.png');
+  await expect(page.locator('#composer')).toContainText('已上传 5242881 字节');
+  await gotoWork(page);
+  const card = page.locator('#tasks .task');
+  await expect(card).toContainText('large.png 未收集');
+  await expect(card).not.toContainText('small.png 未收集');
+  await expect(card).toContainText('未能保存快照');
 });
 
 test('Markdown image zoom opens and closes by button, backdrop and Escape', async ({page}) => {

@@ -16,7 +16,7 @@ import type {Snapshot, Message, Artifact} from './types';
 
 export interface Preview {text: string; rev: number; done: boolean; bot_id?: string}
 export interface ContinueTarget {id: string; goal: string}
-export interface Attachment {id: string; name: string; preview?: string; uploading?: boolean}
+export interface Attachment {id: string; name: string; preview?: string; uploading?: boolean; oversizedImageBytes?: number}
 export interface ProjectDateSuggestion {projectId: string; date: string}
 
 // Validate the wire collections before publishing either React state or refs.
