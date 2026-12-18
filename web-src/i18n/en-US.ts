@@ -128,6 +128,9 @@ export default {
   },
 
   workpane: {
+    pastProjects: 'Completed and archived',
+    artifactTooLarge: '{{name}} was not collected. Its size of {{size}} bytes exceeds the 8 MiB limit.',
+    snapshotFailed: 'A file could not be archived and was excluded from delivered attachments.',
     reviewAction: 'Review details', confirmAction: 'Confirm submission', submittingAction: 'Submitting…', editAction: 'Edit details',
     actionUnconfirmed: 'Outcome unconfirmed. Check the task or target file before trying again.',
     awaitingReceipt: 'Review submitted. The workspace remains isolated until a device receipt arrives.',
@@ -530,7 +533,8 @@ export default {
 
     workSwitched: 'Switched to a new Work context.', sendFailed: 'Failed to send', noServer: 'Not connected to the main server yet',
 
-    fileTooLarge: '{{name}}: each file is at most 8MB', pastedImage: 'Pasted image',
+    modelImageTooLarge: 'Uploaded {{size}} bytes. The image exceeds the 5 MiB model input limit and can still be sent as a file.',
+    fileTooLarge: '{{name}} ({{size}} bytes) exceeds the 8 MiB upload limit', pastedImage: 'Pasted image',
 
     hint: 'Just say what you need; PangPang will link existing work and projects.', uploadFile: 'Upload file', referenceDeviceFile: 'Reference device file',
 

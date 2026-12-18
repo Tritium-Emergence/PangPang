@@ -251,3 +251,30 @@ test('room recovery only reads the project and retires its pending message', asy
   const stored = await (await page.request.get(url)).json();
   expect(stored.filter(m => m.content === title)).toHaveLength(1);
 });
+
+test('one transient first read recovers without SSE and never repeats a mutation', async ({page}) => {
+  await quietLogin(page);
+  let reads = 0, writes = 0;
+  page.on('request', req => { if (req.method() === 'POST') writes++; });
+  await page.route(snapshot, route => ++reads === 1
+    ? route.fulfill({status:503, json:{code:'retry'}})
+    : route.continue());
+  await page.reload();
+  await expect(page.getByTestId('read-error')).toBeVisible();
+  await expect(page.locator('#shell')).toBeVisible();
+  expect(reads).toBe(2);
+  expect(writes).toBe(0);
+});
+
+test('a persistent startup failure retries only once and leaves manual recovery usable', async ({page}) => {
+  await quietLogin(page);
+  let reads = 0;
+  await page.route(snapshot, route => { reads++; return route.fulfill({status:503, json:{code:'retry'}}); });
+  await page.reload();
+  await expect.poll(() => reads).toBe(2);
+  await page.waitForTimeout(1500);
+  expect(reads).toBe(2);
+  await page.unroute(snapshot);
+  await page.getByTestId('read-error').getByRole('button').click();
+  await expect(page.locator('#shell')).toBeVisible();
+});

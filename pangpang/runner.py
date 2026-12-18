@@ -257,7 +257,7 @@ def _harvest_noise_file(name):
     return low.endswith(".pyc") or low == "pyvenv.cfg" or low.startswith("activate")
 
 
-def _harvest_one(path, roots):
+def _harvest_one(path, roots, *, oversize=None):
     """Securely hash+size a candidate file. Returns an artifact dict or None.
 
     Refuses anything that is not a plain regular file (symlink / junction /
@@ -284,18 +284,25 @@ def _harvest_one(path, roots):
         if not statmod.S_ISREG(st.st_mode):
             return None
         if st.st_size > HARVEST_MAX_FILE_BYTES:
+            if oversize:
+                oversize(p, st.st_size)
             return None
         h = hashlib.sha256()
         read = 0
         # Cap the ACTUAL bytes read, not the pre-read stat: a file that grows
         # after fstat() cannot make us read past the per-file limit.
         while read < HARVEST_MAX_FILE_BYTES:
-            block = os.read(fd, 1024 * 1024)
+            block = os.read(fd, min(1024 * 1024, HARVEST_MAX_FILE_BYTES - read))
             if not block:
                 break
             h.update(block)
             read += len(block)
-        if read > HARVEST_MAX_FILE_BYTES:
+        # The file may grow while hashing. Never publish the digest of just
+        # its first 8 MiB. Read no extra content and inspect the same descriptor.
+        final_size = os.fstat(fd).st_size
+        if final_size != read:
+            if oversize and final_size > HARVEST_MAX_FILE_BYTES:
+                oversize(p, final_size)
             return None
         return {"path": str(p), "digest": h.hexdigest(), "size": read}
     finally:
@@ -424,7 +431,7 @@ def _note_harvested(artifacts, seen, budget, art, *, source, rel, contract=None,
 
 def harvest_dir(root, roots, *, recursive, source, budget, seen_digests,
                 new_only_names=None, exts=None, contract=None, into=None,
-                output_dir=None, cwd=None):
+                output_dir=None, cwd=None, oversize=None):
     """Collect artifacts under `root`, bounded by a shared `budget`.
 
     budget: mutable {"files": n, "bytes": n} decremented as we accept files.
@@ -479,7 +486,7 @@ def harvest_dir(root, roots, *, recursive, source, budget, seen_digests,
                 continue
             if exts is not None and entry.suffix.lower() not in exts:
                 continue
-            art = _harvest_one(entry, roots)
+            art = _harvest_one(entry, roots, oversize=oversize)
             if not art:
                 continue
             rel = _rel_under(art["path"], base)
@@ -3694,6 +3701,19 @@ def supervise(directory):
         if not confirmed:
             raise ValueError("process_tree_unverified" + "".join(":" + w for w in settle_why))
         artifacts, output_warnings = [], []
+        skipped = {}
+
+        def note_oversize(path, size):
+            # Keep existing contract warnings first. Never copy a directory,
+            # control character or injected credential into this explanation.
+            if len(skipped) >= 20 or path in skipped:
+                return
+            name = redact_prose(path.name, injected) if path.name.isprintable() else "[redacted]"
+            if not name.isprintable() or any(c in name for c in "/\\:"):
+                name = "[redacted]"
+            skipped[path] = {"issue": "artifact_too_large", "output": name[:120],
+                             "size": size, "limit": HARVEST_MAX_FILE_BYTES}
+
         budget = {"files": HARVEST_MAX_FILES, "bytes": HARVEST_MAX_TOTAL_BYTES}
         seen_digests = set()
         # Chat names. Lexical form, so `sub/./a.md` and the file `sub/a.md` agree.
@@ -3714,7 +3734,7 @@ def supervise(directory):
                     # not enough: a symlink may resolve to another root.
                     if not found.is_file() or not _inside(found, output_dir):
                         continue
-                    art = _harvest_one(found, roots)
+                    art = _harvest_one(found, roots, oversize=note_oversize)
                     if not art or not _inside(art["path"], output_dir):
                         continue
                     # In-boundary alias: the contract name is the chat item.
@@ -3753,7 +3773,7 @@ def supervise(directory):
                 if found is None:
                     output_warnings.append({"output": str(raw)[:200], "issue": "declared_output_missing"})
                 else:
-                    art = _harvest_one(found, roots)
+                    art = _harvest_one(found, roots, oversize=note_oversize)
                     if not art:
                         continue
                     # Inside the boundary, the declared name is the chat item
@@ -3787,7 +3807,7 @@ def supervise(directory):
         # Skipped if the dir could not be created/validated (read-only cwd, or
         # a rejected symlink seed).
         if output_dir is not None:
-            harvest_dir(output_dir, roots, recursive=True, source="output_dir",
+            harvest_dir(output_dir, roots, oversize=note_oversize, recursive=True, source="output_dir",
                         budget=budget, seen_digests=seen_digests, contract=contract,
                         into=artifacts, output_dir=output_dir, cwd=cwd)
         # (3) cwd shallow fallback — catches undeclared files (chart.png) written
@@ -3797,7 +3817,7 @@ def supervise(directory):
         # Disabled entirely when the pre-run snapshot failed (cwd_before is None),
         # so we never mistake the whole pre-existing tree for new output.
         if cwd_before is not None:
-            harvest_dir(cwd, roots, recursive=False, source="cwd_fallback",
+            harvest_dir(cwd, roots, oversize=note_oversize, recursive=False, source="cwd_fallback",
                         budget=budget, seen_digests=seen_digests,
                         new_only_names=cwd_before, exts=HARVEST_FALLBACK_EXTS,
                         contract=contract, into=artifacts, output_dir=output_dir, cwd=cwd)
@@ -3895,7 +3915,7 @@ def supervise(directory):
         else:
             status = "succeeded"
         receipt.update(status=status, exit_code=proc.returncode, artifacts=artifacts,
-                       output_warnings=output_warnings[:20],
+                       output_warnings=(output_warnings + list(skipped.values()))[:20],
                        required_output_results=required_results,
                        truncated=truncated[0], timed_out=timed_out)
         if native_outcome is not None:

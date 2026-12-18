@@ -16,7 +16,7 @@ import type {Snapshot, Message, Artifact} from './types';
 
 export interface Preview {text: string; rev: number; done: boolean; bot_id?: string}
 export interface ContinueTarget {id: string; goal: string}
-export interface Attachment {id: string; name: string; preview?: string; uploading?: boolean}
+export interface Attachment {id: string; name: string; preview?: string; uploading?: boolean; oversizedImageBytes?: number}
 export interface ProjectDateSuggestion {projectId: string; date: string}
 
 // Validate the wire collections before publishing either React state or refs.
@@ -317,6 +317,17 @@ export function useStore(gotoChat: () => void): Store {
     await api('logout', {});
     endSession();
   }, [endSession]);
+
+  // The first snapshot may fail before SSE can deliver its reset. Retry the
+  // read once per initial failure. A second failure leaves the same state, so
+  // no further timer is armed. Logout and a successful read cancel it.
+  useEffect(() => {
+    if (!authed || !snapshotFailed || snapshot) return;
+    const timer = window.setTimeout(() => {
+      if (!running.current && !snapRef.current) void refresh();
+    }, 1000);
+    return () => window.clearTimeout(timer);
+  }, [authed, snapshotFailed, snapshot, refresh]);
 
   // Global events stream: a server tick only invalidates -> one debounced refresh.
   // Mounted once; stable; never reconnects on snapshot renders (SSE continuity).

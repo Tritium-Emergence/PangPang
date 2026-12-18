@@ -40,6 +40,29 @@ class OutputToleranceTests(unittest.TestCase):
             time.sleep(.03)
         return task
 
+    def test_failed_snapshot_is_retained_as_evidence_without_a_chat_reference(self):
+        self.app = Service(self.cfg, self.root.parent / 'data')
+        self.app.probe("codex-local")
+        msg = self.app.send('bot-main', {'text': 'task', 'allow_write': True}, 'exec')
+        row = self.app.submit_task('bot-main', msg['work_id'], {'prompt':'task', 'outputs':[]})
+        task = self.app.store.get('task', row['task_id'])
+        item = {'path': 'bad.txt', 'size': 12, 'digest': 'a'*64, 'snapshot_error': 'OSError'}
+        result = self.app.complete_task(task, {"status":"cancelled", 'not_launched':'queued_cancel',
+            'execution_id':task['execution_id'], 'spec_digest':task['spec_digest'],
+            'process_tree_confirmed':True, 'artifacts':[item]})
+        self.assertEqual(result['receipt']['artifacts'], [item])
+        self.assertEqual(result['artifact_refs'], [])
+
+    def test_only_confirmed_oversize_is_reported_once_without_workspace_path(self):
+        code = ("from pathlib import Path;import os;"
+                "d=Path(os.environ['XPP_OUTPUT_DIR'])/'private';d.mkdir();"
+                "(d/'large.txt').write_bytes(b'x'*8388609)")
+        task = self._run(code, ["private/large.txt"])
+        receipt = task["receipt"]
+        self.assertEqual(receipt["artifacts"], [])
+        self.assertEqual(receipt["output_warnings"], [
+            {"issue": "artifact_too_large", "output": "large.txt", "size": 8388609, "limit": 8388608}])
+
     def test_bare_label_declared_missing_fails_business_keeps_harvest(self):
         # exit=0 + a real file, but outputs=['docx','source_list'] resolve in-root
         # and are not files, so the runner records declared_output_missing. That
@@ -1443,6 +1466,33 @@ class HarvestUnitTests(unittest.TestCase):
     def _budget(self):
         from pangpang import runner
         return {"files": runner.HARVEST_MAX_FILES, "bytes": runner.HARVEST_MAX_TOTAL_BYTES}
+
+    def test_harvest_file_limit_is_inclusive(self):
+        from pangpang import runner
+        limit = runner.HARVEST_MAX_FILE_BYTES
+        target = self.root / "size.txt"
+        warnings = []
+        for n in [limit - 1, limit, limit + 1]:
+            with target.open("wb") as out:
+                out.truncate(n)
+            art = runner._harvest_one(target, [self.root], oversize=lambda p, size: warnings.append(size))
+            self.assertEqual(art and art["size"], n if n <= limit else None)
+        self.assertEqual(warnings, [limit + 1])
+
+    def test_growth_beyond_exact_limit_is_not_a_truncated_success(self):
+        from unittest.mock import patch
+        from pangpang import runner
+        target = self.root / "growing.txt"
+        target.write_bytes(b"a" * 8)
+        read = runner.os.read
+        def grow(fd, count):
+            block = read(fd, count)
+            if block and target.stat().st_size == 8:
+                with target.open("ab") as out:
+                    out.write(b"b")
+            return block
+        with patch.object(runner, "HARVEST_MAX_FILE_BYTES", 8), patch.object(runner.os, "read", grow):
+            self.assertIsNone(runner._harvest_one(target, [self.root]))
 
     def test_oversized_file_is_rejected(self):
         from pangpang import runner

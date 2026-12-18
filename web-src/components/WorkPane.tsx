@@ -51,6 +51,7 @@ function Pager({pg, pages, total, go}: {pg: number; pages: number; total: number
 function useArtifactPager(
   rootRef: React.RefObject<HTMLElement>,
   refreshKey: string,
+  enabled: boolean,
   onError: (message: string) => void,
 ) {
   const [items, setItems] = useState<Artifact[]>([]);
@@ -60,6 +61,7 @@ function useArtifactPager(
   const [loading, setLoading] = useState(false);
   const anchor = useRef<number | null>(null);
   const requestSeq = useRef(0);
+  const loaded = useRef<string>();
 
   const load = async (index: number, cursor: string | null) => {
     const seq = ++requestSeq.current;
@@ -68,6 +70,7 @@ function useArtifactPager(
       const q = cursor ? '&cursor=' + encodeURIComponent(cursor): '';
       const result = await api<{items: Artifact[]; next_cursor?: string | null}>(`artifacts?limit=10${q}`);
       if (seq !== requestSeq.current) return; // stale refresh/page response
+      if (index === 0) loaded.current = refreshKey;
       setItems(result.items || []);
       setNextCursor(result.next_cursor || null);
       setPage(index);
@@ -85,12 +88,16 @@ function useArtifactPager(
   };
 
   useEffect(() => {
-    setCursors([null]);
-    void load(0, null);
+    if (!enabled) { setLoading(false); return; }
+    if (loaded.current !== refreshKey) {
+      setCursors([null]);
+      void load(0, null);
+    }
+    return () => { requestSeq.current++; };
     // A new newest Artifact invalidates the first-page cursor chain. Other snapshot
     // refreshes do not reset a user who is browsing older history.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [refreshKey]);
+  }, [enabled, refreshKey]);
 
   useLayoutEffect(() => {
     if (anchor.current == null || !rootRef.current) return;
@@ -145,7 +152,8 @@ export function WorkPane({store}: {store: Store}) {
   const tasks = [...(snap.tasks || [])].filter(t => !(t.dreaming && ['succeeded','cancelled'].includes(t.status))).reverse();
   const tp = usePager<Task>(tasks, taskRef);
   const latestArtifactId = snap.artifacts[snap.artifacts.length - 1]?.id || '';
-  const ap = useArtifactPager(artifactRef, latestArtifactId, message => store.setNotice(message));
+  const [showArtifacts, setShowArtifacts] = useState(false);
+  const ap = useArtifactPager(artifactRef, latestArtifactId, showArtifacts, message => store.setNotice(message));
   return <section id="work-view" className="scroll-none flex-1 overflow-auto p-5">
     <WorkCalendar store={store} />
     <div id="bot-proposals">{snap.bot_proposals?.filter(p => p.approval_state === 'pending').map(p => <BotProposalCard key={p.id} p={p} store={store} />)}</div>
@@ -157,7 +165,7 @@ export function WorkPane({store}: {store: Store}) {
       <div id="recovery">{tasks.filter(t => t.status === 'unknown').map(task => <div key={task.id} data-task={task.id}><p>{tr('workpane.statusUnknown')}</p><RecoveryActions task={task} store={store} /></div>)}</div>
       <div id="tasks" ref={taskRef} className="grid gap-3">{tp.slice.map(t => <TaskPanel key={t.id} t={t} store={store} />)}<Pager {...tp} /></div>
     </details>
-    <details className="work-secondary"><summary>{tr('workpane.artifacts')}</summary>
+    <details className="work-secondary" onToggle={e => setShowArtifacts(e.currentTarget.open)}><summary>{tr('workpane.artifacts')}</summary>
       <div id="artifacts" ref={artifactRef}>{ap.items.map(a => <div key={a.id} data-artifact={a.id} className="panel artifact-card py-2"><FileChip artifact={a} onOpen={store.setPreviewArtifact} /></div>)}<ArtifactPager page={ap.page} nextCursor={ap.nextCursor} loading={ap.loading} go={ap.go} /></div>
     </details>
   </section>;

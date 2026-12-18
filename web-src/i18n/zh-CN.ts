@@ -123,6 +123,9 @@ export default {
     dream_rollback_conflict: '当前记忆已经变了，这次没有回退。',
   },
   workpane: {
+    pastProjects: '已完成和已归档',
+    artifactTooLarge: '{{name}} 未收集，大小为 {{size}} 字节，超过单文件上限 8 MiB。',
+    snapshotFailed: '有文件未能保存快照，未作为交付附件。',
     reviewAction: '核对信息', confirmAction: '确认提交', submittingAction: '提交中…', editAction: '返回修改',
     actionUnconfirmed: '结果尚未确认。请先核对任务或目标文件，避免重复操作。',
     awaitingReceipt: '已提交人工核实，仍在等待设备回执。工作目录继续隔离。',
@@ -393,7 +396,8 @@ export default {
   composer: {
     uploadingWait: '文件还在上传，请稍候再发送。', routeFallback: '路由服务暂时降级，当前按现有 Work 连续处理。',
     workSwitched: '已切换到新的 Work 上下文。', sendFailed: '发送失败', noServer: '还没有连接主服务器',
-    fileTooLarge: '{{name}}: 单个文件最大 8MB', pastedImage: '粘贴的图片',
+    modelImageTooLarge: '已上传 {{size}} 字节，超过模型图片读取上限 5 MiB。仍可作为附件发送。',
+    fileTooLarge: '{{name}}（{{size}} 字节）超过上传上限 8 MiB', pastedImage: '粘贴的图片',
     hint: '直接说要做什么；胖胖会自己关联已有工作和项目。', uploadFile: '上传文件', referenceDeviceFile: '引用设备文件',
     uploadingSuffix: '（上传中…）', removeFile: '移除 {{name}}', continueTarget: '下一条消息将继续此 Work：{{goal}}',
     movePrevious: '把上一条也移到这个工作',

@@ -170,7 +170,7 @@ export function Composer({store, botId}: {store: Store; botId: string}) {
       ? store.liveProject() === projectId
       : store.liveSelected() === botId && !store.liveProject()) && store.selectionCurrent(token);
     const queue = Array.from(files).filter((f) => {
-      if (f.size > 8 * 1024 * 1024) { store.setNotice(t('composer.fileTooLarge', {name: f.name})); return false; }
+      if (f.size > 8 * 1024 * 1024) { store.setNotice(t('composer.fileTooLarge', {name: f.name, size: f.size})); return false; }
       return true;
     }).map((f) => ({f, tmp: 'uploading-' + crypto.randomUUID()}));
     // Fence the ENTIRE queue synchronously, including FileReader time and later files.
@@ -190,7 +190,8 @@ export function Composer({store, botId}: {store: Store; botId: string}) {
         });
         if (!mine()) return;
         const preview = /^image\//.test(f.type) ? `data:${f.type};base64,${data}`: undefined;
-        setAttached((prev) => prev.map((x) => x.id === tmp ? {id: a.id, name: a.name || f.name || 'file', preview}: x));
+        const oversizedImageBytes = a.model_image_limit === 5 * 1024 * 1024 && a.size === f.size && a.size > a.model_image_limit ? a.size : undefined;
+        setAttached((prev) => prev.map((x) => x.id === tmp ? {id: a.id, name: a.name || f.name || 'file', preview, oversizedImageBytes}: x));
       } catch (e) {
         if (!mine()) return;
         setAttached((prev) => prev.filter((x) => x.id !== tmp));
@@ -227,6 +228,10 @@ export function Composer({store, botId}: {store: Store; botId: string}) {
           </span>
 ))}
       </div>
+
+      {attached.filter(a => a.oversizedImageBytes).map(a => <p key={a.id} role="status" className="break-words text-sm text-warn">
+        {a.name} · {t('composer.modelImageTooLarge', {size:a.oversizedImageBytes})}
+      </p>)}
 
       {/* Only render the target when set. A `hidden` attr would be defeated by the
           Tailwind `flex` utility (display:flex overrides the attribute). Playwright

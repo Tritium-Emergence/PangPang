@@ -245,3 +245,61 @@ test('lists hide probe commands and checkpoints, proposal details precede approv
   await card.locator('summary').click();
   await expect(card.locator('details p').filter({hasText: 'https://private.test'})).toBeVisible();
 });
+
+test('collapsed sections read nothing, then each page requests only the next ten tasks', async ({page}) => {
+  await page.setViewportSize({width:1400,height:900});
+  await project(page, s => {
+    s.work = [{id:'page-work',owner_bot_id:'bot-main',kind:'conversation',status:'active',goal:'Paged records'}];
+    s.tasks = Array.from({length:21},(_,i)=>({id:'record-'+i,work_id:'page-work',status:'succeeded',prompt:'Example '+i}));
+  });
+  await routeArtifacts(page,[file]);
+  const ids = [];
+  let artifactReads=0;
+  page.on('request', r=>{
+    const url = new URL(r.url());
+    if(url.pathname==='/api/v1/artifacts') artifactReads++;
+    if(url.pathname.startsWith('/api/v1/tasks/record-')) ids.push(url.pathname.split('/').pop());
+  });
+  await login(page);
+  await page.locator('[data-view="work"]').click();
+  await expect(page.locator('#work-view')).toBeVisible();
+  const detail=await openWorkDetail(page,'Paged records');
+  const section=detail.locator('details').filter({has:page.locator('summary',{hasText:'执行与协作记录'})}).last();
+  await expect(section).toBeVisible();
+  expect(artifactReads).toBe(0);
+  expect(ids).toHaveLength(0);
+  await section.locator('summary').first().click();
+  await expect(section.locator('.task')).toHaveCount(10);
+  expect(ids).toHaveLength(10);
+  await section.getByText('更多执行记录').click();
+  await expect(section.locator('.task')).toHaveCount(20);
+  expect(ids).toHaveLength(20);
+  await section.getByText('更多执行记录').click();
+  await expect(section.locator('.task')).toHaveCount(21);
+  expect(ids).toHaveLength(21);
+  expect(new Set(ids).size).toBe(21);
+  await page.keyboard.press('Escape');
+  await page.locator('.work-secondary > summary').filter({hasText:'交付与文件'}).click();
+  await expect(page.locator('#artifacts .artifact-card')).toHaveCount(1);
+  expect(artifactReads).toBe(1);
+});
+
+test('past projects are discoverable without changing their status or hiding the full title', async ({page}) => {
+  await page.setViewportSize({width:1440,height:900});
+  const title = '长期项目'.repeat(30);
+  await project(page,s=>{
+    s.projects=['暂停','完成','归档','进行中'].map((status,i)=>({id:'rail-'+i,title:i===2?title:'Project '+i,status,owner_bot_id:'bot-main'}));
+  });
+  let writes=0;
+  page.on('request',r=>{if(r.method()==='POST' && r.url().includes('/projects/'))writes++;});
+  await login(page);
+  const rail = page.locator('#projects-grid');
+  await expect(rail.locator('[data-project-status]')).toHaveText(['进行中','暂停']);
+  const archive=rail.locator('#past-projects');
+  await expect(archive.getByTitle(title)).not.toBeVisible();
+  await archive.locator('summary').click();
+  await expect(archive.getByTitle(title)).toBeVisible();
+  await expect(archive.locator('button')).toHaveCount(2);
+  expect(await rail.evaluate(el=>el.scrollWidth<=el.clientWidth+1)).toBeTruthy();
+  expect(writes).toBe(0);
+});

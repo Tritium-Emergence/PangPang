@@ -6714,7 +6714,10 @@ class Service:
         """Content-addressed copy of a small image for the planner (data/model-images).
         The type comes from the bytes, never from a client-supplied name."""
         mime = image_mime(raw)
-        if not mime or len(raw) > MODEL_IMAGE_MAX_BYTES:
+        if not mime:
+            return
+        if len(raw) > MODEL_IMAGE_MAX_BYTES:
+            artifact["model_image_limit"] = MODEL_IMAGE_MAX_BYTES
             return
         folder = self.data / "model-images"
         folder.mkdir(mode=0o700, exist_ok=True)
@@ -7507,6 +7510,10 @@ class Service:
             casefold = self._contract_casefold(current)
             contract = self._chat_artifact_contract(current, windows=casefold)
             for item in receipt.get("artifacts", []):
+                # Retain the failed snapshot as evidence only. Never substitute
+                # a mutable workspace path for a failed delivery.
+                if item.get("snapshot_error"):
+                    continue
                 if contract is not None and not self._artifact_matches_contract(
                         item, contract, current, casefold=casefold):
                     continue
