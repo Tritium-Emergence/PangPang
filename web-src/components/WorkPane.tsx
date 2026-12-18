@@ -3,11 +3,12 @@ import {useTranslation} from 'react-i18next';
 import type {Store} from '../store';
 import type {Task, Artifact} from '../types';
 import {api} from '../api';
-import {pageWindow} from '../pure';
+import type {AttentionTarget} from './AttentionBar';
+import {PER_PAGE, pageWindow} from '../pure';
 import {friendlyError} from '../display';
 import {FileChip} from './FileChip';
 import {WorkCalendar} from './WorkCalendar';
-import {TaskPanel, BotProposalCard, RecoveryActions, EvidenceAction} from './WorkActions';
+import {TaskPanel, BotProposalCard, EvidenceAction} from './WorkActions';
 export {RecoveryActions} from './WorkActions';
 
 function usePager<T>(items: T[], rootRef: React.RefObject<HTMLElement>) {
@@ -145,24 +146,44 @@ function ArtifactPager({page, nextCursor, loading, go}: {
 }
 
 
-export function WorkPane({store}: {store: Store}) {
+export function WorkPane({store, target, onLocated}: {store: Store; target?: AttentionTarget; onLocated: () => void}) {
   const {t: tr} = useTranslation();
   const snap = store.snapshot!;
   const taskRef = useRef<HTMLDivElement>(null), artifactRef = useRef<HTMLDivElement>(null);
   const tasks = [...(snap.tasks || [])].filter(t => !(t.dreaming && ['succeeded','cancelled'].includes(t.status))).reverse();
   const tp = usePager<Task>(tasks, taskRef);
+  const [jump, setJump] = useState<string>();
+  useLayoutEffect(() => {
+    const proposal = target?.kind === 'proposal';
+    if (!proposal && !jump) return;
+    const card = proposal
+      ? [...document.querySelectorAll<HTMLElement>('#bot-proposals [data-bot-proposal-card]')].find(el => el.dataset.botProposalCard === target.id)
+      : [...taskRef.current!.querySelectorAll<HTMLElement>('[data-task]')].find(el => el.dataset.task === jump);
+    if (card) {
+      card.focus({preventScroll: true});
+      card.scrollIntoView({block: 'center'});
+    } else store.setNotice(tr('attention2.changed'));
+    if (proposal) onLocated();
+    setJump(undefined);
+  }, [target, jump]);
   const latestArtifactId = snap.artifacts[snap.artifacts.length - 1]?.id || '';
   const [showArtifacts, setShowArtifacts] = useState(false);
   const ap = useArtifactPager(artifactRef, latestArtifactId, showArtifacts, message => store.setNotice(message));
   return <section id="work-view" className="scroll-none flex-1 overflow-auto p-5">
-    <WorkCalendar store={store} />
+    <WorkCalendar store={store} routineTarget={target?.kind === 'routine' ? target.id : undefined} onLocated={onLocated} />
     <div id="bot-proposals">{snap.bot_proposals?.filter(p => p.approval_state === 'pending').map(p => <BotProposalCard key={p.id} p={p} store={store} />)}</div>
     <details className="work-secondary" open={tasks.some(t => t.status === 'unknown' || t.status === 'awaiting_approval') || !!snap.claims?.length}><summary>{tr('workpane.executionTasks')}</summary>
       {(snap.claims || []).map(c => <div key={c.id} className="panel task rounded-xl border border-warn/40 p-4">
         <p>{tr('workpane.claimPending')} · {c.key}</p><p>{tr('workpane.claimNote')}</p>
         <EvidenceAction store={store} claim={c} />
       </div>)}
-      <div id="recovery">{tasks.filter(t => t.status === 'unknown').map(task => <div key={task.id} data-task={task.id}><p>{tr('workpane.statusUnknown')}</p><RecoveryActions task={task} store={store} /></div>)}</div>
+      <div id="recovery" className="flex flex-wrap gap-2">
+        {tasks.map((task, index) => task.status === 'unknown' || task.status === 'awaiting_approval'
+          ? <button key={task.id} data-locate-task={task.id} className="rounded border border-line px-2 py-2 text-left text-sm"
+              title={task.id} onClick={() => { tp.go(Math.floor(index / PER_PAGE)); setJump(task.id); }}>
+              {tr(task.status === 'unknown' ? 'workpane.statusUnknown' : 'task.awaiting_approval')} · {(task.prompt || task.id).slice(0, 60)}
+            </button> : null)}
+      </div>
       <div id="tasks" ref={taskRef} className="grid gap-3">{tp.slice.map(t => <TaskPanel key={t.id} t={t} store={store} />)}<Pager {...tp} /></div>
     </details>
     <details className="work-secondary" onToggle={e => setShowArtifacts(e.currentTarget.open)}><summary>{tr('workpane.artifacts')}</summary>

@@ -330,7 +330,9 @@ function TreeRow({
   );
 }
 
-export function WorkCalendar({ store }: { store: Store }) {
+export function WorkCalendar({ store, routineTarget, onLocated }: {
+  store: Store; routineTarget?: string; onLocated: () => void;
+}) {
   const word = useWords(),
     { i18n, t } = useTranslation();
   const [today, setToday] = useState(() => dateInZone(Date.now())),
@@ -505,6 +507,9 @@ export function WorkCalendar({ store }: { store: Store }) {
       });
       return;
     }
+    await openDetail(row.detail_key || row.key);
+  };
+  const openDetail = async (key: string, pendingId?: string) => {
     if (!data || busy) return;
     const seq = ++detailRequest.current;
     setDetailError("");
@@ -512,14 +517,27 @@ export function WorkCalendar({ store }: { store: Store }) {
       const result = await readCalendar({
         snapshot: data.snapshot,
         mode: "detail",
-        key: row.detail_key || row.key,
+        key,
       });
       if (seq !== detailRequest.current) return;
+      if (pendingId && (result.item?.routine?.id !== pendingId || result.item.routine.approval_state !== "pending")) {
+        store.setNotice(t("attention2.changed"));
+        return;
+      }
       setDetail(result.item!);
     } catch (e) {
       if (seq === detailRequest.current) setDetailError(friendlyError(e));
     }
   };
+  useEffect(() => {
+    if (!routineTarget || busy || (!data && !error)) return;
+    onLocated();
+    if (error || !store.snapshot?.routines.some(r => r.id === routineTarget && r.approval_state === "pending")) {
+      store.setNotice(error || t("attention2.changed"));
+      return;
+    }
+    void openDetail("routine:" + routineTarget, routineTarget);
+  }, [routineTarget, data, busy, error]);
   const changePage = async (next: number) => {
     if (!data || busy) return;
     const seq = ++request.current;

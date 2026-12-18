@@ -8,7 +8,8 @@ import type {Snapshot, Work} from '../types';
 // opening the place to act: Works needing a decision / blocked, pending
 // routines, and pending Bot persona proposals. Unread completed results stay on the bot-list badge. The server owns
 // precedence; the client only renders.
-export type Goto = {work: (w: Work) => void; pane: () => void};
+export type AttentionTarget = {kind: 'proposal' | 'routine'; id: string};
+export type Goto = {work: (w: Work) => void; pane: (target?: AttentionTarget) => void};
 
 const ACT = new Set(['needs_attention', 'blocked']); // the two buckets the user acts on
 
@@ -53,7 +54,7 @@ export function AttentionPanel({snap, goto}: {snap: Snapshot; goto: Goto}) {
 ))}
         {routines.map((r) => (
           <button
-            key={r.id} data-routine={r.id} onClick={goto.pane}
+            key={r.id} data-routine={r.id} onClick={() => goto.pane({kind: 'routine', id: r.id})}
             className="attn-item mt-1 block w-full rounded-lg border border-line bg-surface px-3 py-2 text-left hover:border-brand"
           >
             <span className="text-xs font-medium text-warn">{t('attention2.routinePending')}</span>
@@ -62,7 +63,7 @@ export function AttentionPanel({snap, goto}: {snap: Snapshot; goto: Goto}) {
 ))}
         {proposals.map((p) => (
           <button
-            key={p.id} data-bot-proposal={p.id} data-target-bot={p.bot_id || undefined} data-target-name={p.target_name || undefined} data-proposed-name={p.name || ''} onClick={goto.pane}
+            key={p.id} data-bot-proposal={p.id} data-target-bot={p.bot_id || undefined} data-target-name={p.target_name || undefined} data-proposed-name={p.name || ''} onClick={() => goto.pane({kind: 'proposal', id: p.id})}
             className="attn-item mt-1 block w-full rounded-lg border border-line bg-surface px-3 py-2 text-left hover:border-brand"
           >
             <span className="text-xs font-medium text-warn">{proposalLabel(p.action)}</span>
@@ -74,7 +75,7 @@ export function AttentionPanel({snap, goto}: {snap: Snapshot; goto: Goto}) {
 
           </button>
 ))}
-        {more ? <button className="attn-more mt-2 text-xs text-brand hover:underline" onClick={goto.pane}>{t('attention2.more', {n: more})}</button>: null}
+        {more ? <button className="attn-more mt-2 text-xs text-brand hover:underline" onClick={() => goto.pane()}>{t('attention2.more', {n: more})}</button>: null}
         {empty ? <p className="px-1 pt-1 text-sm text-muted">{t('attention2.empty')}</p>: null}
       </div>
     </section>

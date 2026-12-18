@@ -458,6 +458,7 @@ export default {
     pickPrompt: '在上面的工作目录里点选一个文件。', cancel: '取消', reference: '引用文件',
   },
   attention2: {
+    changed: '此项状态已变化，请刷新后核对。',
     title: '待处理',
     noGoal: '(无目标)', routinePending: '例行任务待批准',
     botCreate: '新建 Bot 待批准', botUpdate: 'Bot 人设待批准', botArchive: '归档 Bot 待批准',

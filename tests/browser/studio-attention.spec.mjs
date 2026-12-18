@@ -1,6 +1,8 @@
 import {test, expect} from '@playwright/test';
 import {login, snapshot} from './_studio.mjs';
 
+import {project} from './_parity.mjs';
+
 const ACT = ['needs_attention', 'blocked'];
 
 // real-browser gate: the attention projection reaches the client and renders in the
@@ -93,6 +95,51 @@ test('a pending routine lists as a clickable item that opens the Work pane', asy
   const panel = page.getByTestId('attention-panel');
   const routine = panel.locator('[data-routine]').first();
   await expect(routine).toBeVisible();
+  const id = await routine.getAttribute('data-routine');
   await routine.click();
   await expect(page.locator('#work-view')).toBeVisible();
+  await expect(page.locator('#work-calendar-detail .routine')).toBeVisible();
+  expect((await snapshot(page)).routines.find(r => r.id === id)?.approval_state).toBe('pending');
+});
+
+test('inbox jumps to one of several proposals and the eleventh task without acting', async ({page}) => {
+  let processed = false;
+  await project(page, s => {
+    s.tasks = Array.from({length:11}, (_,i) => ({id:'job'+i, status:i===0?'unknown':i===10?'awaiting_approval':'succeeded', prompt:'task '+i}));
+    s.bot_proposals = ['alpha','beta'].map(id => ({id,name:id,action:'create',approval_state:processed && id==='alpha' ? 'approved' : 'pending'}));
+    s.routines = []; s.claims = [];
+  });
+  await login(page);
+  const posts = [];
+  page.on('request', r => { if (r.method() === 'POST') posts.push(r.url()); });
+  await page.locator('[data-bot-proposal="beta"]').click();
+  await expect(page.locator('[data-bot-proposal-card="beta"]')).toBeFocused();
+  await page.locator('[data-bot-proposal="alpha"]').click();
+  await expect(page.locator('[data-bot-proposal-card="alpha"]')).toBeFocused();
+  processed = true;
+  await page.locator('#refresh').click();
+  await expect(page.locator('[data-bot-proposal="alpha"], [data-bot-proposal-card="alpha"]')).toHaveCount(0);
+  await expect(page.locator('[data-bot-proposal-card="beta"]')).toHaveCount(1);
+  await page.locator('[data-locate-task="job0"]').click();
+  await expect(page.locator('#tasks [data-task="job0"]')).toBeFocused();
+  await expect(page.locator('#work-view').getByRole('button', {name:'确认已停止'})).toHaveCount(1);
+  await page.locator('[data-locate-task="job10"]').click();
+  await expect(page.locator('#tasks [data-task="job10"]')).toBeFocused();
+  expect(posts).toEqual([]);
+});
+
+test('inbox refuses a routine detail that is no longer pending', async ({page}) => {
+  await project(page, s => {
+    s.routines = [{id:'old', instruction:'核对', approval_state:'pending'}];
+  });
+  await page.route('**/work-calendar?*', async route => {
+    const q = new URL(route.request().url()).searchParams;
+    if (q.get('mode') !== 'detail') return route.fallback();
+    expect(q.get('key')).toBe('routine:old');
+    await route.fulfill({json:{snapshot:'presentation',item:{type:'routine',routine:{id:'old',approval_state:'approved'}}}});
+  });
+  await login(page);
+  await page.locator('[data-routine="old"]').click();
+  await expect(page.locator('#notice')).toContainText('此项状态已变化');
+  await expect(page.locator('#work-calendar-detail')).toHaveCount(0);
 });

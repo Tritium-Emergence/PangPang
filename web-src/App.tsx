@@ -1,4 +1,4 @@
-import {useState} from 'react';
+import {useEffect, useState} from 'react';
 import {useTranslation} from 'react-i18next';
 import {useStore} from './store';
 import type {Snapshot} from './types';
@@ -6,7 +6,7 @@ import {readLocale, setLocale, type Locale} from './i18n';
 import {RecoveryBoundary} from './components/RecoveryBoundary';
 import {Login} from './components/Login';
 import {Sidebar} from './components/Sidebar';
-import type {Goto} from './components/AttentionBar';
+import type {AttentionTarget, Goto} from './components/AttentionBar';
 import {Chat} from './components/Chat';
 import {Composer} from './components/Composer';
 import {Inspector} from './components/Inspector';
@@ -74,13 +74,15 @@ export function App() {
 
   // 待处理 navigation: a Work opens its Bot's chat with that Work current in the right
   // pane (approve / stop / recover there); anything else opens the Work pane.
+  const [target, setTarget] = useState<AttentionTarget>();
+  useEffect(() => { if (pane !== 'work' || !store.authed) setTarget(undefined); }, [pane, store.authed]);
   const goto: Goto = {
     work: (w) => {
       const room = w.room ? (store.snapshot?.projects || []).find((p) => p.room_work_id === w.id) : undefined;
       if (room) { store.selectProject(room.id); setPane('chat'); return; }
       store.select(w.owner_bot_id); store.setContinueTarget({id: w.id, goal: w.goal || ''}); setPane('chat');
     },
-    pane: () => setPane('work'),
+    pane: item => { setTarget(item); setPane('work'); },
   };
 
   if (!store.authed) return <Login onLogin={store.login}
@@ -130,7 +132,7 @@ export function App() {
           <button id="refresh" className="rounded-lg border border-line px-2 py-1 text-xs" onClick={() => void store.refresh()}>{t('header.refresh')}</button>
           <LangToggle />
           <ActivityPill snap={store.snapshot} />
-          <PendingPill snap={store.snapshot} open={goto.pane} />
+          <PendingPill snap={store.snapshot} open={() => goto.pane()} />
         </header>
         {project ? <div className="shrink-0 border-b border-line bg-raised px-4 py-2 sm:px-5">
           <ProjectTargetDate key={project.id} project={project} store={store} />
@@ -153,7 +155,7 @@ export function App() {
           </>
 ): pane === 'work' ? (
           <RecoveryBoundary key="work" refresh={store.refresh}>
-            <WorkPane store={store} />
+            <WorkPane store={store} target={target} onLocated={() => setTarget(undefined)} />
           </RecoveryBoundary>
 ): (
           <RecoveryBoundary key="hosts" refresh={store.refresh}>
