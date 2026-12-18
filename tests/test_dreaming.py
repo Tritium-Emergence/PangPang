@@ -388,6 +388,18 @@ class DreamingTests(unittest.TestCase):
             server.server_close()
             thread.join(timeout=5)
 
+    def test_only_the_unattached_dream_scope_can_omit_project_lookup(self):
+        from pangpang import project_execution
+        work = self._loose_work("ordinary", dreaming.UNCATEGORIZED_ID)
+        for row in (work, dict(work, kind="dreaming", project_id=uid("project"))):
+            with self.subTest(kind=row.get("kind")), self.assertRaises(Fault) as caught:
+                project_execution.policy(self.app, row)
+            self.assertEqual(caught.exception.code, "not_found")
+        policy = project_execution.policy(self.app, dict(work, kind="dreaming"))
+        self.assertEqual(policy["owner_bot_id"], work["owner_bot_id"])
+        self.assertEqual(policy["budget_scope"], "root:" + work["id"])
+        self.assertFalse(policy.get("project_id"))
+
     def test_unattached_works_are_dreamed_without_a_project(self):
         self._enable()
         empty = self._loose_work("EMPTY-SUMMARY", "")
@@ -1622,7 +1634,7 @@ class ReviewTests(unittest.TestCase):
         from pangpang import runner
         inst = self.app.execution.installations["codex-local"]
         saved = list(inst["argv"])
-        inst["argv"] = ["/home/user/qwen-claude"]
+        inst["argv"] = ["/home/user/example-local-cli"]
         try:
             view = self.app.set_dreaming({
                 "enabled": True, "installation_id": "codex-local", "time": "02:00",
