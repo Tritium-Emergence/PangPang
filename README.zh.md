@@ -153,6 +153,8 @@ python -m pangpang.cli cloud
 
 使用首次启动提供的访问密钥登录，并在设置中配置全局对话模型。
 
+在协调器的交互终端执行 `python -m pangpang.cli cloud --show-access-key` 可以只读查看已有密钥。使用与启动时相同的数据目录。命令不会创建密钥或启动第二个服务。使用环境变量时只显示配置来源。
+
 平台 wheel 已包含经过摘要校验的 Bun Worker 与 Pi 兜底执行器；不要求另外安装 Node.js，但**不包含 Python 解释器**。不要把从源码目录直接构建的普通 wheel 与包含运行时的发行包混为一谈。
 
 ### 接入另一台电脑

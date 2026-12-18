@@ -1,6 +1,7 @@
 """Private, authenticated encrypted storage. Never put secret values in Store."""
 import base64
 import csv
+from contextlib import closing
 import os
 import re
 import sqlite3
@@ -128,12 +129,35 @@ class Vault:
             self.db.execute("INSERT OR REPLACE INTO secrets VALUES (?,?)", (ref, self.fernet.encrypt(value.encode())))
             self.db.commit()
 
-    def get(self, ref):
-        with self.lock:
-            row = self.db.execute("SELECT value FROM secrets WHERE id=?", (ref,)).fetchone()
+    @staticmethod
+    def _read(db, fernet, ref):
+        row = db.execute("SELECT value FROM secrets WHERE id=?", (ref,)).fetchone()
         if row is None:
             raise ValueError("secret_missing")
-        return self.fernet.decrypt(row[0]).decode()
+        return fernet.decrypt(row[0]).decode()
+
+    def get(self, ref):
+        with self.lock:
+            return self._read(self.db, self.fernet, ref)
+
+    @staticmethod
+    def existing_access_key(data):
+        """Read the existing coordinator key without initializing or repairing a vault."""
+        root = Path(data).absolute()
+        vault = root / "vault"
+        key, db = vault / "master.key", vault / "secrets.db"
+        for path in (root, vault, key, db):
+            if _linklike_directory(path):
+                raise ValueError("unsafe_vault_path")
+            info = path.lstat()
+            directory = path in (root, vault)
+            if not (stat.S_ISDIR if directory else stat.S_ISREG)(info.st_mode):
+                raise ValueError("unsafe_vault_path")
+            if os.name != "nt":
+                if info.st_uid != os.geteuid() or ((directory or path == key) and info.st_mode & 0o077):
+                    raise ValueError("unsafe_vault_permissions")
+        with closing(sqlite3.connect(db.as_uri() + "?mode=ro", uri=True)) as connection:
+            return Vault._read(connection, Fernet(key.read_bytes()), "web-access-token")
 
     def has(self, ref):
         with self.lock:
