@@ -103,6 +103,7 @@ export default {
     turn_retry_stale: '当前请求已变化，请关闭窗口并查看最新状态。',
     turn_retry_unsafe: '本次请求已有执行记录或无法确认可安全重试，请先核对工作和结果。',
     turn_retry_work_closed: '这项工作已经结束，不能重试旧请求。',
+    turn_retry_room_unsupported: '会议室暂不支持原地重试。请先修正模型配置，并核对会议记录和执行结果，再决定是否发送新的指令。',
     turn_retry_busy: '这项工作仍有待处理或未确认的执行，请先核对结果。',
     turn_retry_confirmation_required: '请先查看本次请求的重试条件并确认。',
     turn_not_blocked: '本次请求已不处于受阻状态，请查看最新进度。',
@@ -481,6 +482,7 @@ export default {
     keyHint: '密钥在协调器首次启动的终端里显示一次。找回：在那台电脑上执行 pangpang cloud --show-access-key（需要交互终端）。密钥不会写入聊天。',
   },
   turnRetry: {
+    actor: '{{name}} 的本次请求受阻',
     retry: '重试本次请求',
     explain: '核对并修正模型配置后，重新尝试本次请求。原工作、权限和预算保持不变。',
     confirm: '现在重试本次请求？',

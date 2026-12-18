@@ -1907,8 +1907,10 @@ class Service:
         work = self.store.get("work", turn["work_id"])
         if work.get("status") in {"delivered", "failed", "cancelled", "linked"}:
             return "turn_retry_work_closed"
+        if project_room.is_room_work(work):
+            return "turn_retry_room_unsupported"
         if (work.get("status") != "active" or work.get("parent_work_id")
-                or project_room.is_room_work(work) or work.get("owner_bot_id") != turn.get("bot_id")
+                or work.get("owner_bot_id") != turn.get("bot_id")
                 or self.bot(turn["bot_id"]).get("lifecycle") != "active"):
             return "turn_retry_unsafe"
         latest = self.store.find("turn", work_id=work["id"], newest=True, limit=1, omit=("history",))

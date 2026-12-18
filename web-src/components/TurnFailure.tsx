@@ -8,7 +8,7 @@ import {ReviewDialog} from './ReviewDialog';
 
 type RetryStatus = {turn_id: string; revision: number; eligible: boolean; reason?: string};
 
-export function TurnFailure({turn, store}: {turn: Turn; store: Store}) {
+export function TurnFailure({turn, store, actorName}: {turn: Turn; store: Store; actorName?: string}) {
   const {t} = useTranslation();
   const [status, setStatus] = useState<RetryStatus | null>(null);
   const [review, setReview] = useState<RetryStatus | null>(null);
@@ -27,11 +27,14 @@ export function TurnFailure({turn, store}: {turn: Turn; store: Store}) {
     return () => { active = false; };
   }, [turn.id, turn.revision]);
   return <div data-testid="turn-failure" className="my-3 rounded-lg border border-warn/40 p-3 text-sm">
+    {actorName && <p className="mb-1 break-words font-semibold">{t('turnRetry.actor', {name: actorName})}</p>}
     <p role="status" className="break-words text-warn">{friendlyError(turn.error || 'model_request_failed', t)}</p>
     {error && <p role="alert" className="mt-2 break-words">{error}</p>}
     {status?.eligible ? <button type="button" className="mt-2 min-h-11 rounded border border-line px-3 py-2" onClick={() => {
       requestKey.current = crypto.randomUUID(); setReview(status);
-    }}>{t('turnRetry.retry')}</button> : status && <p className="mt-2 text-muted">{t('turnRetry.unavailable')}</p>}
+    }}>{t('turnRetry.retry')}</button> : status && <p className="mt-2 text-muted">{
+      status.reason === 'turn_retry_room_unsupported' ? t('errors.turn_retry_room_unsupported') : t('turnRetry.unavailable')
+    }</p>}
     {review && <ReviewDialog title={t('turnRetry.retry')} question={t('turnRetry.confirm')} valid={true}
       close={() => setReview(null)} submit={async () => {
         const result = await api<Turn>(`turns/${review.turn_id}/retry`,

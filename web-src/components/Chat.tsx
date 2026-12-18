@@ -140,7 +140,7 @@ export function Chat({store, botId}: {store: Store; botId: string}) {
   ]);
   const curId = project ? project.room_work_id : currentWorkId(botId, store.messages);
   const current = snap.work.find((w) => w.id === curId);
-  const currentTurn = [...snap.turns].reverse().find(turn => turn.work_id === curId && turn.bot_id === botId);
+  const currentTurn = [...snap.turns].reverse().find(turn => turn.work_id === curId && (project || turn.bot_id === botId));
   const failedTurn = currentTurn?.status === 'blocked' && !currentTurn.recovery_dispatched &&
     current && ['active', 'blocked'].includes(current.status || '') ? currentTurn : null;
   // A tab may still be reading a delivered conversation while this Bot works on
@@ -219,7 +219,8 @@ export function Chat({store, botId}: {store: Store; botId: string}) {
 ): null}
 
         {flow.map((item) => <div key={item.key} data-timeline={item.key} data-created={item.at}>{item.node}</div>)}
-        {failedTurn && <TurnFailure key={failedTurn.id} turn={failedTurn} store={store} />}
+        {failedTurn && <TurnFailure key={failedTurn.id} turn={failedTurn} store={store}
+          actorName={project ? snap.bots.find(bot => bot.id === failedTurn.bot_id)?.name || failedTurn.bot_id : undefined} />}
 
         {unknownTasks.map((task: Task) => (
           <RecoveryCard key={task.id} task={task} snap={snap} store={store} />

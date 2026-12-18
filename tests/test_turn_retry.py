@@ -123,6 +123,16 @@ class TurnRetryTests(unittest.TestCase):
         self.store.put('work', work)
         self.rejected('turn_retry_unsafe')
 
+    def test_room_request_reports_unsupported_without_inventing_execution(self):
+        work = self.store.get('work', self.turn['work_id'])
+        work['room'] = True
+        self.store.put('work', work)
+        self.rejected('turn_retry_room_unsupported')
+        current = self.store.get('turn', self.turn['id'])
+        current['bot_id'] = 'room-member'
+        self.store.put('turn', current)
+        self.rejected('turn_retry_room_unsupported')
+
     def test_confirmed_retry_can_finish_after_model_is_corrected(self):
         class Model:
             def complete(self, profile, messages, tools):

@@ -103,6 +103,7 @@ export default {
     turn_retry_stale: 'This request has changed. Close the dialog and check its current status.',
     turn_retry_unsafe: 'This request has execution history or cannot be safely retried. Check the work and its results first.',
     turn_retry_work_closed: 'This work has ended. Its old request cannot be retried.',
+    turn_retry_room_unsupported: 'In-place retry is not supported in meeting rooms. Correct the model configuration and check the room history and execution results before deciding whether to send a new instruction.',
     turn_retry_busy: 'This work still has pending or unconfirmed execution. Check its results first.',
     turn_retry_confirmation_required: 'Review and confirm the retry conditions for this request first.',
     turn_not_blocked: 'This request is no longer blocked. Check its current progress.',
@@ -679,6 +680,7 @@ export default {
   },
 
   turnRetry: {
+    actor: '{{name}} could not finish this request',
     retry: 'Retry this request',
     explain: 'After correcting the model configuration, retry the same request. Existing work, permissions and budgets are preserved.',
     confirm: 'Retry this request now?',
