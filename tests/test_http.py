@@ -32,6 +32,62 @@ class HttpTests(unittest.TestCase):
         with self.request('login',{'token':self.token},key='login') as r:
             self.assertEqual(r.status,200)
 
+    def test_turn_retry_rejects_terminal_work_without_rewriting_turn(self):
+        self.login()
+        for status in ('delivered', 'failed', 'cancelled', 'linked'):
+            with self.subTest(status=status):
+                sent = self.app.send('bot-main', {'text': 'hello', 'new_work': True}, 'retry-' + status)
+                turn = self.app.store.get('turn', sent['turn_id'])
+                turn.update(status='blocked', error='model_auth_failed')
+                turn = self.app.store.put('turn', turn)
+                work = self.app.store.get('work', sent['work_id'])
+                work['status'] = status
+                self.app.store.put('work', work)
+                with self.assertRaises(urllib.error.HTTPError) as raised:
+                    self.request('turns/' + turn['id'] + '/retry',
+                                 {'confirmed': True, 'revision': turn['revision']}, key='retry-post-' + status)
+                self.assertEqual(raised.exception.code, 409)
+                self.assertEqual(self.app.store.get('turn', turn['id']), turn)
+
+    def test_turn_retry_never_resets_exhausted_budget(self):
+        self.login()
+        sent = self.app.send('bot-main', {'text': 'hello'}, 'retry-budget')
+        turn = self.app.store.get('turn', sent['turn_id'])
+        turn.update(status='blocked', error='turn_budget', rounds=8)
+        turn = self.app.store.put('turn', turn)
+        with self.assertRaises(urllib.error.HTTPError) as raised:
+            self.request('turns/' + turn['id'] + '/retry',
+                         {'confirmed': True, 'revision': turn['revision']})
+        self.assertEqual(raised.exception.code, 409)
+        self.assertEqual(self.app.store.get('turn', turn['id']), turn)
+
+    def test_confirmed_turn_retry_replays_one_http_write(self):
+        self.login()
+        sent = self.app.send('bot-main', {'text': 'hello'}, 'retry-safe')
+        turn = self.app.store.get('turn', sent['turn_id'])
+        turn.update(status='blocked', error='model_auth_failed', retry_count=2)
+        turn = self.app.store.put('turn', turn)
+        path = 'turns/' + turn['id'] + '/retry'
+        before = self.app.store.event_bounds()
+        with self.request(path) as response:
+            preview = json.load(response)
+        self.assertTrue(preview['eligible'])
+        self.assertEqual(self.app.store.event_bounds(), before)
+        body = {'confirmed': True, 'revision': preview['revision']}
+        with self.request(path, body, key='confirmed-retry') as response:
+            result = json.load(response)
+        after = self.app.store.event_bounds()
+        with self.request(path, body, key='confirmed-retry') as response:
+            self.assertEqual(json.load(response), result)
+        self.assertEqual(self.app.store.event_bounds(), after)
+        self.assertEqual(result['id'], turn['id'])
+        self.assertEqual(result['retry_count'], 2)
+        self.assertEqual(result['rounds'], 0)
+        self.assertEqual(result['status'], 'queued')
+        with self.assertRaises(urllib.error.HTTPError) as raised:
+            self.request(path, body, key='second-click')
+        self.assertEqual(raised.exception.code, 409)
+
     def test_upgrade_snapshot_and_confirmed_base(self):
         from unittest.mock import patch
         self.login()

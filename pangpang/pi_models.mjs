@@ -73,7 +73,7 @@ export async function streamModel(model, context, profile, options) {
   return adapter.streamSimple(model, context, {...opts, reasoning: level === 'off' ? undefined: level});
 }
 
-export function guardedFetch(rawFetch, endpoint, secret, signal, timeoutMs = 120000) {
+export function guardedFetch(rawFetch, endpoint, secret, signal, timeoutMs = 120000, onStatus) {
   const origin = new URL(endpoint).origin;
   return async (input, init) => {
     const request = new Request(input, init);
@@ -81,6 +81,8 @@ export function guardedFetch(rawFetch, endpoint, secret, signal, timeoutMs = 120
     const headers = new Headers(request.headers);
     if (!secret) for (const key of ['authorization', 'x-api-key', 'x-goog-api-key']) headers.delete(key);
     const signals = [request.signal, signal, AbortSignal.timeout(timeoutMs)].filter(Boolean);
-    return rawFetch(new Request(request, {headers, redirect: 'error', signal: AbortSignal.any(signals)}));
+    const response = await rawFetch(new Request(request, {headers, redirect: 'error', signal: AbortSignal.any(signals)}));
+    onStatus?.(response.status);
+    return response;
   };
 }

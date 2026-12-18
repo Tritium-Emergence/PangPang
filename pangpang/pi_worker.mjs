@@ -57,10 +57,13 @@ async function main() {
   const timer = setTimeout(() => controller.abort(), (profile.timeout_s || 120) * 1000 * (init.budget || 8) + 30000);
   let waiting = false;
   let finalRound = false;
+  let modelHttpStatus = null;
   const originalFetch = globalThis.fetch;
-  const safeFetch = guardedFetch(originalFetch, profile.endpoint, init.secret, controller.signal, (profile.timeout_s || 120) * 1000);
+  const safeFetch = guardedFetch(originalFetch, profile.endpoint, init.secret, controller.signal,
+    (profile.timeout_s || 120) * 1000, status => { modelHttpStatus = status; });
   globalThis.fetch = safeFetch;
   const runStream = async (selected, context, options) => {
+    modelHttpStatus = null;
     await rpc('model_begin');
     if (finalRound) context = {...context, tools: []};
     return streamModel(model, context, profile, {...options, apiKey: init.secret || 'pangpang-no-auth',
@@ -80,7 +83,8 @@ async function main() {
         messages: toPi(init.history, model), tools: tools.map(({name, description, parameters}) => ({name, description, parameters}))};
       const s = await runStream(model, ctx, {});
       const response = await s.result();
-      await rpc('assistant', {message: fromPi(response), stop: response.stopReason, usage: response.usage, errorMessage: response.errorMessage});
+      await rpc('assistant', {message: fromPi(response), stop: response.stopReason, usage: response.usage,
+        errorMessage: response.errorMessage, httpStatus: modelHttpStatus});
       send({version: 1, type: 'finished'});
       return;
     }
@@ -119,7 +123,8 @@ async function main() {
       }
       if (event.type === 'message_end' && event.message.role === 'assistant') {
         if (deltaTimer) { clearTimeout(deltaTimer); flushDelta(); } // flush tail before the final message
-        await rpc('assistant', {message: fromPi(event.message), stop: event.message.stopReason, usage: event.message.usage, errorMessage: event.message.errorMessage});
+        await rpc('assistant', {message: fromPi(event.message), stop: event.message.stopReason, usage: event.message.usage,
+          errorMessage: event.message.errorMessage, httpStatus: modelHttpStatus});
       }
     });
     await agent.continue();

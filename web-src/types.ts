@@ -99,6 +99,7 @@ export interface Task {
 
 export interface Turn {
   id: string;
+  revision?: number;
   bot_id?: string;
   work_id?: string;
   status?: string;

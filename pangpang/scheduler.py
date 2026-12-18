@@ -373,7 +373,8 @@ class TurnScheduler:
             # other transient codes use the full backoff schedule.
             done_count = int(current.get("retry_count", 0))
             budget = 1 if code == "model_timeout" else len(retry_delays)
-            if code in RETRYABLE_TURN_ERRORS and done_count < budget:
+            if (code in RETRYABLE_TURN_ERRORS and done_count < budget
+                    and getattr(error, "retryable_in_same_turn", None) is not False):
                 delay = retry_delays[min(done_count, len(retry_delays) - 1)] if retry_delays else 0
                 current.update(status="queued", retry_count=done_count + 1,
                                not_before=time.time() + delay, error=None,

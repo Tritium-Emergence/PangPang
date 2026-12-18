@@ -891,6 +891,11 @@ class Store:
             self.db.execute("INSERT INTO dedup VALUES(?,?,?,?)", (scope, key, digest(payload), encode(result)))
             return result
 
+    def has_journal(self, scope):
+        """Whether this action scope has any committed result, without decoding it."""
+        with self.lock:
+            return self.db.execute("SELECT 1 FROM dedup WHERE scope=? LIMIT 1", (scope,)).fetchone() is not None
+
     def journal_once(self, scope, key, payload, result):
         """Idempotency journal for an ALREADY-COMPUTED result (Invariant): lets a
         read-only external call (e.g. web_search HTTP) run OUTSIDE the transaction and

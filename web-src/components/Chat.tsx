@@ -6,6 +6,7 @@ import type {Task} from '../types';
 import {MessageBubble} from './MessageBubble';
 import {api} from '../api';
 import {RecoveryActions} from './WorkActions';
+import {TurnFailure} from './TurnFailure';
 import {RunPreview} from './RunPreview';
 import {ApprovalButtons} from './ApprovalButtons';
 import {clock, dateTime} from '../display';
@@ -139,6 +140,9 @@ export function Chat({store, botId}: {store: Store; botId: string}) {
   ]);
   const curId = project ? project.room_work_id : currentWorkId(botId, store.messages);
   const current = snap.work.find((w) => w.id === curId);
+  const currentTurn = [...snap.turns].reverse().find(turn => turn.work_id === curId && (project || turn.bot_id === botId));
+  const failedTurn = currentTurn?.status === 'blocked' && !currentTurn.recovery_dispatched &&
+    current && ['active', 'blocked'].includes(current.status || '') ? currentTurn : null;
   // A tab may still be reading a delivered conversation while this Bot works on
   // another job. This display fallback does not alter Inspector/action scope.
   const progressWork = current?.attention === 'working' ? current : project ? undefined : privateProgressWork(snap.work, botId, current);
@@ -170,7 +174,7 @@ export function Chat({store, botId}: {store: Store; botId: string}) {
   // Stretch this live region only while the chat is empty. The progress line is a
   // sibling below it; a permanent h-full overflows the scroller by that line.
   const needsExecutor = snap.setup.capabilities.some(c => c.capability === 'executor' && c.state === 'unconfigured');
-  const showEmpty = !store.messagesLoading && !store.readFailed && visible.length === 0 && taskCards.length === 0 && unknownTasks.length === 0 && !pendingSends.length && !progress && !livePreviews.length;
+  const showEmpty = !store.messagesLoading && !store.readFailed && visible.length === 0 && taskCards.length === 0 && unknownTasks.length === 0 && !pendingSends.length && !progress && !livePreviews.length && !failedTurn;
 
   // Re-read the snapshot while this chat has active work and the tab is visible.
   // The run log can grow without a status change, and that growth does not emit
@@ -215,6 +219,8 @@ export function Chat({store, botId}: {store: Store; botId: string}) {
 ): null}
 
         {flow.map((item) => <div key={item.key} data-timeline={item.key} data-created={item.at}>{item.node}</div>)}
+        {failedTurn && <TurnFailure key={failedTurn.id} turn={failedTurn} store={store}
+          actorName={project ? snap.bots.find(bot => bot.id === failedTurn.bot_id)?.name || failedTurn.bot_id : undefined} />}
 
         {unknownTasks.map((task: Task) => (
           <RecoveryCard key={task.id} task={task} snap={snap} store={store} />

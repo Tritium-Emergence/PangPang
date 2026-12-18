@@ -266,8 +266,8 @@ class CustomAdapterDeviceTests(unittest.TestCase):
         self.data = self.root / "device"
         self.data.mkdir()
         self.store = Store(self.data / "connector.db")
-        self.addCleanup(self.store.close)
         self.addCleanup(self.tmp.cleanup)
+        self.addCleanup(self.store.close)
         adapters_file.merge(self.write_adapters())
         live = {"host_id": "local",
                 "hosts": [{"id": "local", "transport": "local", "os": "Linux",

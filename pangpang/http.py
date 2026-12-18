@@ -424,6 +424,8 @@ def serve(service, token, host="127.0.0.1", port=8790, origin=None):
                 if len(parts) == 3 and parts[0] == "turns" and parts[2] == "context":
                     turn = service.store.get("turn", parts[1])
                     self.respond({"messages": turn["history"], "metrics": turn.get("context_metrics"), "usage": turn.get("usage")}); return
+                if len(parts) == 3 and parts[0] == "turns" and parts[2] == "retry":
+                    self.respond(service.turn_retry_status(parts[1])); return
                 if len(parts) == 3 and parts[0] == "bots" and parts[2] == "state":
                     service.bot(parts[1])
                     self.respond(service.store.get("state", parts[1])); return
@@ -762,11 +764,7 @@ def serve(service, token, host="127.0.0.1", port=8790, origin=None):
                     if len(parts) == 3 and parts[0] in ("work", "works") and parts[2] == "cancel":
                         return service.cancel_work(parts[1])
                     if len(parts) == 3 and parts[0] == "turns" and parts[2] == "retry":
-                        turn = service.store.get("turn", parts[1])
-                        if turn["status"] != "blocked": raise Fault("turn_not_blocked")
-                        if turn.get("error") == "turn_budget": turn["rounds"] = 0
-                        turn.update(status="queued", error=None, cancel_requested=False)
-                        return self.public_turn(service.store.put("turn", turn))
+                        return self.public_turn(service.retry_turn(parts[1], body))
                     if len(parts) == 3 and parts[0] == "claims" and parts[2] == "resolve":
                         from .runner import command
                         claim = service.store.get("claim", parts[1])

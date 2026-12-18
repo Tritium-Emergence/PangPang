@@ -100,6 +100,13 @@ export default {
     model_rate_limited: 'Model rate-limited (429/quota). Retry later or check your quota.',
     model_timeout: 'The model timed out. Retry later or check whether the endpoint is reachable.',
     model_auth_failed: 'Authentication failed (401/403): the API key may be wrong or expired; a subscription login credential usually cannot be used directly as an API key; use a key issued by the API service. Verify and retry.',
+    turn_retry_stale: 'This request has changed. Close the dialog and check its current status.',
+    turn_retry_unsafe: 'This request has execution history or cannot be safely retried. Check the work and its results first.',
+    turn_retry_work_closed: 'This work has ended. Its old request cannot be retried.',
+    turn_retry_room_unsupported: 'In-place retry is not supported in meeting rooms. Correct the model configuration and check the room history and execution results before deciding whether to send a new instruction.',
+    turn_retry_busy: 'This work still has pending or unconfirmed execution. Check its results first.',
+    turn_retry_confirmation_required: 'Review and confirm the retry conditions for this request first.',
+    turn_not_blocked: 'This request is no longer blocked. Check its current progress.',
     coordinator_env_not_allowlisted: 'That name cannot be saved here. Only the coordinator keys listed in the status bar are accepted.',
     sealed_credential_required: 'The key has to be encrypted in the browser before it is saved.',
     sealed_credential_rejected: 'The encrypted key could not be opened. Enter it again.',
@@ -673,6 +680,13 @@ export default {
 
   },
 
+  turnRetry: {
+    actor: '{{name}} could not finish this request',
+    retry: 'Retry this request',
+    explain: 'After correcting the model configuration, retry the same request. Existing work, permissions and budgets are preserved.',
+    confirm: 'Retry this request now?',
+    unavailable: 'This request cannot be safely retried. Check the current work and any pending execution before sending a new instruction.',
+  },
   facts: { createdAt: 'Created' },
 
 } as const;

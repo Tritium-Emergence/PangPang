@@ -4,6 +4,95 @@ import {project} from './_parity.mjs';
 
 test.afterEach(async ({page}) => { await page.unrouteAll({behavior: 'wait'}); });
 
+async function blockedTurn(page, eligible) {
+  await project(page, s => {
+    s.work = [{id:'retry-work', owner_bot_id:'bot-main', status:'active', attention:'blocked', goal:'核对资料', created:100}];
+    s.turns = [{id:'retry-turn', work_id:'retry-work', bot_id:'bot-main', status:'blocked', error:'model_auth_failed', revision:7, created:101}];
+    s.tasks = []; s.exchanges = [];
+  });
+  await page.route('**/api/v1/bots/bot-main/messages', route => route.fulfill({json:[
+    {id:'retry-message', bot_id:'bot-main', work_id:'retry-work', kind:'user', from:'user', content:'核对资料', created:100},
+  ]}));
+  const posts = [];
+  await page.route('**/api/v1/turns/retry-turn/retry', route => {
+    if (route.request().method() === 'GET') return route.fulfill({json:{turn_id:'retry-turn', revision:7, eligible, reason:eligible ? null:'turn_retry_unsafe'}});
+    posts.push(route.request().postDataJSON());
+    return route.fulfill({status:409, json:{code:'turn_retry_stale'}});
+  });
+  return posts;
+}
+
+test('a blocked model request explains the error on mobile and retries only after review', async ({page}) => {
+  await page.setViewportSize({width:320, height:568});
+  const posts = await blockedTurn(page, true);
+  await login(page);
+  const card = page.getByTestId('turn-failure');
+  await expect(card).toContainText('API Key');
+  const retry = card.getByRole('button', {name:'重试本次请求', exact:true});
+  await expect(retry).toBeVisible();
+  await retry.click();
+  const modal = page.locator('#action-review');
+  await expect(modal).toContainText('原工作、权限和预算保持不变');
+  expect(posts).toEqual([]);
+  await modal.getByRole('button', {name:'取消', exact:true}).click();
+  expect(posts).toEqual([]);
+  await retry.click();
+  await modal.getByRole('button', {name:'核对信息', exact:true}).click();
+  expect(posts).toEqual([]);
+  await modal.getByRole('button', {name:'确认提交', exact:true}).click();
+  await expect(modal.getByRole('alert')).toContainText('当前请求已变化');
+  expect(posts).toEqual([{confirmed:true, revision:7}]);
+  await expect(card).toContainText('API Key');
+});
+
+test('an unsafe blocked request never offers a retry or mutates on read', async ({page}) => {
+  const posts = await blockedTurn(page, false);
+  await login(page);
+  const card = page.getByTestId('turn-failure');
+  await expect(card).toContainText('本次请求暂不能安全重试');
+  await expect(card.getByRole('button')).toHaveCount(0);
+  expect(posts).toEqual([]);
+});
+
+test('a blocked room member is named without exposing a retry or an old failure', async ({page}) => {
+  await page.setViewportSize({width:320, height:568});
+  let resolved = false;
+  const writes = [];
+  await project(page, s => {
+    s.bots.push({id:'retry-member', name:'资料伙伴', lifecycle:'active'});
+    s.projects = [{id:'retry-room', title:'受阻会议', owner_bot_id:'bot-main',
+      member_bot_ids:['bot-main','retry-member'], room_work_id:'retry-work', status:'进行中'}];
+    s.work = [{id:'retry-work', owner_bot_id:'bot-main', room:true, project_id:'retry-room',
+      status:'active', attention:'blocked', goal:'核对资料', created:100}];
+    s.turns = [
+      {id:'lead-turn', work_id:'retry-work', bot_id:'bot-main', status:'done', created:100},
+      {id:'retry-turn', work_id:'retry-work', bot_id:'retry-member', status:'blocked', error:'model_auth_failed', revision:7, created:101},
+      {id:'other-room-turn', work_id:'other-room', bot_id:'bot-main', status:'blocked', error:'model_timeout', created:102},
+      ...(resolved ? [{id:'newer-turn', work_id:'retry-work', bot_id:'bot-main', status:'done', created:103}] : []),
+    ];
+    s.tasks = []; s.exchanges = [];
+  });
+  await page.route('**/api/v1/projects/retry-room/messages', route => route.fulfill({json:[]}));
+  await page.route('**/api/v1/projects/retry-room/stream?*', route => route.fulfill({body:'',contentType:'text/event-stream'}));
+  await page.route('**/api/v1/turns/retry-turn/retry', route => {
+    if (route.request().method() !== 'GET') writes.push(route.request().method());
+    return route.fulfill({json:{turn_id:'retry-turn',revision:7,eligible:false,reason:'turn_retry_room_unsupported'}});
+  });
+  await login(page);
+  await page.locator('#nav-toggle').click();
+  await page.locator('#projects-grid button').filter({hasText:'受阻会议'}).click();
+  const card = page.getByTestId('turn-failure');
+  await expect(card).toContainText('资料伙伴 的本次请求受阻');
+  await expect(card).toContainText('API Key');
+  await expect(card).toContainText('会议室暂不支持原地重试');
+  await expect(card).not.toContainText('已有执行记录');
+  await expect(card.getByRole('button')).toHaveCount(0);
+  resolved = true;
+  await page.getByRole('button', {name:'刷新', exact:true}).click();
+  await expect(card).toHaveCount(0, {timeout:20000});
+  expect(writes).toEqual([]);
+});
+
 test('a pending read and a ready empty chat never say the executor is missing', async ({page}) => {
   await project(page, s => {
     s.setup.capabilities = [{capability: 'executor', state: 'ready'}];

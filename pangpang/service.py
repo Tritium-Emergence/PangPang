@@ -1888,6 +1888,66 @@ class Service:
         with self.store.atomic():
             return self.ensure_work_turn(work_id)
 
+    def _turn_retry_reason(self, turn):
+        """Only the current, pre-tool model failure can be retried by the operator.
+
+        Call under Store.lock/atomic so the preview and mutation use the same
+        predicate. No budget, authority, history or execution state is reset.
+        """
+        from .scheduler import RETRYABLE_TURN_ERRORS
+        if turn.get("status") != "blocked":
+            return "turn_not_blocked"
+        if (turn.get("error") not in RETRYABLE_TURN_ERRORS or turn.get("rounds", 0) != 0
+                or turn.get("cancel_requested") or turn.get("hard_timeout_requested")
+                or turn.get("compactions") or "recovery_dispatched" in turn
+                or turn.get("reply_exchange_id") or turn.get("reply_exchange_ids")
+                or any(m.get("tool_calls") or m.get("role") == "tool" for m in turn.get("history", []))
+                or self.store.has_journal("tool:" + turn["id"])):
+            return "turn_retry_unsafe"
+        work = self.store.get("work", turn["work_id"])
+        if work.get("status") in {"delivered", "failed", "cancelled", "linked"}:
+            return "turn_retry_work_closed"
+        if project_room.is_room_work(work):
+            return "turn_retry_room_unsupported"
+        if (work.get("status") != "active" or work.get("parent_work_id")
+                or work.get("owner_bot_id") != turn.get("bot_id")
+                or self.bot(turn["bot_id"]).get("lifecycle") != "active"):
+            return "turn_retry_unsafe"
+        latest = self.store.find("turn", work_id=work["id"], newest=True, limit=1, omit=("history",))
+        if (not latest or latest[0]["id"] != turn["id"]
+                or self.store.find("message", work_id=work["id"], inbox_eligible=True,
+                    consumed_by_turn_id=None, limit=1, omit=("content",))):
+            return "turn_retry_stale"
+        if (work.get("pending_dep_ids")
+                or self.store.find("turn", work_id=work["id"], status={"queued", "running"}, limit=1, omit=("history",))
+                or self.store.find("task", work_id=work["id"],
+                    status=EXECUTION_ACTIVE | {"queued", "awaiting_approval"}, limit=1, omit=("receipt",))):
+            return "turn_retry_busy"
+        return None
+
+    def turn_retry_status(self, turn_id):
+        with self.store.lock:
+            turn = self.store.get("turn", turn_id)
+            reason = self._turn_retry_reason(turn)
+            return {"turn_id": turn_id, "revision": turn["revision"], "eligible": reason is None,
+                    "reason": reason}
+
+    def retry_turn(self, turn_id, body):
+        with self.store.atomic():
+            if (set(body) != {"confirmed", "revision"} or body.get("confirmed") is not True
+                    or type(body.get("revision")) is not int):
+                raise Fault("turn_retry_confirmation_required")
+            turn = self.store.get("turn", turn_id)
+            if turn["revision"] != body["revision"]:
+                raise Fault("turn_retry_stale")
+            reason = self._turn_retry_reason(turn)
+            if reason:
+                raise Fault(reason)
+            for field in ("finished_at", "queue_wait_ms", "model_duration_ms"):
+                turn.pop(field, None)
+            turn.update(status="queued", error=None, not_before=0, run_owner_boot_id=None)
+            return self.store.put("turn", turn)
+
     def cancel_turn(self, turn_id):
         """Cancel a single turn. Cancelling means 'stop this request': the turn's
         own consumed messages are NOT rescheduled (that would re-execute the very
