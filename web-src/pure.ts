@@ -218,7 +218,7 @@ export function orderBots<B extends BotListItem>(bots: readonly B[], turns: read
 }
 
 const MEDIA_EXT: Record<string, string[]> = {
-  image: ['png', 'jpg', 'jpeg', 'gif', 'webp', 'bmp', 'svg'],
+  image: ['png', 'jpg', 'jpeg', 'gif', 'webp', 'bmp'],
   video: ['mp4', 'webm', 'mov'],
   audio: ['mp3', 'wav', 'ogg', 'm4a'],
 };

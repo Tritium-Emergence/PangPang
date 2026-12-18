@@ -67,7 +67,7 @@ export function FileInspector({store, artifact, forceModal=false}: {store: Store
   </div>;
   return narrow || forceModal
     ? <Modal id="file-preview-drawer" title={t('filePreview.title')} onClose={close} className="file-preview-drawer">{content}</Modal>
-    : <aside className="flex w-96 shrink-0 flex-col border-l border-line bg-raised" aria-label={t('filePreview.title')}>{content}</aside>;
+    : <aside className="flex w-72 shrink-0 flex-col border-l border-line bg-raised" aria-label={t('filePreview.title')}>{content}</aside>;
 }
 
 function CopyDialog({file, store, close}: {file: Artifact; store: Store; close: () => void}) {

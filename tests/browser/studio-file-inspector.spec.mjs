@@ -36,10 +36,14 @@ test('chat chips open the existing inspector with metadata, download and referen
   const chip = page.locator('.msg-media [data-file-chip="inspector-file"]');
   await expect(chip).toBeVisible();
   await expect(page.locator('.bubble .media-preview, .bubble img')).toHaveCount(0);
+  const chat = page.getByTestId('chat-log');
+  const geometry = () => chat.evaluate(el => [el.clientWidth, el.scrollTop]);
+  const before = await geometry();
   await chip.click();
   const preview = page.locator('#file-inspector');
   await expect(preview).toBeVisible();
   await expect(preview).toContainText('sample.png');
+  expect(await geometry()).toEqual(before);
   await expect(preview).toContainText('My laptop');
   await expect(preview).toContainText(PNG.length + ' B');
   await expect(preview.locator('img')).toBeVisible();
@@ -85,6 +89,7 @@ test('chat chips open the existing inspector with metadata, download and referen
   await expect(preview).toBeVisible();
   await preview.getByRole('button', {name: '关闭文件预览'}).click();
   await expect(page.locator('#work-inspector')).toBeVisible();
+  expect(await geometry()).toEqual(before);
 });
 
 test('a mismatched copy receipt cannot confirm a write or silently retry on mobile', async ({page}) => {
@@ -108,6 +113,27 @@ test('a mismatched copy receipt cannot confirm a write or silently retry on mobi
   await page.keyboard.press('Escape');
   await expect(button).toBeFocused();
   expect(copies).toBe(1);
+});
+
+test('source is inert and bounded, unreadable content retains download', async ({page}) => {
+  await seed(page);
+  const svg = '<svg onload="window.previewExecuted=true"><script>alert(1)</script></svg>';
+  for (const [name,body] of [['shape.svg',svg],['notes.py','print("ok")'],['bad.jsonl',Buffer.from([0xff])],
+    ['binary.txt',Buffer.from([65,0,66])],['oversize.log','x'.repeat(256*1024+1)]]) {
+    await page.route('**/api/v1/artifacts/inspector-text', r=>r.fulfill({json:{...textFile,name,path:'/workspace/'+name}}));
+    await page.route('**/api/v1/artifacts/inspector-text?download=1', r=>r.fulfill({body,contentType:'application/octet-stream'}));
+    await page.locator('.msg-media [data-file-chip="inspector-text"]').click();
+    const panel = page.locator('#file-inspector');
+    await expect(panel.locator('a[download]')).toHaveAttribute('download',name);
+    if(name==='shape.svg' || name==='notes.py') await expect(panel.getByTestId('document-preview')).toHaveText(body);
+    else {
+      await expect(panel).toContainText(/下载后查看|下载查看/);
+      await expect(panel.getByTestId('document-preview')).toHaveCount(0);
+    }
+    await expect(panel.locator('svg,iframe,script,object,img')).toHaveCount(0);
+    expect(await page.evaluate(()=>window.previewExecuted)).toBeUndefined();
+    await panel.getByRole('button',{name:'关闭文件预览'}).click();
+  }
 });
 
 test('artifact cards stay compact and text documents are escaped in the inspector', async ({page}) => {
