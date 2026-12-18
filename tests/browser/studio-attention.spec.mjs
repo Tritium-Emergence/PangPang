@@ -143,3 +143,61 @@ test('inbox refuses a routine detail that is no longer pending', async ({page}) 
   await expect(page.locator('#notice')).toContainText('此项状态已变化');
   await expect(page.locator('#work-calendar-detail')).toHaveCount(0);
 });
+
+test('mounted work page refreshes immutable routine snapshots and ignores superseded navigation', async ({page}) => {
+  await page.setViewportSize({width:1280,height:900});
+  let pending = false, generation = 0;
+  const rows = () => (pending ? ['alpha','beta'] : ['beta']).map(id => ({id,instruction:id,approval_state:pending?'pending':'approved'}));
+  await project(page, s => { s.routines = rows(); });
+  const reads = [], snapshots = new Map();
+  let holdAlpha = false, releaseAlpha, alphaHeld;
+  await page.route('**/work-calendar?*', async route => {
+    const q = new URL(route.request().url()).searchParams;
+    let token = q.get('snapshot');
+    if (!token) { token = 'immutable-' + ++generation; snapshots.set(token, rows()); }
+    const items = snapshots.get(token).map(r => ({key:'routine:'+r.id,id:r.id,type:'routine',title:r.instruction,status:r.approval_state==='pending'?'approval':'enabled',routine:r}));
+    const mode = q.get('mode');
+    const item = items.find(r => r.key === q.get('key'));
+    reads.push({mode,token,key:q.get('key')});
+    if (mode === 'detail' && !item) return route.fulfill({status:404,json:{error:'not_found'}});
+    if (mode === 'detail' && item.id === 'alpha' && holdAlpha) {
+      holdAlpha = false;
+      alphaHeld = true;
+      await new Promise(resolve => { releaseAlpha = resolve; });
+    }
+    await route.fulfill({json:{snapshot:token,as_of:100,today:'2026-12-05',complete:true,preview_complete:true,total:0,offset:0,next_offset:null,items:[],item:mode==='detail'?item:undefined,summary:Object.fromEntries(['mine','running','exceptions','unread'].map(k=>[k,{work_count:0,plan_count:0}])),days:{}}});
+  });
+  await login(page);
+  await page.locator('[data-view=work]').click();
+  await expect(page.locator('.wc-asof button')).toBeEnabled();
+  const original = reads.find(r => r.mode === 'calendar').token;
+  pending = true;
+  await page.locator('#refresh').click();
+  await expect(page.locator('[data-routine="alpha"]')).toBeVisible();
+  const writes = [];
+  page.on('request', r => { if(r.method()==='POST') writes.push(r.url()); });
+  await page.locator('[data-routine="alpha"]').click();
+  const detail = page.locator('#work-calendar-detail');
+  await expect(detail.locator('.routine')).toContainText('alpha');
+  expect(reads.filter(r=>r.mode==='detail').at(-1).token).not.toBe(original);
+  await page.keyboard.press('Escape');
+
+  // A -> B -> A must be fenced by request identity, not merely the routine id.
+  holdAlpha = true;
+  await page.locator('[data-routine="alpha"]').click();
+  await expect.poll(()=>alphaHeld).toBe(true);
+  await page.locator('[data-routine="beta"]').click();
+  await expect(detail.locator('.routine')).toContainText('beta');
+  await page.keyboard.press('Escape');
+  await page.locator('[data-routine="alpha"]').click();
+  await expect(detail.locator('.routine')).toContainText('alpha');
+  await page.keyboard.press('Escape');
+  const lateResponse = page.waitForResponse(r => { const q = new URL(r.url()).searchParams; return q.get('mode') === 'detail' && q.get('key') === 'routine:alpha'; });
+  releaseAlpha();
+  await (await lateResponse).finished();
+  await expect.poll(()=>reads.filter(r=>r.mode==='detail').length).toBe(4);
+  await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+  await expect(detail).toHaveCount(0);
+  expect(writes).toEqual([]);
+  await page.unrouteAll({behavior:'ignoreErrors'});
+});

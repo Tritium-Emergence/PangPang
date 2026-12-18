@@ -376,9 +376,11 @@ export function WorkCalendar({ store, routineTarget, onLocated }: {
     focus: string | null;
   } | null>(null);
   const request = useRef(0),
+    settledRequest = useRef(0),
     detailRequest = useRef(0),
     locateRequest = useRef(0),
     focusTarget = useRef<string | null>(null);
+  const routineNavigation = useRef<{ id: string; after: number } | null>(null);
   const dates =
     span === "month"
       ? calendarDays(anchor.slice(0, 7))
@@ -463,7 +465,10 @@ export function WorkCalendar({ store, routineTarget, onLocated }: {
         if (seq === request.current) setError(friendlyError(e));
       })
       .finally(() => {
-        if (seq === request.current) setBusy(false);
+        if (seq === request.current) {
+          settledRequest.current = seq;
+          setBusy(false);
+        }
       });
     return () => {
       request.current++;
@@ -484,6 +489,8 @@ export function WorkCalendar({ store, routineTarget, onLocated }: {
     setDetail(null);
   };
   const reload = () => {
+    request.current++;
+    setBusy(true);
     closeDetail();
     setDetailError("");
     setError("");
@@ -530,13 +537,31 @@ export function WorkCalendar({ store, routineTarget, onLocated }: {
     }
   };
   useEffect(() => {
-    if (!routineTarget || busy || (!data && !error)) return;
-    onLocated();
+    if (!routineTarget) return;
+    // Inbox state can be newer than the immutable page. Keep the target until
+    // a read started for this navigation and its detail lookup have completed.
+    routineNavigation.current = { id: routineTarget, after: request.current };
+    reload();
+    return () => {
+      routineNavigation.current = null;
+      detailRequest.current++;
+    };
+  }, [routineTarget]);
+  useEffect(() => {
+    const navigation = routineNavigation.current;
+    if (!routineTarget || navigation?.id !== routineTarget || busy ||
+        settledRequest.current <= navigation.after || (!data && !error)) return;
     if (error || !store.snapshot?.routines.some(r => r.id === routineTarget && r.approval_state === "pending")) {
+      routineNavigation.current = null;
       store.setNotice(error || t("attention2.changed"));
+      onLocated();
       return;
     }
-    void openDetail("routine:" + routineTarget, routineTarget);
+    void openDetail("routine:" + routineTarget, routineTarget).finally(() => {
+      if (routineNavigation.current !== navigation) return;
+      routineNavigation.current = null;
+      onLocated();
+    });
   }, [routineTarget, data, busy, error]);
   const changePage = async (next: number) => {
     if (!data || busy) return;
