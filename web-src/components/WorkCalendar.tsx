@@ -1465,38 +1465,51 @@ function ReadResults({ row, done }: { row: CalendarRow; done: () => void }) {
   );
 }
 function TaskDetails({ ids, store }: { ids: string[]; store: Store }) {
-  const word = useWords(),
-    [tasks, setTasks] = useState<Task[]>([]),
-    [count, setCount] = useState(10),
-    [error, setError] = useState("");
+  const word = useWords();
+  const [open, setOpen] = useState(false);
+  return (
+    <details onToggle={(event) => setOpen(event.currentTarget.open)}>
+      <summary>
+        {word("执行与协作记录", "Execution records")} ({ids.length})
+      </summary>
+      {open && <TaskPages key={JSON.stringify(ids)} ids={ids} store={store} />}
+    </details>
+  );
+}
+
+function TaskPages({ ids, store }: { ids: string[]; store: Store }) {
+  const word = useWords();
+  const [tasks, setTasks] = useState<Task[]>([]);
+  const [request, setRequest] = useState({start: 0});
+  const [error, setError] = useState("");
   useEffect(() => {
     let live = true;
-    Promise.all(ids.slice(0, count).map((id) => api<Task>("tasks/" + id)))
+    const page = ids.slice(request.start, request.start + 10);
+    if (!page.length) return;
+    setError("");
+    Promise.all(page.map((id) => api<Task>("tasks/" + encodeURIComponent(id))))
       .then((rows) => {
-        if (live) setTasks(rows);
+        if (live) setTasks((old) => [...old, ...rows]);
       })
       .catch((e) => {
         if (live) setError(friendlyError(e));
       });
-    return () => {
-      live = false;
-    };
-  }, [ids.join(","), count]);
+    return () => { live = false; };
+    // The parent keys this component by the ordered IDs.
+  }, [request]);
+  const loading = !error && tasks.length < Math.min(ids.length, request.start + 10);
   return (
-    <details>
-      <summary>
-        {word("执行与协作记录", "Execution records")} ({ids.length})
-      </summary>
+    <>
       {error ? <p role="alert">{error}</p> : null}
       {tasks.map((t) => (
         <TaskPanel key={t.id} t={t} store={store} />
       ))}
-      {ids.length > count ? (
-        <button onClick={() => setCount((n) => n + 10)}>
-          {word("更多执行记录", "More executions")}
+      {ids.length > tasks.length && (
+        <button disabled={loading} onClick={() => setRequest({start: tasks.length})}>
+          {loading ? word("正在读取…", "Loading…") : error ? word("重试", "Retry") : word("更多执行记录", "More executions")}
         </button>
-      ) : null}
-    </details>
+      )}
+    </>
   );
 }
 function RoutineMetadata({

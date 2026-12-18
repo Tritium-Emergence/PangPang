@@ -5,7 +5,7 @@ import type {Bot, Project, Work, Notification} from '../types';
 import type {Store as StoreType} from '../store';
 import {api} from '../api';
 import {orderBots} from '../pure';
-import {PROJECT_STATUS_LABEL_KEY, displayProjectStatus, sidebarProjects} from '../projectStatus';
+import {PROJECT_STATUS_LABEL_KEY, displayProjectStatus, isTerminalProjectStatus, overviewProjects, sidebarProjects} from '../projectStatus';
 import mark from '../mark.png';
 import {ExecutionOptions, executionDefaults} from './ExecutionOptions';
 
@@ -58,6 +58,7 @@ export function Sidebar({store, pane, setPane, navOpen, onClose}: {
   ];
 
   const railProjects = sidebarProjects(snap.projects || []);
+  const archived = overviewProjects(snap.projects || []).filter(p => isTerminalProjectStatus(displayProjectStatus(p)));
   const rail = useRef<HTMLElement>(null);
   useEffect(() => {
     const narrow = window.matchMedia('(max-width: 639px)');
@@ -121,14 +122,14 @@ export function Sidebar({store, pane, setPane, navOpen, onClose}: {
             <button id="new-project" className="text-xs text-brand" title={t('workpane.newProject')} onClick={() => setCreating(true)}>＋</button>
           </div>
           <div id="projects-grid" className="grid gap-2 px-3 pb-3">
-            {railProjects.length === 0 ? <div className="panel rounded-xl border border-line bg-surface p-3 text-xs text-muted">{t('workpane.noProjects')}</div>: null}
+            {railProjects.length === 0 && archived.length === 0 ? <div className="panel rounded-xl border border-line bg-surface p-3 text-xs text-muted">{t('workpane.noProjects')}</div>: null}
             {railProjects.map((p) => (
               <div key={p.id} className={p.id === store.selectedProjectId
                 ? 'panel rounded-xl border border-line bg-surface p-3' : 'panel rounded-xl border border-line bg-raised p-3 hover:bg-surface'}>
                 <button type="button" role="button" className="block w-full text-left" onClick={() => openRoom(p.id)}
                   aria-current={p.id === store.selectedProjectId ? 'true' : undefined}>
                 <span className="flex items-start justify-between gap-2">
-                  <span className="font-medium">{p.title}</span>
+                  <span className="min-w-0 line-clamp-2 break-words font-medium" title={p.title}>{p.title}</span>
                   <span className="shrink-0 rounded-full border border-line px-2 text-xs text-muted" data-project-status={displayProjectStatus(p)}>{t(PROJECT_STATUS_LABEL_KEY[displayProjectStatus(p)])}</span>
                 </span>
                 <span className="block text-xs text-muted">{botName(p.owner_bot_id)} · {t('workpane.projectWorkCount', {n: projectWork.get(p.id)?.length || 0})}</span>
@@ -152,6 +153,14 @@ export function Sidebar({store, pane, setPane, navOpen, onClose}: {
                 }}>{t('workpane.dreamRollback')}</button> : null}
               </div>
             ))}
+            {archived.length > 0 && <details id="past-projects">
+              <summary className="cursor-pointer py-2 text-sm text-muted">{t('workpane.pastProjects')} ({archived.length})</summary>
+              {archived.map(p => <button key={p.id} type="button" className="flex w-full items-start justify-between gap-2 py-2 text-left"
+                onClick={() => openRoom(p.id)} aria-current={p.id === store.selectedProjectId ? 'true' : undefined}>
+                <span className="min-w-0 line-clamp-2 break-words text-sm" title={p.title}>{p.title}</span>
+                <span className="shrink-0 text-xs text-muted">{t(PROJECT_STATUS_LABEL_KEY[displayProjectStatus(p)])}</span>
+              </button>)}
+            </details>}
           </div>
         </div>
         <div className="flex items-center justify-between border-t border-line px-5 py-3 text-xs text-muted">

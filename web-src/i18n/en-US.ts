@@ -128,6 +128,7 @@ export default {
   },
 
   workpane: {
+    pastProjects: 'Completed and archived',
     artifactTooLarge: '{{name}} was not collected. Its size of {{size}} bytes exceeds the 8 MiB limit.',
     snapshotFailed: 'A file could not be archived and was excluded from delivered attachments.',
     reviewAction: 'Review details', confirmAction: 'Confirm submission', submittingAction: 'Submitting…', editAction: 'Edit details',

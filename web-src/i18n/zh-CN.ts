@@ -123,6 +123,7 @@ export default {
     dream_rollback_conflict: '当前记忆已经变了，这次没有回退。',
   },
   workpane: {
+    pastProjects: '已完成和已归档',
     artifactTooLarge: '{{name}} 未收集，大小为 {{size}} 字节，超过单文件上限 8 MiB。',
     snapshotFailed: '有文件未能保存快照，未作为交付附件。',
     reviewAction: '核对信息', confirmAction: '确认提交', submittingAction: '提交中…', editAction: '返回修改',
