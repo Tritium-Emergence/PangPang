@@ -41,6 +41,7 @@ export default {
   work: {phase: {new: 'Just started', delivered: 'Delivered'}, checkpoint: {phase: 'Current phase', summary: 'Progress', completed: 'Completed', next_actions: 'Next', blocked_on: 'Waiting / Blocked'}},
   format: {sizeUnknown: 'Size unknown', empty: '—', daily: 'Daily at {{time}}', weekly: 'Weekly {{weekdays}} {{time}}', interval: 'Every {{minutes}} min', oneShot: 'Once · {{at}}', noTimezone: 'No timezone'},
   errors: {
+    invalid_new_work: 'Choose either a new work item or a continuation in a private chat.',
     turn_budget: 'This turn reached its limit. Check progress before continuing.',
     work_calendar_expired: 'This work snapshot expired. Choose Reload to read current records.',
     routine_time_in_past: 'The scheduled time has passed. Choose a future time.',
@@ -528,6 +529,7 @@ export default {
   },
 
   composer: {
+    newWork: 'Start a new work item with this message',
 
     uploadingWait: 'Files are still uploading. Please wait before sending.', routeFallback: 'Routing is temporarily degraded; continuing on the existing Work.',
 

@@ -72,3 +72,14 @@ test('clearPending retires the key so the next same-intent send mints fresh', as
   const k2 = await sendKeyFor('bot-main', intent, store, webcrypto.subtle, uuid);
   assert.notEqual(k2, k1, 'after clear, a confirmed send does not reuse the old key');
 });
+
+test('explicit new work has its own retry identity without changing old default keys', async () => {
+  const store = kv();
+  const send = newWork => sendKeyFor('bot-main', {text:'same',refs:[],continueWorkId:null,newWork}, store, webcrypto.subtle, uuid);
+  const automatic = await send(undefined);
+  assert.equal(await send(false),automatic);
+  const fresh = await send(true);
+  assert.notEqual(fresh,automatic);
+  assert.equal(await send(true),fresh);
+  assert.notEqual(await send(false),fresh);
+});

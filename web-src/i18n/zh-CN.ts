@@ -41,6 +41,7 @@ export default {
   work: {phase: {new: '刚开始', delivered: '已交付'}, checkpoint: {phase: '当前阶段', summary: '进展摘要', completed: '已完成', next_actions: '下一步', blocked_on: '等待 / 阻塞'}},
   format: {sizeUnknown: '大小未知', empty: '—', daily: '每天 {{time}}', weekly: '每周 {{weekdays}} {{time}}', interval: '每 {{minutes}} 分钟', oneShot: '一次 · {{at}}', noTimezone: '时区未登记'},
   errors: {
+    invalid_new_work: '新开工作仅用于私聊，不能同时续接或纠正归属。',
     turn_budget: '本轮已达到执行上限。请检查进度再决定是否继续。',
     work_calendar_expired: '这份工作记录已过期，请点击「重新读取」获取最新记录。',
     routine_time_in_past: '预约时间已过去，请选择未来的执行时间。',
@@ -394,6 +395,7 @@ export default {
     stopWork: '停止此工作', operationFailed: '操作失败',
   },
   composer: {
+    newWork: '本条消息新开工作',
     uploadingWait: '文件还在上传，请稍候再发送。', routeFallback: '路由服务暂时降级，当前按现有 Work 连续处理。',
     workSwitched: '已切换到新的 Work 上下文。', sendFailed: '发送失败', noServer: '还没有连接主服务器',
     modelImageTooLarge: '已上传 {{size}} 字节，超过模型图片读取上限 5 MiB。仍可作为附件发送。',
