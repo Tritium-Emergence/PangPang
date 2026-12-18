@@ -20,6 +20,7 @@ from unittest.mock import patch
 
 from test_bot_runtime import config
 from pangpang import consent, runner
+from pangpang.host_limits import TIMEOUT_MIN
 from pangpang.connector import Connector, policy_digest
 from pangpang.execution import Execution
 from pangpang.runtime import Runtime
@@ -746,7 +747,11 @@ class ProcessGroupRuntimeTests(unittest.TestCase):
                     break
                 time.sleep(.03)
             self.app.cancel(task["id"])
-        deadline = time.monotonic() + 30
+        # An invalid installation timeout would silently select the default.
+        if timeout_s is not None:
+            self.assertEqual(task["timeout_s"], timeout_s)
+        wait_s = timeout_s + runner.CANCEL_TERM_WAIT_S + 10 if timeout_s is not None else 30
+        deadline = time.monotonic() + wait_s
         while time.monotonic() < deadline:
             self.app.task_step()
             task = self.app.store.get("task", task["id"])
@@ -948,7 +953,7 @@ class ProcessGroupRuntimeTests(unittest.TestCase):
 
     def test_timeout_ignoring_sigterm_is_force_killed(self):
         code = "import signal,time;signal.signal(signal.SIGTERM,signal.SIG_IGN);time.sleep(60)"
-        task, receipt = self.run_task(code, timeout_s=1)
+        task, receipt = self.run_task(code, timeout_s=TIMEOUT_MIN)
         self.assertEqual(task["status"], "failed", task)
         self.assertTrue(receipt["timed_out"])
         self.assertEqual(receipt["termination_evidence"], "pgroup-empty")

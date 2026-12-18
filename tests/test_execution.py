@@ -10,6 +10,7 @@ from test_bot_runtime import config
 from pangpang.execution import task_interjection_tier
 from pangpang.service import Service, supervision_ok, STRONG_SUPERVISION, L0_COOPERATIVE_SUPERVISION
 from pangpang.runtime import Runtime
+from pangpang import runner
 from pangpang.store import Fault
 
 
@@ -36,10 +37,13 @@ class ExecutionTests(unittest.TestCase):
         self.assertTrue((directory/'started.json').exists())
         self.app.cancel(task['id'])
         self.assertEqual(self.app.store.get('task',task['id'])['status'],'cancel_requested')
-        for _ in range(100):
+        # Allow the runner's SIGINT and SIGTERM grace periods plus receipt I/O.
+        deadline = time.monotonic() + runner.CANCEL_GRACE_S + runner.CANCEL_TERM_WAIT_S + 5
+        while time.monotonic() < deadline:
             self.app.task_step()
             task=self.app.store.get('task',task['id'])
             if task['status']=='cancelled':break
+            self.assertEqual(task['status'], 'cancel_requested', task)
             time.sleep(.05)
         self.assertEqual(task['status'],'cancelled',task)
         self.assertTrue(task['receipt']['process_tree_confirmed'])
