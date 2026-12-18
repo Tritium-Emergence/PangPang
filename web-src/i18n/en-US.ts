@@ -176,6 +176,11 @@ export default {
 
     viewDetail: 'View details', openBot: 'Open bot', continueWork: 'Continue this work',
 
+    tabList: 'Now', tabCalendar: 'Calendar', tabHistory: 'Full history',
+    listEmpty: 'No pending work, active work, or recent deliverables.',
+    listIncompleteEmpty: 'Nothing in the current snapshot window. Older records may still exist, so this is not all clear.',
+    listIncomplete: 'This snapshot window does not include every record.',
+    listMore: 'Show more', listContinue: 'Continue loading',
     executionTasks: 'Tasks', noUnknownTasks: 'No unknown executions awaiting review.', statusUnknown: 'Unknown status',
 
     unknownTaskNote: 'Unclear whether it ran; will not auto-retry.',
@@ -425,6 +430,14 @@ export default {
     registerScope: 'Registering {{adapter}} uses the default working directory on “{{host}}” and the executor’s existing credential mode. The version above is the last one the device reported; this click does not check that it still matches, and it does not prove the program is logged in. It does not authorize task runs. Not clicking does not register it.',
     registerStarted: 'Registration submitted. It appears in the executor list after the device reports back. It still cannot run tasks until you approve the first run.',
     registerAlready: 'This executor is already registered.',
+    scanLocal: 'Scan this computer',
+    scanLocalHint: 'Looks up built-in commands on this computer. Nothing is run, trusted, or registered until you submit it and approve the card.',
+    hashVerified: 'Pinned hash matched',
+    hashUnverified: 'No hash pin; hash was not checked',
+    binaryChanged: 'The resolved program changed',
+    scanRejected: 'Not registerable: {{reason}}',
+    scanStage: 'Submit for approval',
+    scanStaged: 'Submitted. Approve the card before this command is registered.',
     registerWorking: 'Registering on this computer',
 
     pairDialogDesc: 'Start the connector on that computer and fill in the cloud URL, allowed working directories, and the pairing code below.',

@@ -334,6 +334,8 @@ export function HostsView({store, upgrades}: {store: Store; upgrades: ReturnType
   const [savingLevel, setSavingLevel] = useState<string | null>(null);
   const [pairCode, setPairCode] = useState<string | null>(null);
   const [showSettings, setShowSettings] = useState(false);
+  const [scans, setScans] = useState<Record<string, {candidates?: Record<string, unknown>[]}>>({});
+  const [scanBusy, setScanBusy] = useState<string | null>(null);
   const {busy, setBusy, step, setStep} = upgrades;
   const candidates = (snap.hosts || []).filter((host) =>
     deviceUpgradeEligible(host, snap.devices.find((device) => device.id === host.id), cloud.commit));
@@ -628,6 +630,40 @@ export function HostsView({store, upgrades}: {store: Store; upgrades: ReturnType
 );
                 }): <p className="text-sm text-muted">{t('hosts.noExecutors')}</p>}
               </div>
+              {h.transport === 'local' ? (
+                <div className="mt-2" data-testid="local-builtin-scan">
+                  <button type="button" data-testid="scan-local-builtins" className="text-xs text-brand disabled:opacity-50" disabled={scanBusy === h.id} onClick={async () => {
+                    setScanBusy(h.id);
+                    try {
+                      const result = await api<{candidates?: Record<string, unknown>[]}>('setup/local-builtins/scan', {});
+                      setScans((prev) => ({...prev, [h.id]: result}));
+                    } catch (err: unknown) { store.setNotice(friendlyError(err)); }
+                    finally { setScanBusy(null); }
+                  }}>{t('hosts.scanLocal')}</button>
+                  <p className="text-xs text-muted">{t('hosts.scanLocalHint')}</p>
+                  {(scans[h.id]?.candidates || []).filter((row) => !row.registered || row.binary_changed || row.rejected).map((row) => (
+                    <div key={String(row.adapter)} className="panel mt-1 rounded-lg border border-dashed border-line p-3" data-builtin={String(row.adapter)}>
+                      <h4 className="text-sm font-medium">{String(row.adapter)}</h4>
+                      <p className="break-all text-xs text-muted">{String(row.binary || '')}</p>
+                      <p className="break-all text-xs text-muted">{Array.isArray(row.argv) ? row.argv.join(' ') : ''}</p>
+                      <p className="break-all text-xs text-muted">{Array.isArray(row.allowed_roots) ? row.allowed_roots.join(', ') : ''}</p>
+                      <p className="text-xs text-muted">{row.hash_verified ? t('hosts.hashVerified') : t('hosts.hashUnverified')}</p>
+                      {row.binary_changed ? <p className="text-xs text-warn">{t('hosts.binaryChanged')}</p> : null}
+                      {row.rejected ? <p className="text-xs text-warn">{t('hosts.scanRejected', {reason: String(row.rejected)})}</p> : (
+                        <button type="button" className="mt-1 text-xs text-brand" data-testid={'stage-builtin-' + String(row.adapter)} disabled={scanBusy != null} onClick={async () => {
+                          setScanBusy(h.id + ':' + String(row.adapter));
+                          try {
+                            await api('setup/local-builtins/stage', {adapter: row.adapter});
+                            store.setNotice(t('hosts.scanStaged'));
+                            await store.refresh();
+                          } catch (err: unknown) { store.setNotice(friendlyError(err)); }
+                          finally { setScanBusy(null); }
+                        }}>{t('hosts.scanStage')}</button>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              ) : null}
               {unregistered.length ? (
                 <div className="mt-2">
                   <p className="text-xs font-medium text-muted">{t('hosts.unregisteredExecutors')}</p>

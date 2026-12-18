@@ -35,6 +35,11 @@ export interface AttentionSummary {
   complete: boolean;
 }
 
+export interface WorkWindow {
+  limit: number;
+  truncated: boolean;
+}
+
 export interface Bot {
   id: string;
   name: string;
@@ -295,6 +300,7 @@ export interface Snapshot {
   notifications: Notification[];
   exchanges: Exchange[];
   attention_summary: AttentionSummary; // server projection — read verbatim
+  work_window?: WorkWindow; // newest work page; truncated means older rows exist or may exist
   cloud_build?: InstallBuild;
   devices: Device[];
   hosts: Host[];

@@ -169,6 +169,8 @@ test('mounted work page refreshes immutable routine snapshots and ignores supers
   });
   await login(page);
   await page.locator('[data-view=work]').click();
+  await expect(page.locator('#work-calendar')).toHaveCount(0);
+  await page.locator('[data-work-tab=calendar]').click();
   await expect(page.locator('.wc-asof button')).toBeEnabled();
   const original = reads.find(r => r.mode === 'calendar').token;
   pending = true;

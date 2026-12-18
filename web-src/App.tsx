@@ -9,7 +9,7 @@ import {Sidebar} from './components/Sidebar';
 import type {AttentionTarget, Goto} from './components/AttentionBar';
 import {Chat} from './components/Chat';
 import {Composer} from './components/Composer';
-import {Inspector} from './components/Inspector';
+import {Inspector, NarrowWorkStop} from './components/Inspector';
 import {WorkPane} from './components/WorkPane';
 import {HostsView, useUpgradeState} from './components/HostsView';
 import {SetupPanel, StatusStrip} from './components/Setup';
@@ -151,6 +151,7 @@ export function App() {
             <RecoveryBoundary key={project ? 'room:' + project.id : 'chat:' + paneBot.id} refresh={store.refresh}>
               <Chat store={store} botId={paneBot.id} />
             </RecoveryBoundary>
+            <NarrowWorkStop key={project ? 'room-stop:' + project.id : 'stop:' + paneBot.id} store={store} botId={paneBot.id} />
             <Composer key={project ? 'room-composer:' + project.id : 'composer:' + paneBot.id} store={store} botId={paneBot.id} />
           </>
 ): pane === 'work' ? (

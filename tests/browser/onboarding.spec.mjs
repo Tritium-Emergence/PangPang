@@ -66,8 +66,10 @@ test('first setup, real Pi bot creation, device configuration and sealed credent
 
   await page.locator('[data-view="work"]').click();
   await expect(page.locator('#projects-grid')).toBeVisible();
-  await expect(page.locator('#work-calendar')).toBeVisible();
+  await expect(page.locator('#work-calendar')).toHaveCount(0);
   await expect(page.locator('#recovery')).toBeAttached();
+  await page.locator('[data-work-tab="calendar"]').click();
+  await expect(page.locator('#work-calendar')).toBeVisible();
   await page.getByRole('button',{name:'按工作',exact:true}).click();
   await page.getByLabel('工作类型',{exact:true}).selectOption('routine');
   await expect(page.locator('#work-grid')).toContainText('没有此类事项');

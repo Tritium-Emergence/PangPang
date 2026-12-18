@@ -778,6 +778,186 @@ class Onboarding:
                   "work_id": None, "origin": "operator", "proposal": proposal, "status": status})
         return {"request_id": req["id"], "status": req["status"], "yielded": True}
 
+    def _builtin_names(self):
+        from .adapters_file import is_merged
+        return [(name, cat) for name, cat in ADAPTER_CATALOG.items() if not is_merged(name)]
+
+    def _resolve_catalog_binary(self, cat):
+        """Real path of one catalog binary. Does not execute it.
+
+        A pinned row must match its digest. A row with no pin is not hashed
+        and is not reported as hash-verified.
+        """
+        name = (cat or {}).get("binary")
+        if not isinstance(name, str) or not name or "\x00" in name:
+            return None
+        expanded = os.path.expanduser(name)
+        if not expanded or "\x00" in expanded:
+            return None
+        if os.path.isabs(expanded):
+            found = expanded if os.access(expanded, os.X_OK) else None
+        else:
+            found = shutil.which(expanded)
+        if not found or not binary_matches_pin(cat, found):
+            return None
+        try:
+            return os.path.realpath(found)
+        except OSError:
+            return None
+
+    def _local_transport_host(self):
+        rows = [h for h in self.s.execution.hosts.values() if h.get("transport") == "local"]
+        return rows[0] if rows else None
+
+    def _workspace_rejection(self, host, cwd):
+        roots = [r for r in (host.get("allowed_roots") or []) if isinstance(r, str) and r.strip()]
+        from . import runner
+        try:
+            runner.check_control_separation(roots, [self.s.data])
+        except ValueError:
+            return "workspace_overlaps_control_plane"
+        if not cwd:
+            return None if roots else "cwd_outside_allowed_roots"
+        try:
+            runner.checked(str(cwd), roots)
+        except (ValueError, OSError):
+            return "cwd_outside_allowed_roots"
+        return None
+
+    def _registered_builtin(self, host_id, adapter):
+        rows = [i for i in self.s.execution.installations.values()
+                if i.get("host_id") == host_id and i.get("adapter") == adapter and i.get("argv")]
+        return sorted(rows, key=lambda i: i["id"])[0] if rows else None
+
+    def _same_catalog_program(self, cat, argv, resolved):
+        argv0 = argv[0] if isinstance(argv, list) and argv else None
+        if not isinstance(argv0, str) or not argv0:
+            return False
+        try:
+            registered_real = os.path.realpath(argv0)
+        except OSError:
+            registered_real = None
+        if resolved and registered_real == resolved:
+            return True
+        catalog_argv = list((cat or {}).get("argv") or [])
+        if isinstance(argv, list) and list(argv[1:]) == catalog_argv:
+            return True
+        stem = os.path.splitext(os.path.basename(argv0))[0].lower()
+        catalog = os.path.splitext(os.path.basename(str((cat or {}).get("binary") or "")))[0].lower()
+        return bool(stem and stem == catalog)
+
+    def _builtin_candidate(self, host, adapter, cat, cwd=None):
+        inst = self._registered_builtin(host["id"], adapter)
+        resolved = self._resolve_catalog_binary(cat)
+        argv0 = (inst.get("argv") or [None])[0] if inst else None
+        same = self._same_catalog_program(cat, inst.get("argv"), resolved) if inst else False
+        if inst and not same and not resolved:
+            return None
+        if not inst and not resolved:
+            return None
+        try:
+            registered_real = os.path.realpath(argv0) if isinstance(argv0, str) and argv0 else None
+        except OSError:
+            registered_real = None
+        changed = bool(inst and same and registered_real != resolved)
+        roots = [r for r in (host.get("allowed_roots") or []) if isinstance(r, str) and r.strip()]
+        chosen = cwd if cwd is not None else ((inst or {}).get("cwd") or (roots[0] if roots else ""))
+        shown = resolved if (not inst or same or changed) else None
+        if inst and not same:
+            shown = registered_real or (argv0 if isinstance(argv0, str) else None)
+        argv = [shown, *list(cat.get("argv") or [])] if shown and not (inst and not same) else list((inst or {}).get("argv") or [])
+        if shown and (not inst or same):
+            argv = [shown, *list(cat.get("argv") or [])]
+        pinned = bool(cat.get("pinned"))
+        return {
+            "adapter": adapter,
+            "binary": shown,
+            "argv": argv,
+            "cwd": chosen,
+            "allowed_roots": roots,
+            "pinned": pinned,
+            "hash_verified": bool(pinned and resolved and (not inst or same)),
+            "registered": bool(inst),
+            "installation_id": None if inst is None else inst.get("id"),
+            "binary_changed": changed,
+            "registered_binary": argv0 if isinstance(argv0, str) else None,
+            "custom_argv": bool(inst and not same),
+            "rejected": self._workspace_rejection(host, chosen),
+        }
+
+    def scan_local_builtins(self, cwd=None):
+        """Read-only catalog scan of built-in CLIs on the local host.
+
+        Lists resolved paths, catalog arguments, and workspace boundaries.
+        Does not execute a binary, write config, trust a command, or claim a
+        hash check when the catalog row has no pin.
+        """
+        host = self._local_transport_host()
+        if self.s.control_only:
+            return {"control_only": True, "host_id": None if host is None else host.get("id"), "candidates": []}
+        if host is None:
+            return {"control_only": False, "host_id": None, "candidates": []}
+        candidates = []
+        for adapter, cat in self._builtin_names():
+            row = self._builtin_candidate(host, adapter, cat, cwd=cwd)
+            if row:
+                candidates.append(row)
+        return {"control_only": False, "host_id": host["id"], "candidates": candidates}
+
+    def _pending_builtin(self, host_id, adapter):
+        for req in self.store.find("setup_request", host_id=host_id, status="needs_approval", limit=200):
+            proposal = req.get("proposal") or {}
+            if (proposal.get("catalog_discovery") and proposal.get("action") == "executor_config"
+                    and proposal.get("adapter") == adapter and not _click_expired(req)):
+                return req
+        return None
+
+    def stage_local_builtin(self, adapter, cwd=None):
+        """Stage one scanned built-in for operator approval. Does not register it."""
+        if not isinstance(adapter, str) or "\x00" in adapter:
+            raise Fault("unknown_adapter")
+        from .adapters_file import is_merged
+        if is_merged(adapter) or adapter not in ADAPTER_CATALOG:
+            raise Fault("unknown_adapter")
+        if self.s.control_only:
+            raise Fault("control_only_no_local_executor")
+        host = self._local_transport_host()
+        if host is None:
+            raise Fault("host_not_found", 404)
+        row = self._builtin_candidate(host, adapter, ADAPTER_CATALOG[adapter], cwd=cwd)
+        if not row or not row.get("binary"):
+            stored = ADAPTER_CATALOG[adapter].get("binary")
+            label = stored if isinstance(stored, str) and stored and "\x00" not in stored else adapter
+            raise Fault("cli_not_installed", advice="executable %s is not installed on PATH" % str(label)[:200])
+        if row.get("rejected"):
+            raise Fault(row["rejected"], 400)
+        if row.get("custom_argv") or (row.get("registered") and not row.get("binary_changed")):
+            return {"installation_id": row["installation_id"], "unchanged": True, "status": "already_registered"}
+        pending = self._pending_builtin(host["id"], adapter)
+        if pending:
+            return {"request_id": pending["id"], "status": pending["status"], "unchanged": True}
+        inst = self._registered_builtin(host["id"], adapter) if row.get("binary_changed") else None
+        draft = {}
+        if cwd is not None:
+            draft["cwd"] = cwd
+        proposal = {
+            "action": "executor_config",
+            "installation_id": None if inst is None else inst["id"],
+            "adapter": adapter,
+            "draft": draft,
+            "base_revision": self.s.config_revision,
+            "auth": "existing",
+            "endpoint": "",
+            "endpoint_source": "operator",
+            "catalog_discovery": True,
+        }
+        if inst is not None:
+            proposal["refresh_argv"] = True
+        req = self.store.put("setup_request", {
+            "id": uid("setup"), "host_id": host["id"], "bot_id": None, "work_id": None,
+            "origin": "operator", "proposal": proposal, "status": "needs_approval"})
+        return {"request_id": req["id"], "status": req["status"], "yielded": True}
+
     def stage_executor(self, bot_id, work_id, inst, host, staged, raw):
         """One setup_request for execution changes. The installation is not written."""
         host_id = inst["host_id"] if inst else raw.get("host_id")
@@ -918,6 +1098,8 @@ class Onboarding:
             binary = sibling["argv"][0]
         else:
             binary = self._resolved_custom_binary(adapter)
+            if not binary and proposal.get("catalog_discovery"):
+                binary = self._resolve_catalog_binary(ADAPTER_CATALOG.get(adapter) or {})
             if not binary:
                 stored = (ADAPTER_CATALOG.get(adapter) or {}).get("binary")
                 label = stored if isinstance(stored, str) and stored and "\x00" not in stored else (adapter or "unknown")
@@ -1056,6 +1238,16 @@ class Onboarding:
         fields = {k: draft[k] for k in ("cwd", "extra_argv", "enabled", "max_concurrency", "timeout_s") if k in draft}
         prepared = self.s.prepare_installation_config(iid, fields) if fields else None
         updated = dict(prepared["updated"] if prepared else inst)
+        if proposal.get("refresh_argv"):
+            if not proposal.get("catalog_discovery"):
+                raise Fault("invalid_setup_approval", 400)
+            cat = ADAPTER_CATALOG.get(updated.get("adapter")) or {}
+            binary = self._resolve_catalog_binary(cat)
+            if not binary:
+                stored = cat.get("binary")
+                label = stored if isinstance(stored, str) and stored and "\x00" not in stored else (updated.get("adapter") or "unknown")
+                raise Fault("cli_not_installed", advice="executable %s is not installed on PATH" % str(label)[:200])
+            updated["argv"] = [binary, *list(cat.get("argv") or [])]
         if "env" in draft:
             validate_profile_env(draft["env"])
             if draft["env"]:

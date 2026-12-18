@@ -35,7 +35,14 @@ export async function gotoWork(page) {
   }
 }
 
+export async function showWorkCalendar(page) {
+  const tab = page.locator('[data-work-tab="calendar"]');
+  if (await tab.count() && (await tab.getAttribute('aria-pressed')) !== 'true') await tab.click();
+  await expect(page.locator('#work-calendar')).toBeVisible();
+}
+
 export async function openCalendarDetail(page, goal, type='work') {
+  await showWorkCalendar(page);
   await page.getByRole('button', {name:'按工作',exact:true}).click();
   await page.getByLabel('工作类型',{exact:true}).selectOption(type);
   const list=page.locator('#work-grid');

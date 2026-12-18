@@ -209,6 +209,7 @@ test('lists hide probe commands and checkpoints, proposal details precede approv
   let revision = {};
   await seed(page, () => revision);
   await gotoWork(page);
+  await page.locator('[data-work-tab="calendar"]').click();
   await expect(page.locator('#work-calendar')).not.toContainText('https://private.test');
   await expect(page.locator('#work-calendar')).not.toContainText('DETAIL END');
   await openWorkDetail(page,'Compact work');
@@ -279,6 +280,7 @@ test('collapsed sections read nothing, then each page requests only the next ten
   expect(ids).toHaveLength(21);
   expect(new Set(ids).size).toBe(21);
   await page.keyboard.press('Escape');
+  await page.locator('[data-work-tab="history"]').click();
   await page.locator('.work-secondary > summary').filter({hasText:'交付与文件'}).click();
   await expect(page.locator('#artifacts .artifact-card')).toHaveCount(1);
   expect(artifactReads).toBe(1);
@@ -302,4 +304,39 @@ test('past projects are discoverable without changing their status or hiding the
   await expect(archive.locator('button')).toHaveCount(2);
   expect(await rail.evaluate(el=>el.scrollWidth<=el.clientWidth+1)).toBeTruthy();
   expect(writes).toBe(0);
+});
+
+test('mov and m4a download, and pdf follows the browser viewer', async ({page}) => {
+  const arts = [
+    {id: 'clip-mov', name: 'clip.mov', path: '/workspace/clip.mov', size: 80},
+    {id: 'voice-m4a', name: 'voice.m4a', path: '/workspace/voice.m4a', size: 80},
+    {id: 'notes-pdf', name: 'notes.pdf', path: '/workspace/notes.pdf', size: 80},
+  ];
+  await project(page, (s) => { s.artifacts = arts; s.tasks = []; }, [{
+    id: 'media-msg', created: 1, bot_id: 'bot-main', from: 'user', kind: 'user', content: '媒体',
+    artifact_refs: arts.map((row) => row.id),
+  }]);
+  await routeArtifacts(page, arts);
+  await page.route('**/api/v1/artifacts/*?download=1', (route) => route.fulfill({
+    contentType: 'application/octet-stream', body: '%PDF-1.4',
+  }));
+  await login(page);
+  const preview = page.locator('#file-inspector');
+  for (const row of arts.slice(0, 2)) {
+    await page.locator('.msg-media [data-file-chip="' + row.id + '"]').click();
+    await expect(preview.locator('video,audio')).toHaveCount(0);
+    await expect(preview).toContainText('请下载查看');
+    await expect(preview.locator('a[download]')).toHaveAttribute('download', row.name);
+    await preview.getByRole('button', {name: '关闭文件预览'}).click();
+  }
+  const pdfEnabled = await page.evaluate(() => navigator.pdfViewerEnabled === true);
+  await page.locator('.msg-media [data-file-chip="notes-pdf"]').click();
+  if (pdfEnabled) {
+    await expect(preview.locator('object.media-pdf')).toBeVisible();
+    await expect(preview.locator('object.media-pdf')).toHaveAttribute('type', 'application/pdf');
+  } else {
+    await expect(preview.locator('object,iframe,video,audio')).toHaveCount(0);
+    await expect(preview).toContainText('请下载查看');
+  }
+  await expect(preview.locator('a[download]')).toHaveAttribute('download', 'notes.pdf');
 });

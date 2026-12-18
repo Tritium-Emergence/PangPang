@@ -1,6 +1,15 @@
 import type {Exchange, Snapshot, Task, Turn} from './types';
 
 const TERMINAL = ['delivered', 'failed', 'cancelled', 'linked'];
+const WORK_STOP_TERMINAL = ['delivered', 'failed', 'cancelled', 'linked', 'archived'];
+
+// One stop predicate for the desktop inspector and the narrow chat control.
+// "Stopping" is the work's own cancel_requested. A terminal work is not stoppable.
+export function workStopState(work?: {status?: string; cancel_requested?: boolean} | null): {stopping: boolean; stoppable: boolean} {
+  const isTerminal = !!work && WORK_STOP_TERMINAL.includes(work.status || '');
+  const stopping = !!work?.cancel_requested && !isTerminal;
+  return {stopping, stoppable: !!work && !isTerminal && !stopping};
+}
 const TURN_ACTIVE = ['queued', 'running', 'starting'];
 const TASK_ACTIVE = ['queued', 'running', 'starting', 'cancel_requested'];
 

@@ -648,6 +648,14 @@ class Store:
                 raise Fault("not_found", 404)
             return json.loads(row[0])
 
+    def object_created(self, kind, key):
+        """SQL insertion time for one row. Keyset pages order by this, not JSON created."""
+        with self.lock:
+            row = self.db.execute("SELECT created FROM objects WHERE kind=? AND id=?", (kind, key)).fetchone()
+        if not row:
+            raise Fault("not_found", 404)
+        return row[0]
+
     @staticmethod
     def _projection(kind, omit):
         omit = tuple(omit or ())

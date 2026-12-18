@@ -1,7 +1,7 @@
 import type {Store} from '../store';
 import type {AttentionState, Task} from '../types';
 import {useTranslation} from 'react-i18next';
-import {conversationActivity, inspectorWorkId} from '../scope';
+import {conversationActivity, inspectorWorkId, workStopState} from '../scope';
 import {api} from '../api';
 import {RunPreview} from './RunPreview';
 import {ApprovalButtons} from './ApprovalButtons';
@@ -21,6 +21,39 @@ const ATTN_TONE: Record<AttentionState, string> = {
   needs_attention: 'text-warn', blocked: 'text-warn', working: 'text-brand',
   done_unread: 'text-good', settled: 'text-muted', unknown: 'text-muted',
 };
+
+// The only stop control. Desktop inspector and the narrow chat bar both render it.
+export function WorkStopControl({work, store}: {work: {id: string; status?: string; cancel_requested?: boolean}; store: Store}) {
+  const {t} = useTranslation();
+  const {stopping, stoppable} = workStopState(work);
+  if (!stopping && !stoppable) return null;
+  const act = async () => {
+    try { await api(`work/${work.id}/cancel`, {}); store.setNotice(null); await store.refresh(); }
+    catch (e: unknown) { store.setNotice(friendlyError(e)); }
+  };
+  return stopping
+    ? <p className="mt-2 text-xs text-warn">{t('inspector.cancelling')}</p>
+    : <button className="mt-2 rounded-lg border border-line px-3 py-1 text-xs" onClick={() => void act()}>{t('inspector.stopWork')}</button>;
+}
+
+// In-place stop for the current work when the inspector column is not shown.
+// Active and blocked are the server attention values; stoppability stays workStopState.
+export function NarrowWorkStop({store, botId}: {store: Store; botId: string}) {
+  const snap = store.snapshot!;
+  const project = store.selectedProjectId
+    ? (snap.projects || []).find((item) => item.id === store.selectedProjectId)
+    : undefined;
+  const curId = inspectorWorkId(project, store.continueTarget?.id, botId, store.messages);
+  const current = (snap.work || []).find((w) => w.id === curId);
+  if (!current || (current.attention !== 'working' && current.attention !== 'blocked')) return null;
+  if (!workStopState(current).stopping && !workStopState(current).stoppable) return null;
+  return (
+    <div data-testid="chat-stop-work" data-work={current.id} className="lg:hidden flex min-w-0 items-center gap-2 border-t border-line bg-raised px-3 py-2">
+      <p className="min-w-0 flex-1 truncate text-xs">{current.goal || current.id}</p>
+      <WorkStopControl key={current.id} work={current} store={store} />
+    </div>
+  );
+}
 
 export function Inspector({store, botId, goto}: {store: Store; botId?: string; goto: Goto}) {
   const {t} = useTranslation();
@@ -48,12 +81,9 @@ export function Inspector({store, botId, goto}: {store: Store; botId?: string; g
   // ANY non-terminal Work (terminal = delivered/failed/cancelled/linked/archived),
   // independent of whether an active turn/task exists — so a blocked Work with a failed
   // task and no active task (e.g.) still shows Stop.
-  const terminal = ['delivered', 'failed', 'cancelled', 'linked', 'archived'];
-  const isTerminal = !!current && terminal.includes(current.status || '');
   // Request-progress never overrides committed terminal reality: cancel_work() may
   // legitimately leave cancel_requested=true on an already-cancelled Work.
-  const stopping = !!current?.cancel_requested && !isTerminal;
-  const stoppable = !!current && !isTerminal && !stopping;
+  const {stopping, stoppable} = workStopState(current);
   // 受阻 says that the Work stopped; the newest blocked turn in this snapshot says why.
   // The snapshot's turn window is bounded, so a missing turn shows no reason, never a guess.
   const blockedTurn = current?.attention === 'blocked'
@@ -96,11 +126,7 @@ export function Inspector({store, botId, goto}: {store: Store; botId?: string; g
               {/* Stop: Work-level RCB. "正在取消…" strictly from the WORK's durable
                   cancel_requested; "已取消" never shown optimistically. Stop is available
                   for any non-terminal Work regardless of task activity. */}
-              {stopping ? (
-                <p className="mt-2 text-xs text-warn">{t('inspector.cancelling')}</p>
-): stoppable ? (
-                <button className="mt-2 rounded-lg border border-line px-3 py-1 text-xs" onClick={() => act(() => api(`work/${current.id}/cancel`, {}))}>{t('inspector.stopWork')}</button>
-): null}
+              {stopping || stoppable ? <WorkStopControl work={current} store={store} /> : null}
 
               {awaiting.map((t2: Task) => (
                 <div key={t2.id} className="mt-3 rounded-lg border border-warn/40 bg-warn/5 p-2">

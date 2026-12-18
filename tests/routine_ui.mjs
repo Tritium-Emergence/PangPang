@@ -10,6 +10,7 @@ try {
   await page.locator('#token').fill('x'.repeat(32));
   await page.locator('#login-form button').click();
   await page.locator('[data-view="work"]').click();
+  await page.locator('[data-work-tab="calendar"]').click();
   const show = async () => {
     await page.getByRole('button',{name:'按工作',exact:true}).click();
     await page.getByLabel('工作类型',{exact:true}).selectOption('routine');
