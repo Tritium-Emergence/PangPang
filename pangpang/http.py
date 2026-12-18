@@ -12,7 +12,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit, quote
 
-from .store import Fault, encode, uid
+from .store import EVENT_PAGE_SIZE, Fault, encode, uid
 from .execution import artifact_bytes
 from .activity import annotate_snapshot_tasks, task_reachability
 from .attention import project, work_progress_phase
@@ -113,6 +113,23 @@ def serve(service, token, host="127.0.0.1", port=8790, origin=None):
             for key in oldest[:len(failures) - 256]:
                 failures.pop(key, None)
 
+    stopping = threading.Event()
+
+    def wake_streams():
+        service.event_changes.notify()
+        service.live_changes.notify()
+
+    class Server(ThreadingHTTPServer):
+        def shutdown(self):
+            stopping.set()
+            wake_streams()
+            super().shutdown()
+
+        def server_close(self):
+            stopping.set()
+            wake_streams()
+            super().server_close()
+
     class Handler(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
         # Headers and body are separate writes. Do not hold a short body for
@@ -177,6 +194,7 @@ def serve(service, token, host="127.0.0.1", port=8790, origin=None):
             supplied_origin = self.headers.get("Origin")
             if supplied_origin and supplied_origin != origin:
                 raise Fault("origin_rejected", 403)
+            self.session_id = None
             auth = self.headers.get("Authorization", "")
             if auth.startswith("Bearer ") and hmac.compare_digest(auth[7:], token):
                 return
@@ -194,6 +212,7 @@ def serve(service, token, host="127.0.0.1", port=8790, origin=None):
                 raise Fault("login_required", 401)
             if mutation and supplied_origin != origin:
                 raise Fault("origin_required", 403)
+            self.session_id = sid
 
         def do_GET(self):
             try:
@@ -214,10 +233,10 @@ def serve(service, token, host="127.0.0.1", port=8790, origin=None):
                     self.events(query)
                     return
                 if len(parts) == 3 and parts[0] == "bots" and parts[2] == "stream":
-                    self.bot_stream(parts[1], query)
+                    self.live_stream(query, bot_id=parts[1])
                     return
                 if len(parts) == 3 and parts[0] == "projects" and parts[2] == "stream":
-                    self.project_stream(parts[1], query)
+                    self.live_stream(query, project_id=parts[1])
                     return
                 if path == "/api/v1/diagnostics":
                     # Operator-only observability aggregation. authenticate()
@@ -453,8 +472,12 @@ def serve(service, token, host="127.0.0.1", port=8790, origin=None):
                     return
                 raise Fault("not_found", 404)
             except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
-                pass
+                self.close_connection = True
             except Exception as error:
+                if getattr(self, "_streaming", False):
+                    if not isinstance(error, TimeoutError):
+                        log.exception("stream interrupted")
+                    return  # Never append a second HTTP response to an SSE body.
                 self.error(error)
 
         @staticmethod
@@ -472,95 +495,97 @@ def serve(service, token, host="127.0.0.1", port=8790, origin=None):
                 return None
             return cursor if cursor >= 0 else None
 
+        def stream_open(self):
+            if stopping.is_set():
+                return False
+            if self.session_id is None:  # bearer
+                return True
+            with auth_lock:
+                return sessions.get(self.session_id, 0) > time.time()
+
+        def stream_updates(self, signal):
+            self.connection.settimeout(5)  # bounded write to a slow or stalled reader
+            self.send_response(200)
+            self.security_headers()
+            self.send_header("Content-Type", "text/event-stream")
+            self.send_header("Connection", "close")
+            self.close_connection = self._streaming = True
+            self.end_headers()
+            self.wfile.write(b"retry: 1000\n\n")
+            heartbeat = time.monotonic() + 5
+            while True:
+                # Capture before reading. A change racing the read makes wait
+                # return immediately. Each tab has its own cursor.
+                version = signal.version()
+                if not self.stream_open():
+                    return
+                yield
+                now = time.monotonic()
+                if now >= heartbeat:
+                    self.wfile.write(b": heartbeat\n\n")
+                    heartbeat = now + 5
+                self.wfile.flush()
+                if signal.wait(version, heartbeat - now):
+                    # Coalesce bursts, retaining the previous live frame ceiling.
+                    stopping.wait(.12)
+
         def events(self, query):
-            # Events are invalidations; the snapshot is the state. One
-            # continuity rule: a missing cursor, a cursor behind the retained floor
-            # (pruned gap) or ahead of head (DB restored from backup) gets a single
-            # reset at head, which makes the client re-snapshot. The snapshot runs
-            # after head was read, so <=head is in it and >head is streamed: no
-            # lost update, no history replay.
             after = self.event_cursor(self.headers.get("Last-Event-ID"), query)
             floor, head = service.store.event_bounds()
             reset = after is None or after > head or after < floor - 1
-            self.send_response(200)
-            self.security_headers()
-            self.send_header("Content-Type", "text/event-stream")
-            self.send_header("Connection", "close")
-            self.end_headers()
-            self.close_connection = True
-            if reset:
-                after = head
-                self.wfile.write(f"id: {head}\ndata: {encode({'type': 'reset'})}\n\n".encode())
-            for _ in range(15):
-                rows = service.store.events(after)
-                for row in rows:
-                    self.wfile.write(f"id: {row['seq']}\ndata: {encode(row)}\n\n".encode())
-                    after = row["seq"]
-                self.wfile.write(b": heartbeat\n\n")
-                self.wfile.flush()
-                time.sleep(1)
+            for _ in self.stream_updates(service.event_changes):
+                if reset:
+                    after, reset = head, False
+                    self.wfile.write(f"id: {head}\ndata: {encode({'type': 'reset'})}\n\n".encode())
+                while True:
+                    rows = service.store.events(after)
+                    if rows and rows[0]["seq"] != after + 1:
+                        # Retention overtook an already connected slow reader.
+                        _, head = service.store.event_bounds()
+                        if not self.stream_open():
+                            return
+                        after = head
+                        self.wfile.write(f"id: {head}\ndata: {encode({'type': 'reset'})}\n\n".encode())
+                        break
+                    for row in rows:
+                        if not self.stream_open():
+                            return
+                        self.wfile.write(f"id: {row['seq']}\ndata: {encode(row)}\n\n".encode())
+                        after = row["seq"]
+                    if len(rows) < EVENT_PAGE_SIZE:
+                        break
 
-        def bot_stream(self, bot_id, query=None):
-            """Per-bot live token stream (UI-only). Tails service.live_deltas for
-            this bot and pushes accumulated assistant text as it grows, keyed by rev
-            (never by text length — a post-tool assistant message restarts empty).
-            Ephemeral: nothing here is persisted or in store.events. Auth is the same
-            authenticate() gate as every other GET (browser EventSource → cookie)."""
-            self.send_response(200)
-            self.security_headers()
-            self.send_header("Content-Type", "text/event-stream")
-            self.send_header("Connection", "close")
-            self.end_headers()
-            self.close_connection = True
-            sent = {} # (turn_id, attempt) -> {"rev": int, "done": bool, "text": str}
-            deltas = stream_deltas_requested(query)
-            for _ in range(150): # ~150 * 120ms ≈ 18s, then the client reconnects
-                snap = service.snapshot_deltas(bot_id)
-                for (turn_id, _attempt), entry in snap.items():
-                    prior = sent.get((turn_id, _attempt), {"rev": -1, "done": False, "text": ""})
-                    if entry["rev"] > prior["rev"]:
-                        payload = live_stream_frame(turn_id, entry, prior.get("text") or "", prior.get("rev", -1), deltas=deltas)
-                        self.wfile.write(f"data: {encode(payload)}\n\n".encode())
-                        prior = {"rev": entry["rev"], "done": prior["done"], "text": entry.get("text") or ""}
-                    if entry.get("done") and not prior["done"]:
-                        self.wfile.write(f"data: {encode({'turn_id': turn_id, 'done': True})}\n\n".encode())
-                        prior["done"] = True
-                    sent[(turn_id, _attempt)] = prior
-                self.wfile.write(b": heartbeat\n\n")
-                self.wfile.flush()
-                time.sleep(0.12)
+        def live_stream(self, query, *, bot_id=None, project_id=None):
+            """Ephemeral frames are isolated from durable invalidations."""
+            def room():
+                return service._bound_room_work(service.store.get("project", project_id))
 
-
-        def project_stream(self, project_id, query=None):
-            """Live token stream for one project room, regardless of who is speaking."""
-            work = service._bound_room_work(service.store.get("project", project_id))
-            self.send_response(200)
-            self.security_headers()
-            self.send_header("Content-Type", "text/event-stream")
-            self.send_header("Connection", "close")
-            self.end_headers()
-            self.close_connection = True
+            work = room() if project_id is not None else None
             sent = {}
             deltas = stream_deltas_requested(query)
-            for tick in range(150):
-                # A subscriber must never create a Work. Until the first write,
-                # check for a binding about once a second, not on every frame.
-                if work is None and tick and tick % 8 == 0:
-                    work = service._bound_room_work(service.store.get("project", project_id))
-                snap = service.snapshot_deltas(work_id=work["id"]) if work else {}
-                for (turn_id, _attempt), entry in snap.items():
-                    prior = sent.get((turn_id, _attempt), {"rev": -1, "done": False, "text": ""})
+            for _ in self.stream_updates(service.live_changes):
+                if project_id is not None:
+                    # Recheck after sampling the signal: the first write can race subscription.
+                    work = work or room()
+                    snap = service.snapshot_deltas(work_id=work["id"]) if work else {}
+                else:
+                    snap = service.snapshot_deltas(bot_id)
+                # Drop expired attempts and their text even on a long-lived tab.
+                for key in sent.keys() - snap.keys():
+                    del sent[key]
+                for key, entry in snap.items():
+                    if not self.stream_open():
+                        return
+                    turn_id = key[0]
+                    prior = sent.get(key, {"rev": -1, "done": False, "text": ""})
                     if entry["rev"] > prior["rev"]:
-                        payload = live_stream_frame(turn_id, entry, prior.get("text") or "", prior.get("rev", -1), deltas=deltas)
+                        payload = live_stream_frame(turn_id, entry, prior["text"], prior["rev"], deltas=deltas)
                         self.wfile.write(f"data: {encode(payload)}\n\n".encode())
-                        prior = {"rev": entry["rev"], "done": prior["done"], "text": entry.get("text") or ""}
+                        prior.update(rev=entry["rev"], text=entry.get("text") or "")
                     if entry.get("done") and not prior["done"]:
                         self.wfile.write(f"data: {encode({'turn_id': turn_id, 'done': True})}\n\n".encode())
                         prior["done"] = True
-                    sent[(turn_id, _attempt)] = prior
-                self.wfile.write(b": heartbeat\n\n")
-                self.wfile.flush()
-                time.sleep(0.12)
+                    sent[key] = prior
 
         def do_POST(self):
             try:
@@ -608,6 +633,7 @@ def serve(service, token, host="127.0.0.1", port=8790, origin=None):
                     if "pangpang" in cookie:
                         with auth_lock:
                             sessions.pop(cookie["pangpang"].value, None)
+                        wake_streams()
                     self.respond({"ok": True}, cookie="pangpang=; Path=/; Max-Age=0; HttpOnly; SameSite=Strict"); return
                 if parts == ["setup", "model-history", "forget"]:
                     self.respond({"entries": service.onboarding.forget_model(body.get("id"))}); return
@@ -823,7 +849,7 @@ def serve(service, token, host="127.0.0.1", port=8790, origin=None):
                 body["advice"] = advice
             self.respond(body, status)
 
-    server = ThreadingHTTPServer((host, port), Handler)
+    server = Server((host, port), Handler)
     if port == 0:
         origin = f"http://{host}:{server.server_port}"
     server.daemon_threads = True

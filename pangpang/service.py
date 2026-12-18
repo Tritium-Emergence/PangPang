@@ -27,7 +27,7 @@ from .execution import (Execution, ADAPTER_CATALOG, artifact_bytes, binary_match
                        validate_extra_argv, validate_staged_executor, write_pi_provider_config,
                        _PI_BASE_URL_ENV)
 from .broker import Broker, global_profile
-from .store import Fault, Store, digest, encode, uid
+from .store import ChangeSignal, Fault, Store, digest, encode, uid
 from .vault import secure_directory
 from . import project_room
 from . import project_status
@@ -603,6 +603,8 @@ class Service:
         self._calendar_read_lock = threading.RLock()
         # wake the execution worker after any committed task/dependency
         # mutation (the only kinds that create execution-plane runnable work).
+        self.event_changes = ChangeSignal()
+        self.live_changes = ChangeSignal()
         self.store.on_commit = self._on_store_commit
         from .store import set_strict_txn_io
         # Iron rule B guard: assert no external I/O runs inside a store txn. A
@@ -4092,6 +4094,7 @@ class Service:
             self.live_deltas[key] = {"text": text, "rev": rev, "bot_id": bot_id,
                                      "work_id": work_id,
                                      "done": False, "ts": time.time()}
+        self.live_changes.notify()
 
     def finish_delta(self, turn_id, attempt):
         """Mark a turn's live buffer done AFTER its terminal persistence, so a
@@ -4112,6 +4115,7 @@ class Service:
                 self.live_deltas[key] = {"text": "", "rev": 1 << 62, "bot_id": None,
                                          "done": True, "ts": time.time()}
             self._sweep_deltas_locked()
+        self.live_changes.notify()
 
     _DELTA_TTL = 8.0 # tombstone lifetime; > the SSE loop period so 'done' is seen
     _DELTA_ORPHAN_TTL = 1800.0 # a non-done entry idle this long lost its finish_delta
@@ -8068,6 +8072,7 @@ class Service:
         cancel, terminal task) — wake the worker instead of relying on a fixed scan.
         Best-effort; runs after COMMIT so the worker always sees the change."""
         scheduler = getattr(self, "scheduler", None)
+        self.event_changes.notify()
         if scheduler is not None and "turn.queued" in kinds:
             scheduler.notify()
         wake = getattr(self, "execution_wake", None)
