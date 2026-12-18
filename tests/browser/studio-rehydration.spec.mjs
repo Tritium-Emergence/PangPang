@@ -23,6 +23,10 @@ test('a fresh client rehydrates durable state (bots, quarantine card, artifacts)
 
   // Artifacts re-render from server truth (visible, not just present in the JSON).
   await page.locator('[data-view="work"]').click();
-  await expect(page.locator('#artifacts')).toContainText('季度报告', {timeout: 10000});
+  const artifacts = page.locator('#artifacts');
+  await expect(artifacts).toBeHidden();
+  await page.locator('.work-secondary > summary').filter({hasText:'交付与文件'}).click();
+  await expect(artifacts).toContainText('季度报告', {timeout: 10000});
+  await expect(artifacts.getByText(/季度报告/).first()).toBeVisible();
   await ctx.close();
 });
