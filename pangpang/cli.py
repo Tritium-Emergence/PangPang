@@ -159,7 +159,8 @@ def _parser():
     parser.add_argument("--version", action="version", version=version_string())
     parser.add_argument("role", choices=["cloud", "connector", "backup", "restore"])
     parser.add_argument("--data")
-    parser.add_argument("--show-access-key", action="store_true")
+    parser.add_argument("--show-access-key", action="store_true",
+                        help="cloud only: show the existing local key on an interactive terminal and exit")
     return parser
 
 
@@ -175,6 +176,36 @@ def note_empty_install_directory(role, data, explicit, source_checkout):
         "当前目录没有旧的 %s。将在稳定目录 %s 创建新的空数据。"
         "若已有数据在其他路径，请停止并用 --data 指向该绝对路径。\n"
         % (_LEGACY_DATA[role], data))
+
+
+def show_existing_key(args, rest, parser, *, source):
+    """This command must never enter service startup or first-run provisioning."""
+    if args.role != "cloud" or rest:
+        parser.error("用法: pangpang cloud --show-access-key [--data PATH]")
+    if not (sys.stdin and sys.stdout and sys.stdin.isatty() and sys.stdout.isatty()):
+        parser.error("--show-access-key 只允许交互终端")
+    if env_value("PANGPANG_TOKEN", ""):
+        print("当前环境通过 PANGPANG_TOKEN 配置访问密钥。请在原配置处查看。")
+        return 0
+    try:
+        data = resolve_data_dir(args.role, args.data, source_checkout=source)
+    except DataLocationError as error:
+        parser.error(str(error))
+    try:
+        from pangpang.vault import Vault
+    except ImportError:
+        parser.error("请使用启动服务时的 Python 环境。")
+    try:
+        token = Vault.existing_access_key(data)
+    except FileNotFoundError:
+        parser.error("没有找到已保存的访问密钥。请核对 --data 或先正常启动服务。")
+    except Exception:
+        parser.error("无法只读访问已有密钥。请核对数据目录、权限和原启动配置。")
+    if not token.isprintable() or len(token) < 24:
+        parser.error("已保存的访问密钥无效。")
+    print("默认登录地址 http://127.0.0.1:8790/")
+    print("网页访问密钥（请保存在密码管理器，不发送到聊天）:", token, flush=True)
+    return 0
 
 
 def dispatch(args, rest, parser):
@@ -201,6 +232,9 @@ def run_frozen(args, rest, parser):
     tree (pi_worker_command.release_bundle_dir()). The SAME first-run token contract runs, so
     a clean user never has to know PANGPANG_TOKEN exists. Dispatch in-process (no re-exec
     of a system interpreter — there isn't one)."""
+    if args.show_access_key:
+        from pangpang.layout import is_source_checkout
+        return show_existing_key(args, rest, parser, source=is_source_checkout())
     if args.role == "cloud":
         # Fail closed at startup if the release-bundled worker is missing/corrupt, instead of
         # deferring to the first Pi exchange. Never falls through to Node (packaged_worker_command
@@ -261,6 +295,11 @@ def main(argv=None):
     from pangpang.product_runtime import prepare_product
     parser = _parser()
     args, rest = parser.parse_known_args(argv)
+    if args.show_access_key:
+        source = is_source_checkout()
+        if source and args.role == "cloud":
+            os.chdir(source_root())  # match the editable cloud entry below
+        return show_existing_key(args, rest, parser, source=source)
     if args.role in {"backup", "restore"}:
         return _run_backup_command(args.role, rest, args.data)
     if sys.version_info < (3, 11):
@@ -283,6 +322,16 @@ def source_main(argv=None):
     from pangpang.product_runtime import prepare_product
     parser = _parser()
     args, rest = parser.parse_known_args(argv)
+    if args.show_access_key:
+        if getattr(sys, "frozen", False):
+            return run_frozen(args, rest, parser)
+        root = source_root()
+        os.chdir(root)  # resolve relative --data exactly as this launcher does
+        venv = root / ".venv"
+        python = venv / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
+        if python.is_file() and Path(sys.prefix).resolve() != venv.resolve():
+            return subprocess.call([str(python), str(root / "launch.py"), *(sys.argv[1:] if argv is None else argv)])
+        return show_existing_key(args, rest, parser, source=True)
     if args.role in {"backup", "restore"}:
         return _run_backup_command(args.role, rest, args.data)
     if getattr(sys, "frozen", False):

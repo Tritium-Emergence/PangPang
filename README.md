@@ -151,6 +151,8 @@ Then open **http://127.0.0.1:8790** in your local browser.
 
 Sign in with the access key shown on first launch and configure the global conversation model in settings.
 
+Run `python -m pangpang.cli cloud --show-access-key` in an interactive terminal on the coordinator using the same data directory. This reads an existing key and exits without generating a key or starting a second service. Environment-provided keys remain hidden.
+
 Platform wheels include digest-verified Bun Worker and the Pi fallback executor; Node.js is not required, but **the Python interpreter is not bundled**. Do not confuse a plain wheel built from a source directory with an assembled release package that contains runtimes.
 
 ### Connect another computer

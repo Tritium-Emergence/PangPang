@@ -12,6 +12,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 import launch
+from pangpang import cli
 from pangpang.vault import Vault
 
 
@@ -68,6 +69,100 @@ class FirstRunTokenContractTests(unittest.TestCase):
         with patch.object(sys.stdout, "isatty", return_value=True):
             again = launch.resolve_access_token(self.data, False, argparse.ArgumentParser())
         self.assertEqual(token, again)
+
+
+class ReadOnlyAccessKeyTests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.data = self.root / "data"
+        self.args = ["cloud", "--show-access-key", "--data", str(self.data)]
+        self.enterContext(patch.dict(os.environ))
+        for name in ("PANGPANG_TOKEN", "XIAN_PANGPANG_TOKEN"):
+            os.environ.pop(name, None)
+        self.enterContext(patch("pangpang.cli.source_root", return_value=self.root))
+        self.enterContext(contextlib.chdir(Path.cwd()))
+        for target in ("pangpang.cli.resolve_access_token", "pangpang.product_runtime.prepare_product",
+                       "pangpang.cli.dispatch", "pangpang.cli.ensure_model_runtime", "pangpang.cli.subprocess.call"):
+            self.enterContext(patch(target, side_effect=AssertionError("entered startup")))
+
+    def run_cli(self, entry=cli.main, *, tty=True, success=True):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(out), \
+             patch.object(sys.stdin, "isatty", return_value=tty), patch.object(out, "isatty", return_value=tty):
+            if success:
+                self.assertEqual(entry(self.args), 0)
+            else:
+                with self.assertRaises(SystemExit):
+                    entry(self.args)
+        return out.getvalue()
+
+    def test_installed_source_and_frozen_entry_read_without_starting_or_mutating(self):
+        self.data.mkdir(mode=0o700)
+        db = Vault(self.data / "vault")
+        self.addCleanup(db.close)
+        db.set("web-access-token", "a" * 32)
+        (self.data / "coordinator.lock").write_text("busy")
+        def snapshot():
+            return {p: (p.stat().st_mtime_ns, p.read_bytes()) for p in self.data.rglob("*") if p.is_file()}
+        before = snapshot()
+        with patch.object(Vault, "__init__", side_effect=AssertionError("writable open")):
+            for frozen in (True, False):
+                with patch.object(sys, "frozen", frozen, create=True):
+                    self.assertIn("a" * 32, self.run_cli(launch.main))
+            self.assertIn("a" * 32, self.run_cli())
+            self.assertNotIn("a" * 32, self.run_cli(tty=False, success=False))
+        self.assertEqual(before, snapshot())
+
+    def test_relative_data_follows_cloud_startup_in_checkout_and_wheel(self):
+        caller = self.root / "caller"
+        caller.mkdir()
+        for base, marker in ((self.root, "x"), (caller, "y")):
+            data = base / "data"
+            data.mkdir(mode=0o700)
+            vault = Vault(data / "vault")
+            vault.set("web-access-token", marker * 32)
+            vault.close()
+        self.args[-1] = "data"
+        for source, expected in ((False, "y"), (True, "x")):
+            with contextlib.chdir(caller), patch("pangpang.layout.is_source_checkout", return_value=source):
+                result = self.run_cli()
+                self.assertIn(expected * 32, result)
+                self.assertNotIn(("y" if source else "x") * 32, result)
+
+    def test_missing_key_or_directory_never_provisions(self):
+        self.run_cli(success=False)
+        self.assertFalse(self.data.exists())
+        self.data.mkdir(mode=0o700)
+        db = Vault(self.data / "vault")
+        self.addCleanup(db.close)
+        self.run_cli(success=False)
+        self.assertFalse(db.has("web-access-token"))
+
+    def test_env_source_is_named_but_not_printed(self):
+        os.environ["PANGPANG_TOKEN"] = "b" * 32
+        result = self.run_cli()
+        self.assertIn("PANGPANG_TOKEN", result)
+        self.assertNotIn("b" * 32, result)
+        self.assertFalse(self.data.exists())
+        self.args[0] = "connector"
+        self.run_cli(success=False)
+
+    @unittest.skipIf(os.name == "nt", "symlink creation may require Windows privilege")
+    def test_unsafe_links_and_permissions_are_refused_without_repair(self):
+        self.data.mkdir(mode=0o700)
+        db = Vault(self.data / "vault")
+        db.set("web-access-token", "c" * 32)
+        db.close()
+        key = self.data / "vault" / "master.key"
+        key.chmod(0o644)
+        self.assertNotIn("c" * 32, self.run_cli(success=False))
+        self.assertEqual(key.stat().st_mode & 0o777, 0o644)
+        key.chmod(0o600)
+        key.rename(self.root / "real")
+        key.symlink_to(self.root / "real")
+        self.assertNotIn("c" * 32, self.run_cli(success=False))
 
 
 class FrozenEntryTests(unittest.TestCase):
