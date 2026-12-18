@@ -647,6 +647,7 @@ export default {
   },
 
   attention2: {
+    changed: 'This item has changed. Refresh to check its current status.',
 
     title: 'Pending',
 
