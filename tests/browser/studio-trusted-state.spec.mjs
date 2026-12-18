@@ -153,3 +153,68 @@ test('60 stream revisions preserve scroll and the durable marker, stale streams 
   await expect(page.getByTestId('stream-preview')).toHaveCount(1);
   await expect(page.getByTestId('stream-preview')).toContainText('当前预览');
 });
+
+test('stream coalesces 60 ordered revisions without rerendering 200 history rows', async ({page}) => {
+  await page.addInitScript(() => {
+    window.stats = {commits: 0, rows: 0, parses: 0};
+    window.__REACT_DEVTOOLS_GLOBAL_HOOK__ = {
+      supportsFiber: true, inject() { return 1; }, onCommitFiberUnmount() {},
+      onCommitFiberRoot() { window.stats.commits++; },
+    };
+    // Count history bubble timestamps and Markdown line splits in the shipped bundle.
+    const iso = Date.prototype.toISOString;
+    Date.prototype.toISOString = function() {
+      if (+this >= 1000 && +this <= 200000) window.stats.rows++;
+      return iso.call(this);
+    };
+    const split = String.prototype.split;
+    String.prototype.split = function(...args) {
+      if (args[0] === '\n' && this.startsWith('history-probe-')) window.stats.parses++;
+      return split.apply(this, args);
+    };
+    window.EventSource = class {
+      constructor(url) { if (url.includes('/bots/bot-main/stream')) window.feed = this; }
+      close() {}
+    };
+  });
+  await project(page, s => { s.turns = []; s.tasks = []; s.work = []; }, Array.from({length: 200}, (_, i) => ({
+    id: 'm' + i, kind: 'assistant', from: 'bot-main', content: 'history-probe-' + i, created: i + 1,
+  })));
+  await login(page);
+  await expect(page.getByTestId('assistant-msg')).toHaveCount(200);
+  const initial = await page.evaluate(() => window.stats);
+  expect(initial.rows).toBeGreaterThanOrEqual(200);
+  expect(initial.parses).toBeGreaterThanOrEqual(200);
+  expect(initial.commits).toBeGreaterThan(0);
+  const stats = await page.evaluate(async () => {
+    const paint = () => new Promise(requestAnimationFrame);
+    const send = frame => window.feed.onmessage({data: JSON.stringify({turn_id:'live', ...frame})});
+    await paint();
+    window.stats = {commits: 0, rows: 0, parses: 0};
+    for (let rev = 1; rev <= 60; rev++) {
+      send(rev === 1 ? {rev, text:'a'} : {rev, base_rev:rev - 1, delta:'a'});
+      await Promise.resolve();
+      if (rev % 6 === 0) await paint();
+    }
+    await paint();
+    return window.stats;
+  });
+  console.log('stream metrics', stats);
+  const preview = page.locator('[data-testid=stream-preview] .body');
+  await expect(preview).toHaveText('a'.repeat(60));
+  expect(stats.rows).toBe(0);
+  expect(stats.parses).toBe(0);
+  expect(stats.commits).toBeGreaterThan(0);
+  expect(stats.commits).toBeLessThanOrEqual(10);
+  await page.evaluate(() => {
+    const send = frame => window.feed.onmessage({data: JSON.stringify({turn_id:'live', ...frame})});
+    send({rev:62, base_rev:61, delta:'gap'});
+    send({rev:63, text:'reset'});
+    send({rev:64, base_rev:63, delta:' after tool'});
+  });
+  await expect(preview).toHaveText('reset after tool');
+  // A completed stream without a durable final must not become a message.
+  await page.evaluate(() => window.feed.onmessage({data: JSON.stringify({turn_id:'live', done:true})}));
+  await expect(preview).toHaveCount(0);
+  await expect(page.getByTestId('assistant-msg')).toHaveCount(200);
+});

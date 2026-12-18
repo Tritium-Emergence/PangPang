@@ -1,5 +1,5 @@
 import {friendlyError} from '../display';
-import {useEffect, useLayoutEffect, useRef} from 'react';
+import {useCallback, useEffect, useLayoutEffect, useMemo, useRef, useSyncExternalStore} from 'react';
 import {useTranslation} from 'react-i18next';
 import type {Store} from '../store';
 import type {Task} from '../types';
@@ -28,7 +28,7 @@ export function Chat({store, botId}: {store: Store; botId: string}) {
   const atBottomRef = useRef(true);
 
   // setup_result stays stored for the model. The timeline omits that payload.
-  const visible = visibleChatMessages(store.messages);
+  const visible = useMemo(() => visibleChatMessages(store.messages), [store.messages]);
 
   // Approval cards for this bot's work. Only tasks still waiting for the user:
   // an approved task's record lives with the task (Inspector / Work), not as a
@@ -50,8 +50,9 @@ export function Chat({store, botId}: {store: Store; botId: string}) {
     : (t.owner_bot_id === botId && !(snap.work || []).find((w) => w.id === t.work_id && w.room))));
 
   // Streaming previews whose final message is not yet persisted.
-  const persistedTurnIds = new Set(store.messages.filter((m) => m.kind === 'assistant' && m.turn_id).map((m) => m.turn_id));
-  const livePreviews = [...store.previews.entries()].filter(([turnId, p]) => p.text && !persistedTurnIds.has(turnId));
+  const persistedTurnIds = useMemo(() => new Set(store.messages.filter((m) => m.kind === 'assistant' && m.turn_id).map((m) => m.turn_id)), [store.messages]);
+  const previews = useSyncExternalStore(store.previews.subscribe, store.previews.getSnapshot);
+  const livePreviews = [...previews.entries()].filter(([turnId, p]) => p.text && !persistedTurnIds.has(turnId));
 
   // A height change matters for following the tail. Token frames that stay
   // on the same line need no synchronous layout read.
@@ -95,14 +96,20 @@ export function Chat({store, botId}: {store: Store; botId: string}) {
     return () => observer.disconnect();
   }, []);
 
-  const botName = (id?: string) => snap.bots.find((b) => b.id === id)?.name || id || t('chat.botFallback');
+  const botName = useCallback((id?: string) => snap.bots.find((b) => b.id === id)?.name || id || t('chat.botFallback'), [snap.bots, t]);
   const pendingSends = store.pendingSends.filter((p) => p.botId === (project ? 'room:' + project.id : botId));
-  const {flow, pinned} = splitPinnedTimeline([
-    ...visible.map((m) => ({key: 'message-' + m.id, at: m.created || 0, node: <MessageBubble m={m} snap={snap} onOpenFile={store.setPreviewArtifact} botName={botName} roomLeadId={project?.owner_bot_id} onReply={(workId) => {
+  // Retain the bubble elements and their reply handlers across preview paints.
+  const {setContinueTarget, setPreviewArtifact} = store;
+  const history = useMemo(() => visible.map((m) => ({
+    key: 'message-' + m.id, at: m.created || 0,
+    node: <MessageBubble m={m} snap={snap} onOpenFile={setPreviewArtifact} botName={botName} roomLeadId={project?.owner_bot_id} onReply={(workId) => {
       if (project) return;
       const goal = snap.work.find((w) => w.id === workId)?.goal || '';
-      store.setContinueTarget({id: workId, goal});
-    }} />})),
+      setContinueTarget({id: workId, goal});
+    }} />,
+  })), [visible, snap, setPreviewArtifact, botName, project, setContinueTarget]);
+  const {flow, pinned} = splitPinnedTimeline([
+    ...history,
     ...taskCards.map((task) => ({key: 'approval-' + task.id, at: task.created || 0, pin: true as const, node: <TaskCard task={task} store={store} />})),
     ...pendingSends.map((p) => ({key: 'pending-' + p.id, at: p.created || 0, node: <div data-testid="pending-msg"><MessageBubble m={{id: p.id, kind: 'user', from: 'user', content: p.text, created: p.created}} snap={snap} botName={botName} /></div>})),
   ]);
