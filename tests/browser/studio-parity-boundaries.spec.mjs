@@ -355,13 +355,13 @@ test('explicit new work survives a lost reply and clears only on confirmed retry
     if(attempts.length === 1) return r.fulfill({status:200,body:'{'});
     return r.fulfill({response});
   });
-  await page.locator('#new-work').check();
+  await page.locator('#new-work').click();
   await page.locator('#message').fill('从一项独立工作开始');
   await page.locator('#send').click();
   await expect(page.locator('#notice')).toContainText('未收到完整的发送回执');
-  await expect(page.locator('#new-work')).toBeChecked();
+  await expect(page.locator('#new-work')).toHaveAttribute('aria-pressed','true');
   await page.locator('#send').click();
-  await expect(page.locator('#new-work')).not.toBeChecked();
+  await expect(page.locator('#new-work')).toHaveAttribute('aria-pressed','false');
   expect(attempts).toHaveLength(2);
   expect(attempts[0].key).toBeTruthy();
   expect(attempts[0].body.new_work).toBe(true);

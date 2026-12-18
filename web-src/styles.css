@@ -385,6 +385,9 @@ pre, .facts, .body, .panel { min-width: 0; overflow-wrap: anywhere; }
 }
 @container composer (max-width: 40rem) {
   #composer .compose-row { gap: 0.25rem; }
+  #composer .compose-files { gap: 0; }
+  #composer #new-work + #send { width: 44px; height: 44px; padding: 0; font-size: 1.25rem; }
+  #composer #new-work + #send span { display: none; }
   #composer .compose-row > #message,
   #composer .compose-row > .compose-bottom,
   #composer .compose-row > .compose-files { margin-top: 0; }

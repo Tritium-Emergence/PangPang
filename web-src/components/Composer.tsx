@@ -217,10 +217,7 @@ export function Composer({store, botId}: {store: Store; botId: string}) {
       onDrop={(e) => { e.preventDefault(); setDropping(false); if (e.dataTransfer.files.length) void upload(e.dataTransfer.files); }}
       onSubmit={(e) => { e.preventDefault(); void send(); }}
     >
-      {!store.selectedProjectId && !continueTarget && <label className="inline-flex cursor-pointer items-center gap-2 py-1 text-sm">
-        <input type="checkbox" id="new-work" disabled={sending} checked={newWork} onChange={e => setNewWork(e.target.checked)} />
-        {t('composer.newWork')}
-      </label>}
+      {newWork && !continueTarget && <p className="text-sm font-medium text-brand" role="status">{t('composer.newWork')}</p>}
       <div className="compose-options flex items-center gap-3 text-xs text-muted">
         <span className="compose-hint">{t('composer.hint')}</span>
       </div>
@@ -282,7 +279,14 @@ export function Composer({store, botId}: {store: Store; botId: string}) {
           className="mt-2 w-full resize-none rounded-xl border border-line px-3 py-2"
         />
         <div className="compose-bottom mt-2 flex justify-end">
-          <button id="send" className="rounded-lg bg-brand px-4 py-2 font-medium text-white disabled:opacity-50" disabled={sending || uploads > 0}>{t('composer.send')} →</button>
+          {!store.selectedProjectId && !continueTarget && <button id="new-work" type="button" disabled={sending} aria-pressed={newWork}
+            aria-label={t('composer.newWork')} title={t('composer.newWork')} onClick={() => setNewWork(on => !on)}
+            className="grid h-11 w-11 place-items-center rounded-lg text-muted hover:bg-surface aria-pressed:bg-brand aria-pressed:text-white">
+            <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" aria-hidden="true">
+              <rect x="3" y="3" width="18" height="18" rx="4"/><path d="M12 7v10M7 12h10"/>
+            </svg>
+          </button>}
+          <button id="send" aria-label={t('composer.send') + ' →'} className="rounded-lg bg-brand px-4 py-2 font-medium text-white disabled:opacity-50" disabled={sending || uploads > 0}><span>{t('composer.send')} </span>→</button>
         </div>
       </div>
     </form>
