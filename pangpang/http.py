@@ -408,10 +408,15 @@ def serve(service, token, host="127.0.0.1", port=8790, origin=None):
                 if parts == ["work-calendar"]:
                     from .work_calendar import query as work_calendar_query
                     self.respond(work_calendar_query(service, query), compress_read=True); return
-                if len(parts) == 3 and parts[0] == "projects" and parts[2] == "messages":
-                    offset = max(0, int(query.get("offset", [0])[0]))
-                    limit = min(200, max(1, int(query.get("limit", [200])[0])))
-                    self.respond(service.list_project_messages(parts[1], offset=offset, limit=limit), compress_read=True); return
+                if len(parts) == 3 and parts[0] in {"projects", "bots"} and parts[2] == "messages":
+                    page = parse_qs(urlsplit(self.path).query, keep_blank_values=True)
+                    before = page.get("before", [None])
+                    if len(before) != 1 or before[0] == "" or ("before" in page and "offset" in page):
+                        raise Fault("invalid_message_cursor", 400)
+                    read = service.list_project_messages if parts[0] == "projects" else service.list_bot_messages
+                    result = read(parts[1], offset=query.get("offset", [0])[0],
+                                  limit=query.get("limit", [200])[0], before=before[0])
+                    self.respond(result, compress_read=True); return
                 if parts == ["routines"]:
                     self.respond([service.routine_review(r) for r in service.store.find("routine")]); return
                 if len(parts) == 3 and parts[0] == "hosts" and parts[2] == "executors":
@@ -419,15 +424,9 @@ def serve(service, token, host="127.0.0.1", port=8790, origin=None):
                 if len(parts) == 3 and parts[0] == "turns" and parts[2] == "context":
                     turn = service.store.get("turn", parts[1])
                     self.respond({"messages": turn["history"], "metrics": turn.get("context_metrics"), "usage": turn.get("usage")}); return
-                if len(parts) == 3 and parts[0] == "bots" and parts[2] in {"messages", "state"}:
-                    if parts[2] == "state":
-                        service.bot(parts[1])
-                        result = service.store.get("state", parts[1])
-                    else:
-                        offset = max(0, int(query.get("offset", [0])[0]))
-                        limit = min(200, max(1, int(query.get("limit", [200])[0])))
-                        result = service.list_bot_messages(parts[1], offset=offset, limit=limit)
-                    self.respond(result, compress_read=parts[2] == "messages"); return
+                if len(parts) == 3 and parts[0] == "bots" and parts[2] == "state":
+                    service.bot(parts[1])
+                    self.respond(service.store.get("state", parts[1])); return
                 if parts == ["artifacts"]:
                     # Long-lived artifact browser: bounded server keyset pagination.
                     # /snapshot intentionally stays bounded; this read view lets the

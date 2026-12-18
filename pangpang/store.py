@@ -768,18 +768,32 @@ class Store:
             row = self.db.execute(sql, [bot_id]).fetchone()
         return row[0] if row and row[0] is not None else None
 
-    def private_messages(self, bot_id, *, offset, limit):
-        """Filter rooms before paging. Match project_room.is_room_work exactly:
-        only JSON true denotes a room. Legacy messages may have no Work.
+    def message_page(self, *, offset, limit, before, bot_id=None, room_work_id=None):
+        """Resolve an opaque message id in the same scope as its older page.
+        Match find_page's (created, rowid) ordering, including timestamp ties.
+        Only JSON true denotes a room. Legacy private messages may lack a Work.
         """
+        if room_work_id is not None:
+            scope = (" FROM objects m WHERE m.kind='message' "
+                     "AND json_extract(m.data,'$.work_id') IS ?")
+            params = [room_work_id]
+        else:
+            scope = (" FROM objects m LEFT JOIN objects w "
+                     "ON w.kind='work' AND w.id=json_extract(m.data,'$.work_id') "
+                     "WHERE m.kind='message' AND json_extract(m.data,'$.bot_id') IS ? "
+                     "AND json_type(w.data,'$.room') IS NOT 'true'")
+            params = [bot_id]
         with self.lock:
-            rows = self.db.execute(
-                "SELECT m.data FROM objects m LEFT JOIN objects w "
-                "ON w.kind='work' AND w.id=json_extract(m.data,'$.work_id') "
-                "WHERE m.kind='message' AND json_extract(m.data,'$.bot_id') IS ? "
-                "AND json_type(w.data,'$.room') IS NOT 'true' "
-                "ORDER BY m.created DESC,m.rowid DESC LIMIT ? OFFSET ?",
-                (bot_id, limit, offset)).fetchall()
+            if before is not None:
+                anchor = self.db.execute("SELECT m.created,m.rowid" + scope + " AND m.id=?",
+                                         [*params, before]).fetchone()
+                if not anchor or offset:
+                    raise Fault("invalid_message_cursor", 400)
+                scope += " AND (m.created,m.rowid)<(?,?)"
+                params.extend(anchor)
+            rows = self.db.execute("SELECT m.data" + scope +
+                                   " ORDER BY m.created DESC,m.rowid DESC LIMIT ? OFFSET ?",
+                                   [*params, limit, offset]).fetchall()
         return [json.loads(row[0]) for row in reversed(rows)]
 
     def find_page(self, kind, *, cursor=None, limit=1000, newest=False, omit=(), **where):

@@ -45,6 +45,19 @@ class HttpTests(unittest.TestCase):
             apply.assert_called_once_with("b"*40, expected_current="a"*40)
             restart.assert_not_called()
 
+    def test_messages_accept_scoped_before_or_legacy_offset(self):
+        self.login()
+        for i in range(4):
+            self.app.store.put("message", {"id": "m%d" % i, "created": 11, "bot_id": "bot-main"})
+        for query in ("before=m3", "offset=1"):
+            with self.request("bots/bot-main/messages?limit=2&" + query) as r:
+                self.assertEqual([m["id"] for m in json.load(r)], ["m1", "m2"])
+        for query in ("before=", "before=unknown", "before=m1&before=m2", "before=m1&offset=1"):
+            with self.assertRaises(urllib.error.HTTPError) as caught:
+                self.request("bots/bot-main/messages?" + query)
+            self.assertEqual(caught.exception.code, 400)
+            self.assertEqual(json.load(caught.exception)["code"], "invalid_message_cursor")
+
     def test_chat_upload_accepts_a_file_above_the_default_body_bound(self):
         import base64
         self.login()

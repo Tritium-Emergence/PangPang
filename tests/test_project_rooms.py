@@ -492,6 +492,35 @@ class ProjectRoomTests(unittest.TestCase):
             self.assertEqual(self.app.list_project_messages(p["id"]), [])
             self.assertEqual(head, self.app.store.event_bounds())
 
+    def test_history_cursor_is_scoped_stable_and_crosses_4000_with_timestamp_ties(self):
+        project, room, _ = self._room()
+        store = self.app.store
+        with store.atomic():
+            for n in range(4001):
+                for prefix, work in (("p", None), ("r", room["id"])):
+                    store.put("message", {"id": prefix + str(n), "bot_id": self.lead,
+                                          "work_id": work, "created": 2100000000})
+        for prefix, fetch, scope in (("p", self.app.list_bot_messages, self.lead),
+                                     ("r", self.app.list_project_messages, project["id"])):
+            page = fetch(scope)
+            self.assertEqual(page, fetch(scope, offset=0))
+            self.assertEqual(page[0]["id"], prefix + "3801")
+            store.put("message", {"id": prefix + "new", "bot_id": self.lead, "created": 2100000000,
+                                  "work_id": room["id"] if prefix == "r" else None})
+            found = list(reversed(page))
+            while len(page) == 200:
+                page = fetch(scope, before=page[0]["id"])
+                found.extend(reversed(page))
+            self.assertEqual([m["id"] for m in found[:4001]], [prefix + str(n) for n in reversed(range(4001))])
+            for invalid in ("missing", "p5" if prefix == "r" else "r5"):
+                with self.assertRaises(Fault) as caught:
+                    fetch(scope, before=invalid)
+                self.assertEqual(caught.exception.code, "invalid_message_cursor")
+        with self.assertRaises(Fault):
+            self.app.list_bot_messages(self.member, before="p5")
+        with self.assertRaises(Fault):
+            self.app.list_project_messages(self._project()["id"], before="r5")
+
     def test_private_history_has_constant_query_count_and_no_scan_ceiling(self):
         st = self.app.store
         with st.atomic():
