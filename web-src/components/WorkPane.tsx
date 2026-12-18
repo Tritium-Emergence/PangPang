@@ -7,7 +7,7 @@ import {pageWindow} from '../pure';
 import {friendlyError} from '../display';
 import {FileChip} from './FileChip';
 import {WorkCalendar} from './WorkCalendar';
-import {TaskPanel, BotProposalCard, RecoveryActions, Act} from './WorkActions';
+import {TaskPanel, BotProposalCard, RecoveryActions, EvidenceAction} from './WorkActions';
 export {RecoveryActions} from './WorkActions';
 
 function usePager<T>(items: T[], rootRef: React.RefObject<HTMLElement>) {
@@ -152,11 +152,7 @@ export function WorkPane({store}: {store: Store}) {
     <details className="work-secondary" open={tasks.some(t => t.status === 'unknown' || t.status === 'awaiting_approval') || !!snap.claims?.length}><summary>{tr('workpane.executionTasks')}</summary>
       {(snap.claims || []).map(c => <div key={c.id} className="panel task rounded-xl border border-warn/40 p-4">
         <p>{tr('workpane.claimPending')} · {c.key}</p><p>{tr('workpane.claimNote')}</p>
-        <Act label={tr('workpane.submitAndRelease')} store={store} run={async () => {
-          const evidence = prompt(tr('workpane.claimEvidencePrompt'))?.trim();
-          if (!evidence || !confirm(tr('workpane.claimConfirm'))) return;
-          await api(`claims/${c.id}/resolve`, {confirmed_stopped: true, evidence});
-        }} />
+        <EvidenceAction store={store} claim={c} />
       </div>)}
       <div id="recovery">{tasks.filter(t => t.status === 'unknown').map(task => <div key={task.id} data-task={task.id}><p>{tr('workpane.statusUnknown')}</p><RecoveryActions task={task} store={store} /></div>)}</div>
       <div id="tasks" ref={taskRef} className="grid gap-3">{tp.slice.map(t => <TaskPanel key={t.id} t={t} store={store} />)}<Pager {...tp} /></div>

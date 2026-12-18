@@ -37,7 +37,7 @@ function TextPreview({url, size}: {url: string; size?: number | null}) {
           const {value, done} = await reader.read();
           if (done) break;
           length += value.byteLength;
-          if (length > TEXT_LIMIT) throw new Error('too_large');
+          if (length > TEXT_LIMIT || value.includes(0)) throw new Error("unreadable");
           content += decoder.decode(value, {stream: true});
         }
         content += decoder.decode();
@@ -61,7 +61,7 @@ export function MediaPreview({artifact}: {artifact: Artifact}) {
   const kind = mediaKind(name), big = artifact.size != null && artifact.size > 8 * 1024 * 1024;
   const download = <a className="media-fallback text-brand" href={url} download={name}>{t('media.download', {name})}</a>;
   if (kind === 'other') return <div className="space-y-3">
-    {/\.(txt|md|csv|json|log|ya?ml)$/i.test(name)
+    {/\.(txt|md|csv|tsv|json|jsonl|log|ya?ml|toml|ini|xml|svg|html?|css|[cm]?[jt]sx?|py|sql|sh|diff|patch)$/i.test(name)
       ? <TextPreview url={url} size={artifact.size} />
       : <p className="text-sm text-muted">{t('filePreview.downloadView')}</p>}
     {download}

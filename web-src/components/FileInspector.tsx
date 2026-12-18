@@ -2,7 +2,8 @@ import {useEffect, useState} from 'react';
 import {useTranslation} from 'react-i18next';
 import type {Store} from '../store';
 import type {Artifact} from '../types';
-import {api} from '../api';
+import {ReviewDialog} from './ReviewDialog';
+import {api, InvalidResponse} from '../api';
 import {artifactFileName} from '../pure';
 import {fileType} from '../fileDisplay';
 import {fileSize, friendlyError} from '../display';
@@ -59,20 +60,53 @@ export function FileInspector({store, artifact, forceModal=false}: {store: Store
           close();
           store.gotoChat();
         }}>{t('workpane.referenceInChat')}</button>
-        <button type="button" className="rounded-lg border border-line px-2 py-1 text-xs disabled:opacity-50" disabled={copying} onClick={async () => {
-          const hostId = prompt(t('workpane.targetHostPrompt'))?.trim();
-          if (!hostId) return;
-          const path = prompt(t('workpane.targetPathPrompt'))?.trim();
-          if (!path) return;
-          setCopying(true);
-          try { await api('artifacts/' + encodeURIComponent(file.id) + '/copy', {host_id: hostId, path}); store.setNotice(t('filePreview.copied')); }
-          catch (err) { store.setNotice(friendlyError(err)); }
-          finally { setCopying(false); }
-        }}>{t('workpane.copyToHost')}</button>
+        <button type="button" className="rounded-lg border border-line px-2 py-1 text-xs" onClick={() => setCopying(true)}>{t('workpane.copyToHost')}</button>
+        {copying && <CopyDialog file={file} store={store} close={() => setCopying(false)} />}
       </div>
     </div>
   </div>;
   return narrow || forceModal
     ? <Modal id="file-preview-drawer" title={t('filePreview.title')} onClose={close} className="file-preview-drawer">{content}</Modal>
-    : <aside className="flex w-96 shrink-0 flex-col border-l border-line bg-raised" aria-label={t('filePreview.title')}>{content}</aside>;
+    : <aside className="flex w-72 shrink-0 flex-col border-l border-line bg-raised" aria-label={t('filePreview.title')}>{content}</aside>;
+}
+
+function CopyDialog({file, store, close}: {file: Artifact; store: Store; close: () => void}) {
+  const {t} = useTranslation();
+  const [hostId, setHostId] = useState('');
+  const [path, setPath] = useState('');
+  const targets = (store.snapshot?.hosts || []).filter(host => {
+    if (host.id === file.host_id) return false;
+    if (host.transport === 'local') return true;
+    const device = store.snapshot?.devices?.find(d => d.id === host.id);
+    return host.transport === 'connector' && device?.online && !device.revoked && device.allow_file_receive === true;
+  });
+  const target = targets.find(h => h.id === hostId);
+  const destination = path.trim();
+  const windows = /^[a-z]:[\\/]/i.test(destination);
+  const os = target?.os?.trim().toLowerCase();
+  const absolute = !os ? windows || destination.startsWith('/') :
+    ['windows', 'win32', 'win', 'cygwin', 'msys'].includes(os) ? windows : destination.startsWith('/');
+  const valid = absolute && !/[\x00-\x1f]|[\\/]$/.test(destination) && !destination.split(/[\\/]/).some(p => p === '..' || p === '.');
+  const submit = async () => {
+    const result = await api<Artifact>('artifacts/' + encodeURIComponent(file.id) + '/copy', {host_id: hostId, path: destination});
+    if (!result.id || result.source !== file.id || result.host_id !== hostId || !result.path) throw new InvalidResponse();
+    store.setNotice(t('filePreview.copied'));
+  };
+  return <ReviewDialog title={t('workpane.copyToHost')} question={t('workpane.copyReview')}
+    valid={!!target && valid} submit={submit} close={close}>
+    <p className="break-all">{artifactFileName(file)}</p>
+    <label className="block">{t('workpane.targetHostPrompt')}
+      <select autoFocus value={target ? hostId : ''} onChange={e => {setHostId(e.target.value); setPath('');}} className="mt-1 block w-full rounded-lg border border-line p-2 text-base">
+        <option value="" disabled>—</option>
+        {targets.map(h => <option key={h.id} value={h.id}>{h.name ? h.name + ' · ' : ''}{h.id}</option>)}
+      </select>
+    </label>
+    {!targets.length && <p role="status">{t('workpane.noCopyTarget')}</p>}
+    <label className="block">{t('workpane.targetPathPrompt')}
+      <input value={path} onChange={e => setPath(e.target.value)} autoComplete="off" spellCheck={false}
+        className="mt-1 block w-full rounded-lg border border-line p-2 text-base" />
+    </label>
+    {path && !valid && <p role="alert">{t('workpane.invalidCopyPath')}</p>}
+    {target && valid && <p className="break-all">{target.id} · {destination}</p>}
+  </ReviewDialog>;
 }

@@ -5,6 +5,7 @@ import type {Store} from '../store';
 import type {Task} from '../types';
 import {MessageBubble} from './MessageBubble';
 import {api} from '../api';
+import {RecoveryActions} from './WorkActions';
 import {RunPreview} from './RunPreview';
 import {ApprovalButtons} from './ApprovalButtons';
 import {clock, dateTime} from '../display';
@@ -45,7 +46,7 @@ export function Chat({store, botId}: {store: Store; botId: string}) {
 
   // Unknown recovery cards (named action, not anonymous spinner).
   const unknownTasks = (snap.tasks || []).filter((t) => t.status === 'unknown' && (project
-    ? t.work_id === project.room_work_id
+    ? !!project.room_work_id && t.work_id === project.room_work_id
     : (t.owner_bot_id === botId && !(snap.work || []).find((w) => w.id === t.work_id && w.room))));
 
   // Streaming previews whose final message is not yet persisted.
@@ -241,7 +242,8 @@ function RecoveryCard({task, snap, store}: {task: Task; snap: Store['snapshot'];
   return (
     <div className="bubble warning my-2 max-w-[80%] rounded-2xl border border-warn/40 bg-warn/5 px-4 py-3" data-task={task.id}>
       <div className="text-xs font-medium text-warn">{t('chat.needsAttention')} · {work?.goal || task.work_id}</div>
-      <p className="mt-1 text-sm">{t('chat.unknownTaskNote', {id: task.id})}</p>
+      <p className="mt-1 break-words text-sm">{t('chat.unknownTaskNote', {id: task.id})}</p>
+      <RecoveryActions task={task} store={store} />
       <div className="mt-2 flex gap-2">
         <ActionButton label={t('chat.stopWork')} run={() => api(`work/${task.work_id}/cancel`, {})} store={store} />
       </div>
