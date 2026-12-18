@@ -1,6 +1,7 @@
 // Chinese (zh-CN) UI strings. Keys are stable semantic names; values are display
 // labels only — never used for state/permission decisions (those use raw codes).
 export default {
+  history: {gap: '补读两页之间的消息', older: '加载更早的消息', expired: '历史位置已失效，请重新读取最新消息。', failed: '历史消息读取失败，请重试。'},
   recovery: {
     prepareFailed: '发送准备失败，消息尚未发出。请检查浏览器存储权限后重试。',
     storage: '命令已接收，但未能保存标签页状态。请核对当前工作，勿重复发送。',

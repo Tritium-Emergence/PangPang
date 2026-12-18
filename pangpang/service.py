@@ -2290,23 +2290,24 @@ class Service:
             self.store.put("project", project)
             return work
 
-    def list_project_messages(self, project_id, *, offset=0, limit=200):
+    def list_project_messages(self, project_id, *, offset=0, limit=200, before=None):
         project = self.store.get("project", project_id)
         work = self._bound_room_work(project)
         if work is None:
+            if before is not None:
+                raise Fault("invalid_message_cursor", 400)
             return []
         offset = max(0, int(offset))
         limit = min(200, max(1, int(limit)))
-        return list(reversed(self.store.find(
-            "message", work_id=work["id"], after=offset, limit=limit, newest=True)))
+        return self.store.message_page(room_work_id=work["id"], before=before, offset=offset, limit=limit)
 
-    def list_bot_messages(self, bot_id, *, offset=0, limit=200):
+    def list_bot_messages(self, bot_id, *, offset=0, limit=200, before=None):
         """1:1 history only: the newest `limit` messages after skipping `offset`
         newest ones, oldest first. Room transcripts are not part of it."""
         self.bot(bot_id)
         offset = max(0, int(offset))
         limit = min(200, max(1, int(limit)))
-        return self.store.private_messages(bot_id, offset=offset, limit=limit)
+        return self.store.message_page(bot_id=bot_id, before=before, offset=offset, limit=limit)
 
     def send_project(self, project_id, body, key):
         """User message into the project room. External attach is allowed here."""

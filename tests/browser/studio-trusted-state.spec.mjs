@@ -218,3 +218,71 @@ test('stream coalesces 60 ordered revisions without rerendering 200 history rows
   await expect(preview).toHaveCount(0);
   await expect(page.getByTestId('assistant-msg')).toHaveCount(200);
 });
+
+for (const room of [false, true]) test('older history retains anchor and new messages in ' + (room ? 'rooms' : 'private chat'), async ({page}) => {
+  await page.setViewportSize({width:1100, height:750});
+  await project(page, s => {
+    s.work = []; s.turns = []; s.tasks = [];
+    s.projects = [{id:'r', title:'测试项目', owner_bot_id:'bot-main', room_work_id:'rw'}];
+  });
+  const row = i => ({id:'m' + i, created:i + 1, kind:'assistant', from:'bot-main', content:'历史消息 ' + i});
+  const latest = Array.from({length:200}, (_,i) => row(i + 201));
+  const path = '**/api/v1/' + (room ? 'projects/r' : 'bots/bot-main') + '/messages';
+  await page.route(path, r => r.fulfill({json:latest}));
+  await page.route(path + '?before=m201', r => r.fulfill({json:Array.from({length:200}, (_,i) => row(i + 1))}));
+  await page.route(path + '?before=m1', r => r.fulfill({status:400, json:{code:'invalid_message_cursor'}}));
+  await login(page);
+  if (room) await page.locator('#projects-grid button').filter({hasText:'测试项目'}).click();
+  const older = page.getByTestId('older-messages');
+  await expect(older).toBeVisible();
+  await page.locator('#messages').evaluate(el => {
+    el.scrollTop = 0;
+    el.dispatchEvent(new Event('scroll'));
+  });
+  const first = page.locator('[data-timeline="message-m201"]');
+  const top = await first.evaluate(el => el.getBoundingClientRect().top);
+  await older.click();
+  await expect(page.getByTestId('assistant-msg')).toHaveCount(400);
+  await expect.poll(() => first.evaluate(el => el.getBoundingClientRect().top).then(y => Math.abs(y - top))).toBeLessThan(2);
+  latest.shift(); latest.push(row(401));
+  await page.locator('#refresh').click();
+  await expect(page.locator('[data-timeline="message-m401"]')).toHaveCount(1);
+  await expect(page.getByTestId('assistant-msg')).toHaveCount(401);
+  await expect(first).toHaveCount(1);
+  // More than a full live page arrived during a disconnect.
+  latest.splice(0, 200, ...Array.from({length:200}, (_,i) => row(i + 405)));
+  await page.route(path + '?before=m405', r => r.fulfill({json:Array.from({length:200}, (_,i) => row(i + 205))}));
+  await page.locator('#refresh').click();
+  await expect(older).toHaveText('补读两页之间的消息');
+  await older.click();
+  await expect(page.getByTestId('assistant-msg')).toHaveCount(604);
+  await expect(page.locator('[data-timeline="message-m402"]')).toHaveCount(1);
+  await older.click();
+  await expect(page.locator('#messages')).toContainText('历史位置已失效');
+  latest.shift(); latest.push(row(605));
+  await page.locator('#refresh').click();
+  await expect(page.locator('[data-timeline="message-m605"]')).toHaveCount(1);
+  await expect(page.locator('#messages')).toContainText('历史位置已失效');
+  await older.click();
+  await expect(page.getByTestId('assistant-msg')).toHaveCount(200);
+});
+
+test('a late older history page cannot cross an A-B-A switch', async ({page}) => {
+  const make = i => ({id:'p'+i, kind:'assistant', from:'bot-main', content:'私聊 ' + i, created:i + 1});
+  await project(page, s => {s.tasks = []; s.turns = []; s.work = [];}, Array.from({length:200}, (_,i) => make(i+1)));
+  let release;
+  const hold = new Promise(resolve => {release = resolve;});
+  await page.route('**/api/v1/bots/bot-main/messages?before=p1', async r => {await hold; await r.fulfill({json:[make(0)]});});
+  await login(page);
+  const pending = page.waitForRequest(r => r.url().includes('before=p1'));
+  await page.getByTestId('older-messages').click();
+  await pending;
+  await page.locator('#bot-list .bot-item').filter({hasText:'文字编辑'}).click();
+  await page.locator('#bot-list .bot-item').filter({hasText:'胖胖'}).first().click();
+  await expect(page.getByTestId('assistant-msg')).toHaveCount(200);
+  const done = page.waitForResponse(r => r.url().includes('before=p1'));
+  release(); await done;
+  await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+  await expect(page.locator('[data-timeline="message-p0"]')).toHaveCount(0);
+  await expect(page.getByTestId('older-messages')).toBeEnabled();
+});
