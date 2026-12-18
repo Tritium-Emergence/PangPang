@@ -318,6 +318,17 @@ export function useStore(gotoChat: () => void): Store {
     endSession();
   }, [endSession]);
 
+  // The first snapshot may fail before SSE can deliver its reset. Retry the
+  // read once per initial failure. A second failure leaves the same state, so
+  // no further timer is armed. Logout and a successful read cancel it.
+  useEffect(() => {
+    if (!authed || !snapshotFailed || snapshot) return;
+    const timer = window.setTimeout(() => {
+      if (!running.current && !snapRef.current) void refresh();
+    }, 1000);
+    return () => window.clearTimeout(timer);
+  }, [authed, snapshotFailed, snapshot, refresh]);
+
   // Global events stream: a server tick only invalidates -> one debounced refresh.
   // Mounted once; stable; never reconnects on snapshot renders (SSE continuity).
   useEffect(() => {
