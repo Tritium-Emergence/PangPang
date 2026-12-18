@@ -1,4 +1,4 @@
-// English (en-US) UI strings. Key set MUST match zh-CN.ts exactly (a node guard
+// English (en-US) UI strings. Logical keys and placeholders must match zh-CN.ts (a node guard
 // asserts this). Display labels only — never used for state/permission decisions.
 export default {
   recovery: {
@@ -11,11 +11,11 @@ export default {
     reload: 'Reload console',
     unconfirmed: 'Incomplete send receipt. Check the conversation and task progress before sending again.',
   },
-  calendar: {retry:'Retry save', unconfirmed:'The save result is unconfirmed. Retry to check the same save before editing its contents.', newEvent:'New event', editEvent:'Edit event', title:'Title', allDay:'All day', timezone:'Shanghai time (UTC+8)', start:'Start', end:'End', endDate:'End date (inclusive)', project:'Project (optional)', noProject:'No linked project', notes:'Notes', save:'Save', saving:'Saving…', cancel:'Cancel', close:'Close', delete:'Delete event', confirmDelete:'Confirm delete', deletePrompt:'Delete this event? The linked project will be kept.', invalid:'Enter a title and check the start and end dates and times.', conflict:'This event was changed or deleted. Close and reopen it before editing.', todayDate:'Today: {{date}}', hint:'Select a date to create an event, an event to edit it, or a count for the full agenda.', unavailable:'Events are unavailable. Refresh after the service is updated.', createOnDay:'{{date}}, create event', showDay:'{{date}}, show {{count}} items', count:'{{count}}', continues:'Cont.', projectDate:'Project target date', projectMarker:'Project', emptyDay:'No events on this day.'},
+  calendar: {retry:'Retry save', unconfirmed:'The save result is unconfirmed. Retry to check the same save before editing its contents.', newEvent:'New event', editEvent:'Edit event', title:'Title', allDay:'All day', timezone:'Shanghai time (UTC+8)', start:'Start', end:'End', endDate:'End date (inclusive)', project:'Project (optional)', noProject:'No linked project', notes:'Notes', save:'Save', saving:'Saving…', cancel:'Cancel', close:'Close', delete:'Delete event', confirmDelete:'Confirm delete', deletePrompt:'Delete this event? The linked project will be kept.', invalid:'Enter a title and check the start and end dates and times.', conflict:'This event was changed or deleted. Close and reopen it before editing.', todayDate:'Today: {{date}}', hint:'Select a date to create an event, an event to edit it, or a count for the full agenda.', unavailable:'Events are unavailable. Refresh after the service is updated.', createOnDay:'{{date}}, create event', showDay_one:'{{date}}, show {{count}} item', showDay_other:'{{date}}, show {{count}} items', count:'{{count}}', continues:'Cont.', projectDate:'Project target date', projectMarker:'Project', emptyDay:'No events on this day.'},
   projectStatus: {active: 'In progress', paused: 'Paused', blocked: 'Blocked', done: 'Done', archived: 'Archived', reopen: 'Reopen', change: 'Project status', reason: 'Reason (optional)', noProjects: 'No projects yet.'},
-  overview: {title: 'Overview', machines: 'Connected computers', noMachines: 'No computers connected yet.', projects: 'Project status', calendar: 'Calendar', today: 'Today', weekdays: 'Mon Tue Wed Thu Fri Sat Sun', openProject: 'Open project', previousMonth: 'Previous month', nextMonth: 'Next month', chooseMonth: 'Choose month', calendarHint: 'Select a day to see its projects, or choose a project to set its target date.', selectDay: '{{date}}, {{count}} projects', moreProjects: '{{count}} more', noProjectsOnDay: 'No projects scheduled for this day.', chooseProject: 'Choose a project to schedule', scheduleProject: 'Open project to set date', createProjectFirst: 'Create a project first, then set its target date.'},
+  overview: {title: 'Overview', machines: 'Connected computers', noMachines: 'No computers connected yet.', projects: 'Project status', calendar: 'Calendar', today: 'Today', weekdays: 'Mon Tue Wed Thu Fri Sat Sun', openProject: 'Open project', previousMonth: 'Previous month', nextMonth: 'Next month', chooseMonth: 'Choose month', calendarHint: 'Select a day to see its projects, or choose a project to set its target date.', selectDay_one: '{{date}}, {{count}} project', selectDay_other: '{{date}}, {{count}} projects', moreProjects: '{{count}} more', noProjectsOnDay: 'No projects scheduled for this day.', chooseProject: 'Choose a project to schedule', scheduleProject: 'Open project to set date', createProjectFirst: 'Create a project first, then set its target date.'},
   projectTargetDate: {label: 'Target date', clear: 'Clear', confirmDate: 'Set target date to {{date}}', cancel: 'Cancel'},
-  attention: {needs_attention: 'Needs attention', blocked: 'Blocked', working: 'In progress', done_unread: 'Done, unread', settled: 'Settled', unknown: 'Pending review'},
+  attention: {needs_attention: 'Needs attention', blocked: 'Blocked', working: 'In progress', done_unread: 'Done, unread', settled: 'No action pending', unknown: 'Status unconfirmed'},
   progress: {
     deviceUnreachable: 'The machine cannot be reached. Waiting to reconnect.',
     dispatchedWaiting: 'Dispatched. Waiting for the device to report progress.',
@@ -154,7 +154,7 @@ export default {
 
     newProject: 'New project', noProjects: 'No projects yet.',
 
-    projectWorkCount: 'Work items loaded: {{n}}', projectAttentionCount: '{{n}} still need attention (loaded)',
+    projectWorkCount: 'Work items loaded: {{n}}', projectAttentionCount: 'Loaded items needing attention: {{n}}',
     pickMembers: 'Select at least one member', lead: 'Lead', createProject: 'Create project',
     membersRequired: 'Select at least one partner.', projectGoal: 'Project goal', enterRoom: 'Enter room',
     dreamFailed: 'Dreaming did not finish. The next scheduled time continues from the same place.',
@@ -297,7 +297,7 @@ export default {
 
     serviceConcurrency: 'Service Bot simultaneous turns',
 
-    serviceConcurrencyHint: 'How many different Works one service Bot may run at once. The same Work still has only one running turn. Restart the coordinator to apply a saved change.',
+    serviceConcurrencyHint: 'How many work items a service bot can handle at once. Each item runs one turn at a time. Restart the coordinator to apply a saved change.',
 
     serviceConcurrencyRestart: 'Service Bot turn cap is saved. Restart the coordinator before it runs at the new limit.',
 
@@ -357,7 +357,7 @@ export default {
     rowUseWhen: 'Use when: {{text}}',
     rowExtraArgv: 'Extra arguments: {{argv}}',
     rowStdin: 'Stdin: {{protocol}}',
-    rowTimeout: 'Timeout: {{n}} seconds',
+    rowTimeout: 'Timeout (seconds): {{n}}',
     rowEnabled: 'Enabled',
     rowDisabled: 'Disabled',
     rowEnvLine: 'Environment: {{name}}={{value}}',
@@ -531,16 +531,16 @@ export default {
   composer: {
     newWork: 'Start a new work item with this message',
 
-    uploadingWait: 'Files are still uploading. Please wait before sending.', routeFallback: 'Routing is temporarily degraded; continuing on the existing Work.',
+    uploadingWait: 'Files are still uploading. Please wait before sending.', routeFallback: 'Routing is limited. Continuing the current work.',
 
-    workSwitched: 'Switched to a new Work context.', sendFailed: 'Failed to send', noServer: 'Not connected to the main server yet',
+    workSwitched: 'Switched to another work item.', sendFailed: 'Failed to send', noServer: 'Not connected to the main server yet',
 
     modelImageTooLarge: 'Uploaded {{size}} bytes. The image exceeds the 5 MiB model input limit and can still be sent as a file.',
     fileTooLarge: '{{name}} ({{size}} bytes) exceeds the 8 MiB upload limit', pastedImage: 'Pasted image',
 
     hint: 'Just say what you need; PangPang will link existing work and projects.', uploadFile: 'Upload file', referenceDeviceFile: 'Reference device file',
 
-    uploadingSuffix: ' (uploading…)', removeFile: 'Remove {{name}}', continueTarget: 'Your next message will continue this Work: {{goal}}',
+    uploadingSuffix: ' (uploading…)', removeFile: 'Remove {{name}}', continueTarget: 'Your next message will continue this work: {{goal}}',
 
     movePrevious: 'Also move the previous message into this Work',
 
@@ -587,14 +587,6 @@ export default {
 
   inspector: {
 
-    attn: {
-
-      needsAttention: 'Needs my decision', blocked: 'Blocked', working: 'In progress', doneUnread: 'Done, unread',
-
-      settled: 'Settled', unknown: 'Status unconfirmed',
-
-    },
-
     currentWork: 'Current work', noActiveWork: 'No work in progress yet.', noGoal: '(no goal)', blockedReason: 'Blocked by: ',
 
     cancelling: 'Cancelling… (waiting for the execution boundary to confirm it stopped)', stopWork: 'Stop this work', needsApproval: '⏸ Needs your approval: {{prompt}}',
@@ -602,7 +594,7 @@ export default {
 
     approve: 'Approve', cancel: 'Cancel', unknownStatus: 'Status unknown: {{installation}} · {{host}}. Resolve after verification.',
 
-    reconcile: 'Reconcile result', continueWork: 'Continue this Work', operationFailed: 'Operation failed',
+    reconcile: 'Reconcile result', operationFailed: 'Operation failed',
 
   },
 
@@ -648,7 +640,7 @@ export default {
 
   attention2: {
 
-    title: 'Pending', needsDecision: 'Needs my decision', blocked: 'Blocked',
+    title: 'Pending',
 
     noGoal: '(no goal)', routinePending: 'Routine awaiting approval',
 

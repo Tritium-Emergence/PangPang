@@ -1,4 +1,5 @@
 import {useTranslation} from 'react-i18next';
+import {attentionLabel} from '../display';
 import type {Snapshot, Work} from '../types';
 
 // correctness gate: the 待办 inbox renders the server's attention projection
@@ -45,7 +46,7 @@ export function AttentionPanel({snap, goto}: {snap: Snapshot; goto: Goto}) {
             key={w.id} data-work={w.id} onClick={() => goto.work(w)}
             className="attn-item mt-1 block w-full rounded-lg border border-line bg-surface px-3 py-2 text-left hover:border-brand"
           >
-            <span className={`text-xs font-medium ${w.attention === 'blocked' ? 'text-warn': 'text-brand'}`}>{w.attention === 'needs_attention' ? t('attention2.needsDecision'): t('attention2.blocked')}</span>
+            <span className={`text-xs font-medium ${w.attention === 'blocked' ? 'text-warn': 'text-brand'}`}>{t(attentionLabel[w.attention || 'unknown'] ?? attentionLabel.unknown)}</span>
             <span className="text-xs text-muted"> · {botName(w.owner_bot_id)}</span>
             <span className="mt-0.5 block truncate text-sm">{w.goal || t('attention2.noGoal')}</span>
           </button>

@@ -53,7 +53,7 @@ export async function openCalendarDetail(page, goal, type='work') {
 export const openWorkDetail = (page,goal) => openCalendarDetail(page,goal,'work');
 export async function continueWork(page, goal) {
   const detail=await openWorkDetail(page,goal);
-  await detail.getByRole('button',{name:'继续此 Work',exact:true}).click();
+  await detail.getByRole('button',{name:'继续此工作',exact:true}).click();
 }
 
 // Wait until a bot has no runnable turn, so a spec that measures/sends is not
