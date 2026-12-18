@@ -40,8 +40,9 @@ export function Composer({store, botId}: {store: Store; botId: string}) {
   const [text, setText] = useState('');
   const [sending, setSending] = useState(false);
   const [movePrevious, setMovePrevious] = useState(false);
+  const [newWork, setNewWork] = useState(false);
   const {attached, setAttached, continueTarget, setContinueTarget} = store;
-  useEffect(() => { if (!continueTarget) setMovePrevious(false); }, [continueTarget]);
+  useEffect(() => { if (continueTarget) setNewWork(false); else setMovePrevious(false); }, [continueTarget]);
   const fileRef = useRef<HTMLInputElement>(null);
   const [fileDialog, setFileDialog] = useState(false);
   const [dropping, setDropping] = useState(false);
@@ -91,7 +92,9 @@ export function Composer({store, botId}: {store: Store; botId: string}) {
     try {
       const streamKey = projectId ? 'room:' + projectId : botId;
       const body: Record<string, unknown> = {text: sentText, refs: sentAttached.map((a) => a.id), stream_id: streamId(streamKey)};
-      if (!projectId) {
+      const fresh = newWork && !ct && !projectId;
+      if (fresh) body.new_work = true;
+      else if (!projectId) {
         const cw = sessionStorage.getItem(workKey(botId));
         if (cw) body.work_hint_id = cw;
         const lastSeen = sessionStorage.getItem(lastSeenKey(botId));
@@ -101,7 +104,7 @@ export function Composer({store, botId}: {store: Store; botId: string}) {
       }
       const requestKey = await sendKeyFor(sendIdentity, {
         text: sentText, refs: sentAttached.map((a) => a.id), continueWorkId: projectId ? null : (ct?.id || null),
-        correctToWorkId: !projectId && ct && movePrevious ? ct.id : null,
+        correctToWorkId: !projectId && ct && movePrevious ? ct.id : null, newWork: fresh,
       }, sessionStorage, crypto.subtle, () => crypto.randomUUID());
       prepared = true;
       const res = await api<any>(projectId ? `projects/${projectId}/messages` : `bots/${botId}/messages`, body, requestKey);
@@ -128,6 +131,7 @@ export function Composer({store, botId}: {store: Store; botId: string}) {
         setAttached((prev) => prev.filter((a) => !sentIds.has(a.id)));
         if (ct && store.continueTarget === ct) setContinueTarget(null);
         if (ct) setMovePrevious(false);
+        if (fresh) setNewWork(false);
         await store.refresh();
       }
     } catch (e: any) {
@@ -213,6 +217,7 @@ export function Composer({store, botId}: {store: Store; botId: string}) {
       onDrop={(e) => { e.preventDefault(); setDropping(false); if (e.dataTransfer.files.length) void upload(e.dataTransfer.files); }}
       onSubmit={(e) => { e.preventDefault(); void send(); }}
     >
+      {newWork && !continueTarget && <p className="text-sm font-medium text-brand" role="status">{t('composer.newWork')}</p>}
       <div className="compose-options flex items-center gap-3 text-xs text-muted">
         <span className="compose-hint">{t('composer.hint')}</span>
       </div>
@@ -274,7 +279,14 @@ export function Composer({store, botId}: {store: Store; botId: string}) {
           className="mt-2 w-full resize-none rounded-xl border border-line px-3 py-2"
         />
         <div className="compose-bottom mt-2 flex justify-end">
-          <button id="send" className="rounded-lg bg-brand px-4 py-2 font-medium text-white disabled:opacity-50" disabled={sending || uploads > 0}>{t('composer.send')} →</button>
+          {!store.selectedProjectId && !continueTarget && <button id="new-work" type="button" disabled={sending} aria-pressed={newWork}
+            aria-label={t('composer.newWork')} title={t('composer.newWork')} onClick={() => setNewWork(on => !on)}
+            className="grid h-11 w-11 place-items-center rounded-lg text-muted hover:bg-surface aria-pressed:bg-brand aria-pressed:text-white">
+            <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" aria-hidden="true">
+              <rect x="3" y="3" width="18" height="18" rx="4"/><path d="M12 7v10M7 12h10"/>
+            </svg>
+          </button>}
+          <button id="send" aria-label={t('composer.send') + ' →'} className="rounded-lg bg-brand px-4 py-2 font-medium text-white disabled:opacity-50" disabled={sending || uploads > 0}><span>{t('composer.send')} </span>→</button>
         </div>
       </div>
     </form>

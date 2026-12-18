@@ -344,3 +344,28 @@ test('a thousand loaded artifacts remain ten DOM cards and counts never claim fu
   await expect(page.locator('#artifacts >.panel')).toHaveCount(10);
   await expect(page.locator('#artifacts .artifact-pager .pager-info')).toContainText('第 2 页');
 });
+
+test('explicit new work survives a lost reply and clears only on confirmed retry', async ({page}) => {
+  await login(page);
+  const attempts = [];
+  await page.route('**/api/v1/bots/bot-main/messages', async r => {
+    if(r.request().method() !== 'POST') return r.continue();
+    const response = await r.fetch();
+    attempts.push({body:r.request().postDataJSON(),key:r.request().headers()['idempotency-key'],result:await response.json()});
+    if(attempts.length === 1) return r.fulfill({status:200,body:'{'});
+    return r.fulfill({response});
+  });
+  await page.locator('#new-work').click();
+  await page.locator('#message').fill('从一项独立工作开始');
+  await page.locator('#send').click();
+  await expect(page.locator('#notice')).toContainText('未收到完整的发送回执');
+  await expect(page.locator('#new-work')).toHaveAttribute('aria-pressed','true');
+  await page.locator('#send').click();
+  await expect(page.locator('#new-work')).toHaveAttribute('aria-pressed','false');
+  expect(attempts).toHaveLength(2);
+  expect(attempts[0].key).toBeTruthy();
+  expect(attempts[0].body.new_work).toBe(true);
+  for (const field of ['work_hint_id','last_seen_event_id','continue_work_id','correct_to_work_id']) expect(attempts[0].body).not.toHaveProperty(field);
+  expect(attempts[0].result.route_source).toBe('explicit_new');
+  expect(attempts[1]).toEqual(attempts[0]);
+});
