@@ -112,9 +112,6 @@ class EventStreamContinuityTests(unittest.TestCase):
         self.client.open(req).close()
 
     def tearDown(self):
-        # SSE handlers notice the closed client only on a write after it is gone
-        # (1s ticks); let them exit before the store closes underneath them.
-        time.sleep(2.5)
         self.server.shutdown(); self.server.server_close()
         self.app.store.close(); self.tmp.cleanup()
 
@@ -141,6 +138,60 @@ class EventStreamContinuityTests(unittest.TestCase):
 
     def head(self):
         return self.app.store.event_bounds()[1]
+
+    def subscribe(self, path):
+        stream = self.client.open(self.origin + "/api/v1/" + path, timeout=3)
+        self.addCleanup(stream.close)
+        self.assertEqual(stream.readline(), b"retry: 1000\n")
+        return stream
+
+    def test_logout_closes_both_channels_without_forwarding_later_data(self):
+        events = self.subscribe("events?after=%d" % self.head())
+        live = self.subscribe("bots/bot-main/stream")
+        self.client.open(urllib.request.Request(self.origin + "/api/v1/logout", data=b"{}",
+                         headers={"Origin": self.origin})).close()
+        self.bump(1)
+        for stream in (events, live):
+            self.assertNotIn(b"data:", stream.read())
+
+    def test_expiry_and_shutdown_terminate_existing_streams(self):
+        expired = self.subscribe("events?after=%d" % self.head())
+        with patch("pangpang.http.time.time", return_value=time.time() + 43201):
+            self.app.event_changes.notify()
+            self.assertNotIn(b"data:", expired.read())
+        live = self.subscribe("bots/bot-main/stream")
+        self.server.shutdown()
+        self.assertNotIn(b"data:", live.read())
+
+    def test_rollback_does_not_wake_and_wait_rechecks_a_racing_commit(self):
+        changes = self.app.event_changes
+        before = changes.version()
+        with self.assertRaises(RuntimeError):
+            with self.app.store.atomic():
+                self.bump(1)
+                raise RuntimeError("abort")
+        self.assertEqual(changes.version(), before)
+        self.bump(1)
+        self.assertTrue(changes.wait(before, 0))
+        self.assertTrue(changes.wait(before, 0))  # independent second tab
+        self.assertFalse(changes.wait(changes.version(), 0))
+
+    def test_backlog_drains_and_reconnect_resumes_from_last_read_id(self):
+        head = self.head()
+        self.bump(205)
+        events = self.first_events(204, query="?after=%d" % head)
+        self.assertEqual([e["id"] for e in events], list(range(head + 1, head + 205)))
+        resumed = self.first_events(headers={"Last-Event-ID": str(events[-1]["id"])})
+        self.assertEqual(resumed[0]["id"], self.head())
+
+    def test_slow_subscriber_resets_after_retention_gap(self):
+        events = self.subscribe("events?after=%d" % self.head())
+        with patch.object(store_module, "EVENT_RETENTION", 4), patch.object(store_module, "EVENT_PRUNE_EVERY", 4):
+            with self.app.store.atomic():
+                self.bump(64)
+        self.assertEqual(events.readline(), b"\n")
+        self.assertEqual(events.readline(), ("id: %d\n" % self.head()).encode())
+        self.assertEqual(json.loads(events.readline()[6:]), {"type": "reset"})
 
     def test_empty_room_stream_only_binds_after_first_write(self):
         project = self.app.create_project("bot-main", {"title": "Empty"})

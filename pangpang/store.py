@@ -8,8 +8,29 @@ import time
 import uuid
 
 
+EVENT_PAGE_SIZE = 200
 EVENT_RETENTION = 4096
 EVENT_PRUNE_EVERY = 1024
+
+
+class ChangeSignal:
+    """A broadcast hint. Sample before reading state, never hold across I/O."""
+    def __init__(self):
+        self._condition = threading.Condition()
+        self._version = 0
+
+    def version(self):
+        with self._condition:
+            return self._version
+
+    def notify(self):
+        with self._condition:
+            self._version += 1
+            self._condition.notify_all()
+
+    def wait(self, since, timeout):
+        with self._condition:
+            return self._condition.wait_for(lambda: self._version != since, timeout)
 
 
 def encode(value):
@@ -877,7 +898,7 @@ class Store:
 
     def events(self, after=0):
         with self.lock:
-            return [dict(r) for r in self.db.execute("SELECT * FROM events WHERE seq>? ORDER BY seq LIMIT 200", (after,))]
+            return [dict(r) for r in self.db.execute("SELECT * FROM events WHERE seq>? ORDER BY seq LIMIT ?", (after, EVENT_PAGE_SIZE))]
 
     def event_bounds(self):
         """(floor, head): the oldest retained seq and the high-water seq ever
