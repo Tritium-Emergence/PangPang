@@ -296,7 +296,10 @@ def main(argv=None):
     parser = _parser()
     args, rest = parser.parse_known_args(argv)
     if args.show_access_key:
-        return show_existing_key(args, rest, parser, source=is_source_checkout())
+        source = is_source_checkout()
+        if source and args.role == "cloud":
+            os.chdir(source_root())  # match the editable cloud entry below
+        return show_existing_key(args, rest, parser, source=source)
     if args.role in {"backup", "restore"}:
         return _run_backup_command(args.role, rest, args.data)
     if sys.version_info < (3, 11):

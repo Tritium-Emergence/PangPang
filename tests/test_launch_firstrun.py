@@ -82,7 +82,7 @@ class ReadOnlyAccessKeyTests(unittest.TestCase):
         for name in ("PANGPANG_TOKEN", "XIAN_PANGPANG_TOKEN"):
             os.environ.pop(name, None)
         self.enterContext(patch("pangpang.cli.source_root", return_value=self.root))
-        self.enterContext(patch("pangpang.cli.os.chdir"))
+        self.enterContext(contextlib.chdir(Path.cwd()))
         for target in ("pangpang.cli.resolve_access_token", "pangpang.product_runtime.prepare_product",
                        "pangpang.cli.dispatch", "pangpang.cli.ensure_model_runtime", "pangpang.cli.subprocess.call"):
             self.enterContext(patch(target, side_effect=AssertionError("entered startup")))
@@ -114,6 +114,22 @@ class ReadOnlyAccessKeyTests(unittest.TestCase):
             self.assertIn("a" * 32, self.run_cli())
             self.assertNotIn("a" * 32, self.run_cli(tty=False, success=False))
         self.assertEqual(before, snapshot())
+
+    def test_relative_data_follows_cloud_startup_in_checkout_and_wheel(self):
+        caller = self.root / "caller"
+        caller.mkdir()
+        for base, marker in ((self.root, "x"), (caller, "y")):
+            data = base / "data"
+            data.mkdir(mode=0o700)
+            vault = Vault(data / "vault")
+            vault.set("web-access-token", marker * 32)
+            vault.close()
+        self.args[-1] = "data"
+        for source, expected in ((False, "y"), (True, "x")):
+            with contextlib.chdir(caller), patch("pangpang.layout.is_source_checkout", return_value=source):
+                result = self.run_cli()
+                self.assertIn(expected * 32, result)
+                self.assertNotIn(("y" if source else "x") * 32, result)
 
     def test_missing_key_or_directory_never_provisions(self):
         self.run_cli(success=False)
