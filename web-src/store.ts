@@ -1,6 +1,6 @@
 import {useCallback, useEffect, useRef, useState} from 'react';
 import {api, ApiError, InvalidResponse} from './api';
-import {applyPreviewFrame, mergeRefreshScope, mergeRefreshWant, reconcilePendingSends, refreshWant, type PendingSend, type RefreshScope, type RefreshWant} from './pure';
+import {applyPreviewFrame, type PreviewFrame, type PreviewState, mergeRefreshScope, mergeRefreshWant, reconcilePendingSends, refreshWant, type PendingSend, type RefreshScope, type RefreshWant} from './pure';
 import type {Snapshot, Message, Artifact} from './types';
 
 // THE single data coordinator: "one root data entry, no second domain
@@ -14,7 +14,51 @@ import type {Snapshot, Message, Artifact} from './types';
 // burst of /events during an active turn collapses into one in-flight refresh + one
 // replay (not N concurrent snapshot fetches).
 
-export interface Preview {text: string; rev: number; done: boolean; bot_id?: string}
+// One buffer per coordinator. Fold every revision, publish at most one immutable
+// snapshot per paint. Only the chat subscribes, never the application root.
+function createPreviews() {
+  const listeners = new Set<() => void>();
+  const pending = new Map<string, PreviewState>();
+  let snapshot = new Map(pending);
+  let paint: number | undefined;
+  function publish() {
+    paint = undefined;
+    snapshot = new Map(pending);
+    listeners.forEach(notify => notify());
+  }
+  function schedule() {
+    if (paint === undefined) paint = requestAnimationFrame(publish);
+  }
+  return {
+    subscribe(notify: () => void) {
+      listeners.add(notify);
+      return () => { listeners.delete(notify); };
+    },
+    getSnapshot: (): ReadonlyMap<string, PreviewState> => snapshot,
+    frame(id: string, frame: PreviewFrame) {
+      const before = pending.get(id);
+      const next = applyPreviewFrame(before, frame);
+      if (!next || next === before) return;
+      pending.set(id, next);
+      schedule();
+    },
+    prune(persisted: Set<string | undefined>, live: Set<string> | null) {
+      for (const id of pending.keys()) {
+        if (persisted.has(id) || (live && !live.has(id))) {
+          pending.delete(id);
+          schedule();
+        }
+      }
+    },
+    clear() {
+      if (paint !== undefined) cancelAnimationFrame(paint);
+      paint = undefined;
+      pending.clear();
+      if (snapshot.size) publish();
+    },
+  };
+}
+
 export interface ContinueTarget {id: string; goal: string}
 export interface Attachment {id: string; name: string; preview?: string; uploading?: boolean; oversizedImageBytes?: number}
 export interface ProjectDateSuggestion {projectId: string; date: string}
@@ -49,7 +93,7 @@ export interface Store {
   setPreviewArtifact: (artifact: Artifact | null) => void;
   snapshot: Snapshot | null;
   messages: Message[];
-  previews: Map<string, Preview>; // turn_id -> ephemeral streaming preview
+  previews: ReturnType<typeof createPreviews>; // turn_id -> ephemeral streaming preview
   pendingSends: PendingSend[];
   pushPendingSend: (pending: PendingSend) => void;
   dropPendingSend: (id: string) => void;
@@ -94,7 +138,7 @@ export function useStore(gotoChat: () => void): Store {
   const [messagesFailed, setMessagesFailed] = useState(false);
   const [messagesLoading, setMessagesLoading] = useState(true);
   const [messages, setMessages] = useState<Message[]>([]);
-  const [previews, setPreviews] = useState<Map<string, Preview>>(new Map());
+  const [previews] = useState(createPreviews);
   const [pendingSends, setPendingSends] = useState<PendingSend[]>([]);
   const [authed, setAuthed] = useState<boolean | null>(null);
   const [selected, setSelected] = useState('bot-main');
@@ -134,7 +178,7 @@ export function useStore(gotoChat: () => void): Store {
     setMessages([]);
     setMessagesLoading(true);
     setPendingSends([]);
-    setPreviews(new Map());
+    previews.clear();
     setPreviewArtifact(null);
     setAttached([]);
     setContinueTarget(null);
@@ -183,14 +227,7 @@ export function useStore(gotoChat: () => void): Store {
     const liveTurns = snap
       ? new Set((snap.turns || []).filter((t) => ['queued', 'running', 'starting'].includes(t.status || '')).map((t) => t.id))
 : null;
-    setPreviews((prev) => {
-      let changed = false;
-      const n = new Map(prev);
-      for (const [turnId] of prev) {
-        if (persisted.has(turnId) || (liveTurns && !liveTurns.has(turnId))) { n.delete(turnId); changed = true; }
-      }
-      return changed ? n: prev;
-    });
+    previews.prune(persisted, liveTurns);
   }, [endSession]);
 
   const refresh = useCallback(async (scope: RefreshScope = 'all') => {
@@ -267,7 +304,7 @@ export function useStore(gotoChat: () => void): Store {
     setMessages([]);
     setMessagesLoading(true);
     setMessagesFailed(false);
-    setPreviews(new Map());
+    previews.clear();
     setContinueTarget(null);
     setAttached(() => []);
     setPreviewArtifact(null);
@@ -289,7 +326,7 @@ export function useStore(gotoChat: () => void): Store {
     setMessages([]);
     setMessagesLoading(true);
     setMessagesFailed(false);
-    setPreviews(new Map());
+    previews.clear();
     setContinueTarget(null);
     setAttached(() => []);
     setPreviewArtifact(null);
@@ -367,27 +404,16 @@ export function useStore(gotoChat: () => void): Store {
       if (generation.current !== epoch) return;
       let m: any;
       try { m = JSON.parse(e.data); } catch { return; }
-      if (!m.turn_id) return;
+      if (!m?.turn_id) return;
+      previews.frame(m.turn_id, m);
       if (m.done) {
         // Mark the preview done but KEEP it until the durable final message with the
         // same turn_id arrives (pruned in refresh()). This retain-until-persisted
         // handoff prevents a flash gap where neither preview nor final is shown.
         // Turn completion always re-reads the snapshot: the stream is not authority.
-        setPreviews((prev) => {
-          const next = applyPreviewFrame(prev.get(m.turn_id), {done: true});
-          if (!next) return prev;
-          const n = new Map(prev); n.set(m.turn_id, next); return n;
-        });
         window.clearTimeout(refreshTimer);
         refreshTimer = window.setTimeout(() => void refresh('all'), 50);
-        return;
       }
-      setPreviews((prev) => {
-        const cur = prev.get(m.turn_id);
-        const next = applyPreviewFrame(cur, m);
-        if (!next || next === cur) return prev;
-        const n = new Map(prev); n.set(m.turn_id, next); return n;
-      });
     };
     es.onerror = () => {};
     return () => { window.clearTimeout(refreshTimer); es.close(); };
