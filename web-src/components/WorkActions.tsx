@@ -1,8 +1,9 @@
 import {useState} from 'react';
 import {useTranslation} from 'react-i18next';
 import type {Store} from '../store';
-import type {BotProposal, Routine, Task, Work} from '../types';
-import {api} from '../api';
+import type {BotProposal, Claim, Routine, Task, Work} from '../types';
+import {ReviewDialog} from './ReviewDialog';
+import {api, InvalidResponse} from '../api';
 import {RunPreview} from './RunPreview';
 import {ApprovalButtons} from './ApprovalButtons';
 import {activitySummary, displayedReachability, operatorStatement, progressPhaseText} from '../pure';
@@ -192,11 +193,49 @@ export function Act({label, run, store, ghost}: {label: string; run: () => Promi
 );
 }
 
-export function RecoveryActions({task, store}: {task: Task; store: Store}) {
+type EvidenceTarget = {claim: Claim; task?: never; resolution?: never} |
+  {task: Task; resolution: 'confirmed_never_started' | 'confirmed_stopped'; claim?: never};
+
+export function EvidenceAction({store, task, resolution, claim}: {store: Store} & EvidenceTarget) {
   const {t: tr} = useTranslation();
-  return <div className="mt-2 flex flex-wrap gap-2">{(['confirmed_never_started', 'confirmed_stopped'] as const).map((resolution) => <Act key={resolution} ghost label={resolution === 'confirmed_never_started' ? tr('workpane.confirmNeverStarted'): tr('workpane.confirmStopped')} store={store} run={async () => {
-    const evidence = prompt(tr('workpane.recoveryEvidencePrompt', {label: tr('workpane.operatorResolveNoteLabel')}))?.trim();
-    if (!evidence || !confirm(resolution === 'confirmed_never_started' ? tr('workpane.recoveryConfirmNeverStarted'): tr('workpane.recoveryConfirmStopped'))) return;
-    await api(`tasks/${task.id}/resolve`, {resolution, evidence});
-  }} />)}</div>;
+  const [evidence, setEvidence] = useState<string | null>(null);
+  const never = resolution === 'confirmed_never_started';
+  const title = claim ? tr('workpane.submitAndRelease') : never ? tr('workpane.confirmNeverStarted') : tr('workpane.confirmStopped');
+  const question = claim ? tr('workpane.claimConfirm') : never ? tr('workpane.recoveryConfirmNeverStarted') : tr('workpane.recoveryConfirmStopped');
+  const note = evidence?.trim() || '';
+  const submit = async () => {
+    const result = claim
+      ? await api('claims/' + encodeURIComponent(claim.id) + '/resolve', {confirmed_stopped: true, evidence: note})
+      : await api('tasks/' + encodeURIComponent(task.id) + '/resolve', {resolution, evidence: note});
+    const pending = !claim && result.status === 'unknown' && result.resolution_status === 'awaiting_device_receipt';
+    if (result.id !== (claim || task).id || (!pending && result.status !== (claim ? 'released' : 'cancelled'))) throw new InvalidResponse();
+    store.setNotice(pending ? tr('workpane.awaitingReceipt') : null);
+    await store.refresh();
+  };
+  return <>
+    <button type="button" className="rounded-lg border border-line px-3 py-2 text-sm" onClick={() => setEvidence('')}>{title}</button>
+    {evidence !== null && <ReviewDialog title={title} question={question} valid={[...note].length >= 10} close={() => setEvidence(null)} submit={submit}>
+      <p className="break-all">{claim ? claim.key || claim.id : [task.host_id, task.id].filter(Boolean).join(' · ')}</p>
+      <label className="block">{claim ? tr('workpane.claimEvidencePrompt') : tr('workpane.recoveryEvidencePrompt', {label: tr('workpane.operatorResolveNoteLabel')})}
+        <textarea autoFocus rows={4} value={evidence} className="mt-2 block w-full rounded-lg border border-line p-2 text-base" onChange={e => setEvidence(e.target.value)} />
+      </label>
+    </ReviewDialog>}
+  </>;
+}
+
+export function RecoveryActions({task, store}: {task: Task; store: Store}) {
+  const {t} = useTranslation();
+  const host = store.snapshot?.hosts.find(h => h.id === task.host_id);
+  const device = store.snapshot?.devices?.find(d => d.id === task.host_id);
+  const reason = task.unknown_reason;
+  const explanation = reason === 'receipt_missing' || reason === 'process_gone' ? t('workpane.receiptMissing')
+    : reason === 'executor_launch_unconfirmed' || reason === 'start_denied_indeterminate' ? t('workpane.launchUncertain')
+    : reason === 'execution_overran_deadline' ? t('workpane.overDeadline') : t('workpane.evidenceMissing');
+  return <div className="mt-2 space-y-2 break-words text-sm">
+    <p>{host?.name || task.host_id || t('filePreview.unknown')} · {explanation}</p>
+    {device?.revoked ? <p>{t('workpane.hostRevoked')}</p> : device?.online === false && <p>{t('workpane.hostOffline')}</p>}
+    {task.operator_resolution_requested ? <p role="status">{t('workpane.awaitingReceipt')}</p> :
+      <div className="flex flex-wrap gap-2">{(['confirmed_never_started', 'confirmed_stopped'] as const).map(resolution =>
+        <EvidenceAction key={resolution} store={store} task={task} resolution={resolution} />)}</div>}
+  </div>;
 }

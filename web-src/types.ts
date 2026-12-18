@@ -48,6 +48,8 @@ export interface Bot {
 
 export interface Task {
   id: string;
+  unknown_reason?: string;
+  operator_resolution_requested?: string;
   status: string;
   work_id?: string;
   owner_bot_id?: string;

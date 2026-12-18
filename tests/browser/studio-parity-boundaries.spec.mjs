@@ -125,18 +125,93 @@ test('Markdown image zoom opens and closes by button, backdrop and Escape', asyn
 test('recovery submits distinct conclusions and evidence, cancellation submits nothing', async ({page}) => {
   await project(page, s => { s.tasks = [{id: 'resolve-proof', status: 'unknown', prompt: '隔离任务'}]; });
   const submitted = [];
-  await page.route('**/api/v1/tasks/resolve-proof/resolve', r => { submitted.push(r.request().postDataJSON()); return r.fulfill({json: {}}); });
+  await page.route('**/api/v1/tasks/resolve-proof/resolve', r => {
+    submitted.push(r.request().postDataJSON());
+    return r.fulfill({json: {id:'resolve-proof',status:'cancelled'}});
+  });
   await login(page); await gotoWork(page);
   const evidence = '已经核对设备进程与启动记录，核验结论属实';
-  let cancel = false;
-  page.on('dialog', async d => { if (cancel) await d.dismiss(); else await d.accept(d.type() === 'prompt' ? evidence: undefined); });
+  const modal = page.locator('#action-review');
   for (const [label, resolution] of [['确认从未启动', 'confirmed_never_started'], ['确认已停止', 'confirmed_stopped']]) {
     await page.locator('#tasks').getByRole('button', {name: label}).click();
-    await expect.poll(() => submitted.some(x => x.resolution === resolution)).toBe(true);
+    await modal.locator('textarea').fill('  12345678😀  ');
+    await expect(modal.getByText('核对信息')).toBeDisabled();
+    await modal.locator('textarea').fill('  '+evidence+' ');
+    await modal.getByText('核对信息').click();
+    await expect(modal.locator('textarea')).toBeDisabled();
+    await modal.getByText('确认提交').click();
+    await expect(modal).toHaveCount(0);
     expect(submitted.at(-1)).toEqual({resolution, evidence});
   }
-  cancel = true; await page.locator('#tasks').getByRole('button', {name: '确认已停止'}).click();
-  await expect(page.locator('#tasks').getByRole('button', {name: '确认已停止'})).toBeEnabled(); expect(submitted).toHaveLength(2);
+  await page.locator('#tasks').getByRole('button', {name: '确认已停止'}).click();
+  await modal.locator('textarea').fill(evidence);
+  await modal.getByText('核对信息').click();
+  await page.keyboard.press('Escape');
+  await expect(modal).toHaveCount(0);
+  expect(submitted).toHaveLength(2);
+});
+
+test('a claim requires a separate review and keeps its note after rejection', async ({page}) => {
+  await project(page, s => { s.claims = [{id:'held',key:'local-inference',status:'unknown'}]; });
+  const sent = [];
+  await page.route('**/api/v1/claims/held/resolve', r => {
+    sent.push(r.request().postDataJSON());
+    return sent.length === 1 ? r.fulfill({status:409,json:{code:'claim_busy'}}) : r.fulfill({json:{id:'held',status:'released'}});
+  });
+  await login(page); await gotoWork(page);
+  await page.getByText('提交核验并释放',{exact:true}).click();
+  const modal = page.locator('#action-review');
+  const evidence = '已经核实推理停止，资源已空闲';
+  await modal.locator('textarea').fill(evidence);
+  await modal.getByText('核对信息').click();
+  expect(sent).toEqual([]);
+  await modal.getByText('确认提交').click();
+  await expect(modal.getByRole('alert')).toContainText('claim_busy');
+  await expect(modal.locator('textarea')).toHaveValue(evidence);
+  await modal.getByText('核对信息').click();
+  await modal.getByText('确认提交').click();
+  await expect(modal).toHaveCount(0);
+  expect(sent).toEqual(Array(2).fill({confirmed_stopped:true, evidence}));
+});
+
+test('chat recovery keeps revoked execution isolated, including during a delayed response', async ({page}) => {
+  let posted = 0, release, pending = false;
+  const hold = new Promise(resolve => {release = resolve;});
+  await project(page, s => {
+    s.hosts.push({id:'gone',name:'旧电脑',transport:'connector'});
+    s.devices.push({id:'gone',revoked:true,online:false});
+    s.tasks = [{id:'chat-unknown',host_id:'gone',owner_bot_id:'bot-main',work_id:'live-work',status:'unknown',
+      unknown_reason:'internal-test-sensitive',operator_resolution_requested:pending?'confirmed_stopped':undefined}];
+  });
+  await page.route('**/api/v1/tasks/chat-unknown/resolve', async r => {
+    posted++; await hold; pending=true;
+    await r.fulfill({json:{id:'chat-unknown',status:'unknown',resolution_status:'awaiting_device_receipt'}});
+  });
+  await login(page);
+  const card = page.getByTestId('chat-log').locator('[data-task="chat-unknown"]');
+  await expect(card).toContainText('旧电脑');
+  await expect(card).toContainText('设备已撤销');
+  await expect(card).not.toContainText('internal-test-sensitive');
+  const modal = page.locator('#action-review');
+  for (const [width,height] of [[320,568],[390,844],[844,390],[1280,800]]) {
+    await page.setViewportSize({width,height});
+    await card.getByText('确认已停止').click();
+    await expect(modal).toBeVisible();
+    expect(await modal.evaluate(el=>el.scrollWidth<=el.clientWidth+1)).toBeTruthy();
+    await modal.locator('textarea').fill('已核对该设备执行记录，进程已停止');
+    await modal.getByText('核对信息').click();
+    if(width!==1280) await modal.getByText('取消',{exact:true}).click();
+  }
+  expect(posted).toBe(0);
+  try {
+    await modal.getByText('确认提交').dblclick();
+    await expect.poll(()=>posted).toBe(1);
+    await page.keyboard.press('Escape');
+    await expect(modal).toBeVisible();
+  } finally {release();}
+  await expect(card).toContainText('等待设备回执');
+  await expect(card.getByText('确认已停止')).toHaveCount(0);
+  expect(posted).toBe(1);
 });
 
 test('a new local profile card submits the typed endpoint and shows the command', async ({page}) => {

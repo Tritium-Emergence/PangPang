@@ -11,7 +11,9 @@ const long = 'Long detail '.repeat(80) + 'DETAIL END';
 async function seed(page, proposal = () => ({})) {
   await project(page, (s) => {
     s.artifacts = [file, textFile];
-    s.hosts = [{id: 'local', name: 'My laptop', transport: 'local'}];
+    s.hosts = [{id: 'local', name: 'My laptop', transport: 'local'},
+      ...['other-pc','disabled','revoked','offline'].map(id=>({id,transport:'connector',os:'linux'}))];
+    s.devices = s.hosts.slice(1).map(({id})=>({id,online:id!=='offline',revoked:id==='revoked',allow_file_receive:id!=='disabled'}));
     s.installations = [{id: 'executor-local', adapter: 'codex', host_id: 'local'}];
     s.probes = [{id: 'executor-local', available: true, version: 'CLI 2.1.310 https://private.test --flag-secret'}];
     s.setup.capabilities = [];
@@ -45,17 +47,37 @@ test('chat chips open the existing inspector with metadata, download and referen
   const download = page.waitForEvent('download');
   await preview.locator('a[download]').click();
   expect((await download).suggestedFilename()).toBe('sample.png');
-  let copied;
+  const copies = [];
   await page.route('**/api/v1/artifacts/inspector-file/copy', (route) => {
-    copied = route.request().postDataJSON();
-    return route.fulfill({json: {ok: true}});
+    const request = route.request().postDataJSON();
+    copies.push(request);
+    if (copies.length === 1) return route.fulfill({status:409,json:{code:'file_exists'}});
+    return route.fulfill({json: {id:'copied',source:file.id,...request}});
   });
-  const replies = ['other-pc', '/workspace/copied.png'];
-  const answer = (dialog) => dialog.accept(replies.shift());
-  page.on('dialog', answer);
-  await preview.getByRole('button', {name: '复制到其他主机', exact: true}).click();
-  await expect.poll(() => copied).toEqual({host_id: 'other-pc', path: '/workspace/copied.png'});
-  page.off('dialog', answer);
+  const open = preview.getByRole('button', {name: '复制到其他主机', exact: true});
+  await open.click();
+  const form = page.locator('#action-review');
+  await expect(form.locator('option')).toHaveCount(2);
+  await form.locator('select').selectOption('other-pc');
+  for (const invalid of ['relative','/workspace/../leak','/folder/']) {
+    await form.locator('input').fill(invalid);
+    await expect(form.getByText('核对信息')).toBeDisabled();
+  }
+  await form.getByText('取消').click();
+  expect(copies).toEqual([]);
+  await open.click();
+  await form.locator('select').selectOption('other-pc');
+  await form.locator('input').fill('/workspace/copied.png');
+  await form.getByText('核对信息').click();
+  expect(copies).toEqual([]);
+  await form.getByText('确认提交').click();
+  await expect(form.getByRole('alert')).toBeVisible();
+  await expect(form.locator('input')).toHaveValue('/workspace/copied.png');
+  await form.locator('input').fill('/workspace/new.png');
+  await form.getByText('核对信息').click();
+  await form.getByText('确认提交').click();
+  await expect(form).toHaveCount(0);
+  expect(copies).toEqual([{host_id:'other-pc',path:'/workspace/copied.png'},{host_id:'other-pc',path:'/workspace/new.png'}]);
   await preview.getByRole('button', {name: '引用到对话', exact: true}).click();
   await expect(page.locator('#file-inspector')).toHaveCount(0);
   await expect(page.locator('#work-inspector')).toBeVisible();
@@ -63,6 +85,29 @@ test('chat chips open the existing inspector with metadata, download and referen
   await expect(preview).toBeVisible();
   await preview.getByRole('button', {name: '关闭文件预览'}).click();
   await expect(page.locator('#work-inspector')).toBeVisible();
+});
+
+test('a mismatched copy receipt cannot confirm a write or silently retry on mobile', async ({page}) => {
+  await page.setViewportSize({width:320,height:568});
+  await seed(page);
+  let copies = 0;
+  await page.route('**/api/v1/artifacts/inspector-file/copy', r => {
+    copies++;
+    return r.fulfill({json:{id:'copied',host_id:'wrong-host',source:file.id,path:'/file.png'}});
+  });
+  await page.locator('.msg-media [data-file-chip="inspector-file"]').click();
+  const button = page.locator('#file-inspector').getByText('复制到其他主机');
+  await button.click();
+  const modal = page.locator('#action-review');
+  await modal.locator('select').selectOption('other-pc');
+  await modal.locator('input').fill('/file.png');
+  await modal.getByText('核对信息').click();
+  await modal.getByText('确认提交').click();
+  await expect(modal.getByRole('alert')).toContainText('尚未确认');
+  await expect(modal.getByText('确认提交')).toHaveCount(0);
+  await page.keyboard.press('Escape');
+  await expect(button).toBeFocused();
+  expect(copies).toBe(1);
 });
 
 test('artifact cards stay compact and text documents are escaped in the inspector', async ({page}) => {

@@ -123,6 +123,15 @@ export default {
     dream_rollback_conflict: '当前记忆已经变了，这次没有回退。',
   },
   workpane: {
+    reviewAction: '核对信息', confirmAction: '确认提交', submittingAction: '提交中…', editAction: '返回修改',
+    actionUnconfirmed: '结果尚未确认。请先核对任务或目标文件，避免重复操作。',
+    awaitingReceipt: '已提交人工核实，仍在等待设备回执。工作目录继续隔离。',
+    hostRevoked: '设备已撤销，无法继续接收它的回执。', hostOffline: '设备离线，尚无法核实执行状态。',
+    receiptMissing: '未收到可核实的结束回执。', launchUncertain: '无法确认执行器是否启动。',
+    overDeadline: '已超过执行时限，未确认进程已停止。', evidenceMissing: '现有记录不足以确认执行结果。',
+    noCopyTarget: '暂无可接收文件的其他主机。请检查设备连接和文件接收权限。',
+    invalidCopyPath: '请输入目标主机上的绝对文件路径，不能包含 . 或 .. 路径段。',
+    copyReview: '确认将文件复制到以下新路径？已有文件不会被覆盖。',
     reviewAndApprove: '查看详情并批准',
 
     prevPage: '上一页', nextPage: '下一页',

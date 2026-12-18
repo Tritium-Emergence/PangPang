@@ -128,6 +128,15 @@ export default {
   },
 
   workpane: {
+    reviewAction: 'Review details', confirmAction: 'Confirm submission', submittingAction: 'Submitting…', editAction: 'Edit details',
+    actionUnconfirmed: 'Outcome unconfirmed. Check the task or target file before trying again.',
+    awaitingReceipt: 'Review submitted. The workspace remains isolated until a device receipt arrives.',
+    hostRevoked: 'Device revoked. Its receipts can no longer be accepted.', hostOffline: 'Device offline. Execution is unverified.',
+    receiptMissing: 'No verifiable completion receipt.', launchUncertain: 'Executor start could not be confirmed.',
+    overDeadline: 'Deadline exceeded. The process may still be running.', evidenceMissing: 'Insufficient evidence to confirm the outcome.',
+    noCopyTarget: 'No other host can receive files. Check connectivity and file receiving permissions.',
+    invalidCopyPath: 'Enter an absolute file path on the target host without . or .. segments.',
+    copyReview: 'Copy to the new path below? Existing files will not be overwritten.',
     reviewAndApprove: 'Review and approve',
 
 
