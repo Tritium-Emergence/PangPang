@@ -5,7 +5,7 @@
 // not scrollports either.
 import {test, expect} from '@playwright/test';
 import {project} from './_parity.mjs';
-import {login} from './_studio.mjs';
+import {login, TOKEN} from './_studio.mjs';
 
 const msg = (id, created, content, extra = {}) => ({id, created, bot_id: 'bot-main', from: 'bot-main', kind: 'assistant', content, ...extra});
 const TABLE = '| 交易类型 | 次数 | 胜率 | 平均盈亏 | 风险说明 | 备注 |\n|---|---|---|---|---|---|\n' +
@@ -148,4 +148,41 @@ test('a long work goal on the progress title wraps and cannot pan the transcript
   expect(m.messages.sw).toBeLessThanOrEqual(m.messages.cw + 1);
   expect(m.messages.left).toBe(0);
   await page.unrouteAll({behavior: 'ignoreErrors'});
+});
+
+for (const locale of ['zh-CN','en-US']) test('200% text keeps the draft, actions and warning readable in ' + locale, async ({page}) => {
+  await page.setViewportSize({width:320, height:844});
+  const body = '项目状态与下一步安排 '.repeat(20) + 'longUnbrokenReference'.repeat(15);
+  await project(page, s => { s.turns = []; s.tasks = []; s.work = []; }, [msg('large', 1, body)]);
+  await page.addInitScript(l => localStorage.setItem('pangpang.uiLocale.v1', l), locale);
+  await page.goto('/');
+  await page.locator('#token').fill(TOKEN);
+  await page.locator('#login-form button').click();
+  await expect(page.locator('html')).toHaveAttribute('lang', locale);
+  await expect(page.getByTestId('assistant-msg')).toContainText('longUnbrokenReference');
+  await page.evaluate(() => { document.documentElement.style.fontSize = '200%'; });
+  await page.locator('#message').fill(body);
+  await page.locator('#new-work').click();
+  await expect(page.locator('#composer [role=status]')).toBeVisible();
+  const metrics = await page.evaluate(() => {
+    const field = document.querySelector('#message'), css = getComputedStyle(field);
+    return {
+      width: field.clientWidth - parseFloat(css.paddingLeft) - parseFloat(css.paddingRight),
+      font: parseFloat(css.fontSize),
+      clipped: ['#messages','#composer','#message','#send','#new-work'].filter(id => {
+        const el = document.querySelector(id), r = el.getBoundingClientRect();
+        return r.left < 0 || r.right > innerWidth || r.bottom > innerHeight + 1 || el.scrollWidth > el.clientWidth + 1;
+      }),
+    };
+  });
+  expect(metrics.font).toBe(32);
+  expect(metrics.width).toBeGreaterThanOrEqual(3 * metrics.font);
+  expect(metrics.clipped).toEqual([]);
+  await page.route('**/api/v1/bots/*/messages', r => r.request().method() === 'POST'
+    ? r.fulfill({status:409, json:{code:'installation_config_changed'}}) : r.fallback());
+  await page.locator('#send').click();
+  await expect(page.locator('#notice')).toBeVisible();
+  await expect(page.locator('#notice')).toHaveCSS('font-size','32px');
+  await page.locator('#notice button').click();
+  await expect(page.locator('#message')).toHaveValue(body);
 });
