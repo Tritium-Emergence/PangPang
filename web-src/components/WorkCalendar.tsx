@@ -332,7 +332,7 @@ function TreeRow({
 
 export function WorkCalendar({ store }: { store: Store }) {
   const word = useWords(),
-    { i18n } = useTranslation();
+    { i18n, t } = useTranslation();
   const [today, setToday] = useState(() => dateInZone(Date.now())),
     [selected, setSelectedDate] = useState(today),
     [anchor, setAnchor] = useState(today);
@@ -1237,7 +1237,7 @@ export function WorkCalendar({ store }: { store: Store }) {
                 ) : null}
                 {detail.can_continue ? (
                   <button onClick={() => gotoConversation(detail, true)}>
-                    {word("继续此 Work", "Continue this Work")}
+                    {t("workpane.continueWork")}
                   </button>
                 ) : null}
                 {detail.owner_bot_id ? (

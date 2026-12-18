@@ -359,9 +359,9 @@ test('continue selects owning Bot before installing the exact one-shot target', 
   await expect(page.locator('#continue-target')).toHaveCount(0);
   await selectBot(page, BOT.main); await gotoWork(page);
   await openWorkDetail(page,'另一个 Bot 的工作');
-  await page.locator('#work-calendar-detail').getByRole('button',{name:'继续此 Work',exact:true}).click();
+  await page.locator('#work-calendar-detail').getByRole('button',{name:'继续此工作',exact:true}).click();
   await expect(page.locator('#bot-name')).toHaveText(BOT.aux);
-  await expect(page.locator('#continue-target')).toContainText('下一条消息将继续此 Work：另一个 Bot 的工作');
+  await expect(page.locator('#continue-target')).toContainText('下一条消息将继续此工作：另一个 Bot 的工作');
   let sent;
   await page.route('**/api/v1/bots/*/messages', (r) => { if (r.request().method() !== 'POST') return r.continue(); sent = r.request().postDataJSON(); return r.fulfill({status: 503, json: {code: 'temporary'}}); });
   await page.locator('#message').fill('继续'); await page.locator('#send').click(); await expect(page.locator('#notice')).toContainText('temporary');
@@ -407,7 +407,7 @@ test('routing fallback and Work switch are reported from the send response', asy
   await login(page);
   await page.route('**/api/v1/bots/*/messages', (r) => r.request().method() === 'POST' ? r.fulfill({json: {message_id: 'accepted', work_id: 'current', ...result}}): r.continue());
   await page.locator('#message').fill('第一条'); await page.locator('#send').click(); await expect(page.locator('#notice')).toContainText('路由服务暂时降级'); await expect(page.locator('#send')).toBeEnabled();
-  result = {work_switched: true}; await page.locator('#message').fill('第二条'); await page.locator('#send').click(); await expect(page.locator('#notice')).toContainText('已切换到新的 Work 上下文');
+  result = {work_switched: true}; await page.locator('#message').fill('第二条'); await page.locator('#send').click(); await expect(page.locator('#notice')).toContainText('已切换到另一项工作');
 });
 
 // A user can write the next message while the previous POST is still in flight.

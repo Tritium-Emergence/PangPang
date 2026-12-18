@@ -5,7 +5,7 @@ import {conversationActivity, inspectorWorkId} from '../scope';
 import {api} from '../api';
 import {RunPreview} from './RunPreview';
 import {ApprovalButtons} from './ApprovalButtons';
-import {friendlyError} from '../display';
+import {attentionLabel, friendlyError} from '../display';
 import {botAwaitingApproval, outOfScopeApprovals, progressPhaseText} from '../pure';
 import {RecoveryActions} from './WorkPane';
 import {AttentionPanel, type Goto} from './AttentionBar';
@@ -17,10 +17,6 @@ import {FileInspector} from './FileInspector';
 // Stop / approve / unknown-resolve / reconcile act ONLY on the current Work and its
 // descendants — never on a sibling Work's task (the action-scope P1). Above it, the
 // 待处理 panel lists what needs the user; picking an item makes it the current Work here.
-const ATTN_LABEL: Record<AttentionState, string> = {
-  needs_attention: 'inspector.attn.needsAttention', blocked: 'inspector.attn.blocked', working: 'inspector.attn.working',
-  done_unread: 'inspector.attn.doneUnread', settled: 'inspector.attn.settled', unknown: 'inspector.attn.unknown',
-};
 const ATTN_TONE: Record<AttentionState, string> = {
   needs_attention: 'text-warn', blocked: 'text-warn', working: 'text-brand',
   done_unread: 'text-good', settled: 'text-muted', unknown: 'text-muted',
@@ -92,7 +88,7 @@ export function Inspector({store, botId, goto}: {store: Store; botId?: string; g
             <div className="rounded-xl border border-line bg-surface p-3">
               {/* attention label read verbatim; fail-closed to `unknown` if absent (RCB) */}
               {(() => { const a = (current.attention || 'unknown') as AttentionState;
-                return <div className={`text-xs font-medium ${ATTN_TONE[a]}`}>{t(ATTN_LABEL[a])}</div>; })()}
+                return <div className={`text-xs font-medium ${ATTN_TONE[a] ?? ATTN_TONE.unknown}`}>{t(attentionLabel[a] ?? attentionLabel.unknown)}</div>; })()}
               {progressText ? <p data-testid="work-progress-phase" className="mt-1 text-xs text-warn">{progressText}</p>: null}
               <p className="mt-1 text-sm">{current.goal || t('inspector.noGoal')}</p>
               {blockedTurn ? <p data-testid="blocked-reason" className="mt-1 text-xs text-warn">{t('inspector.blockedReason')}{friendlyError(blockedTurn.error)}</p>: null}
@@ -127,7 +123,7 @@ export function Inspector({store, botId, goto}: {store: Store; botId?: string; g
                 </div>
 ))}
 
-              <button className="mt-3 text-xs text-brand hover:underline" onClick={() => { store.setContinueTarget({id: current.id, goal: current.goal || ''}); store.gotoChat(); }}>{t('inspector.continueWork')}</button>
+              <button className="mt-3 text-xs text-brand hover:underline" onClick={() => { store.setContinueTarget({id: current.id, goal: current.goal || ''}); store.gotoChat(); }}>{t('workpane.continueWork')}</button>
             </div>
 )}
         </div>

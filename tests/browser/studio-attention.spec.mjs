@@ -74,7 +74,7 @@ test('unread results stay off 待处理 and on the bot badge', async ({page}) =>
   expect(bound.length, 'fixture provides a work-bound unread result').toBeGreaterThan(0);
 
   await expect(panel.locator('[data-notification]')).toHaveCount(0);
-  await expect(panel).not.toContainText('已完成待看');
+  await expect(panel).not.toContainText('已完成，未读');
   for (const nf of bound) await expect(panel).not.toContainText(nf.title);
 
   await expect(panel.locator('[data-work]').first()).toBeVisible();

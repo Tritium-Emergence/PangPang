@@ -289,6 +289,17 @@ pre, .facts, .body, .panel { min-width: 0; overflow-wrap: anywhere; }
   margin-left: 0;
 }
 #composer #send { white-space: nowrap; }
+#notice, #composer > [role="status"], .wc-warning {
+  font-size: 1rem;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+.notice-x { min-width: 44px; min-height: 44px; flex-shrink: 0; }
+#notice .notice-msg { min-width: 0; }
+#messages .bubble .source, #composer .compose-hint, #continue-target label {
+  font-size: .875rem;
+  line-height: 1.5;
+}
 
 /* Gutters and bubble padding track the pane, not a viewport cutoff. */
 #messages,
@@ -399,6 +410,15 @@ pre, .facts, .body, .panel { min-width: 0; overflow-wrap: anywhere; }
     padding-bottom: 0.5rem;
     overflow-y: auto;
   }
+}
+/* At large text sizes, reserve the full first row for the draft. */
+@container composer (max-width: 15rem) {
+  #composer .compose-row { flex-wrap: wrap; justify-content: space-between; }
+  #composer .compose-row > #message { order: -1; flex-basis: 100%; }
+  #composer #new-work, #composer #send { width: 44px; height: 44px; }
+  #composer #send, #composer #new-work + #send { padding: 0; line-height: 1; font-size: 1rem; }
+  #composer #send span { display: none; }
+  #continue-target { flex-wrap: wrap; overflow-wrap: anywhere; max-height: 25dvh; overflow-y: auto; }
 }
 @supports (field-sizing: content) {
   @container composer (max-width: 40rem) {
