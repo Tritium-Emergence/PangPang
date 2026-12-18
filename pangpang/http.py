@@ -533,7 +533,7 @@ def serve(service, token, host="127.0.0.1", port=8790, origin=None):
 
         def project_stream(self, project_id, query=None):
             """Live token stream for one project room, regardless of who is speaking."""
-            work = service._ensure_room_work(service.store.get("project", project_id))
+            work = service._bound_room_work(service.store.get("project", project_id))
             self.send_response(200)
             self.security_headers()
             self.send_header("Content-Type", "text/event-stream")
@@ -542,8 +542,12 @@ def serve(service, token, host="127.0.0.1", port=8790, origin=None):
             self.close_connection = True
             sent = {}
             deltas = stream_deltas_requested(query)
-            for _ in range(150):
-                snap = service.snapshot_deltas(work_id=work["id"])
+            for tick in range(150):
+                # A subscriber must never create a Work. Until the first write,
+                # check for a binding about once a second, not on every frame.
+                if work is None and tick and tick % 8 == 0:
+                    work = service._bound_room_work(service.store.get("project", project_id))
+                snap = service.snapshot_deltas(work_id=work["id"]) if work else {}
                 for (turn_id, _attempt), entry in snap.items():
                     prior = sent.get((turn_id, _attempt), {"rev": -1, "done": False, "text": ""})
                     if entry["rev"] > prior["rev"]:
