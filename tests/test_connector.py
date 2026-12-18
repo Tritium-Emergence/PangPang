@@ -487,6 +487,73 @@ class ConnectorTests(unittest.TestCase):
         self.assertEqual(result["receipt"]["error"], "local_policy_changed_probe_and_resubmit")
         self.assertFalse((self.root / "result.txt").exists())
 
+    def test_command_ack_is_scoped_to_the_sent_report_and_retains_replay_fence(self):
+        c = self.connector
+        cmd = {"id": "sent", "action": "probe", "payload": {"id": "original"}}
+        for key in ("sent", "not-sent"):
+            c.store.put("local_command", {"id": key, "fingerprint": digest(cmd),
+                        "status": "report", "result": {"value": "x" * 100000}})
+        def lost(body):
+            self.assertEqual([r["id"] for r in body["reports"]], ["sent"])
+            raise TimeoutError()
+        c.request = lost
+        with self.assertRaises(TimeoutError):
+            c.tick()
+        self.assertIn("result", c.store.get("local_command", "sent"))
+        c.close()
+        self.connector = c = Connector(c.config, self.root.parent / "device")
+        def retry(body):
+            self.assertEqual(body["reports"], [{"id": "sent", "result": {"value": "x" * 100000}}])
+            return {"ack": ["sent", "sent", "not-sent"]}
+        c.request = retry
+        c.tick()
+        ack = c.store.get("local_command", "sent")
+        self.assertEqual(ack["status"], "acknowledged")
+        self.assertNotIn("result", ack.keys())
+        self.assertEqual(ack["revision"], 2)
+        self.assertEqual(c.store.get("local_command", "not-sent")["status"], "report")
+        c.execute(cmd)
+        self.assertEqual(c.store.get("local_command", "sent"), ack)
+        with self.assertRaisesRegex(Fault, "command_replay_changed"):
+            c.execute(dict(cmd, payload={}))
+
+        # Changing a report in flight must not let the old ACK discard its replacement.
+        def stale(body):
+            self.assertEqual([r["id"] for r in body["reports"]], ["not-sent"])
+            newer = c.store.get("local_command", "not-sent")
+            newer["result"] = {"value": "replacement"}
+            c.store.put("local_command", newer)
+            return {"ack": ["not-sent"]}
+        c.request = stale
+        with self.assertRaisesRegex(Fault, "state_conflict"):
+            c.tick()
+        newer = c.store.get("local_command", "not-sent")
+        self.assertEqual(newer["status"], "report")
+        self.assertEqual(newer["result"], {"value": "replacement"})
+
+    def test_legacy_ack_cleanup_is_bounded_and_restarts_without_rewriting_tombstones(self):
+        c = self.connector
+        for i in range(11):
+            c.store.put("local_command", {"id": str(i), "status": "acknowledged",
+                        "fingerprint": "fp" + str(i), "result": {"old": True}})
+        c.store.put("local_command", {"id": "inflight", "status": "executing", "result": {}})
+        first = c.compact_acknowledged_commands(None)
+        self.assertIsNotNone(first)
+        self.assertIn("result", c.store.get("local_command", "10"))
+        for _ in range(2):
+            cursor = None
+            for _ in range(12):
+                cursor = c.compact_acknowledged_commands(cursor)
+                if cursor is None:
+                    break
+            self.assertIsNone(cursor)
+        for i in range(11):
+            row = c.store.get("local_command", str(i))
+            self.assertNotIn("result", row)
+            self.assertEqual(row["fingerprint"], "fp" + str(i))
+            self.assertEqual(row["revision"], 2)
+        self.assertIn("result", c.store.get("local_command", "inflight"))
+
     def test_cloud_argv_does_not_replace_local_command(self):
         self.app.execution.installations["codex-local"]["argv"] = [sys.executable, "-c", "raise Exception('cloud argv')"]
         task = self.task()

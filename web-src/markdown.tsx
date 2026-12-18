@@ -2,6 +2,8 @@
 // dangerouslySet raw HTML (XSS). The security-sensitive pure helpers safeUrl/unwrapFrame
 // live in pure.ts (the single source the Layer-B node tests lock).
 import React from 'react';
+import {useTranslation} from 'react-i18next';
+import {CopyControl} from './components/CopyControl';
 import {safeUrl, unwrapFrame} from './pure';
 import {ZoomImage} from './components/MediaPreview';
 
@@ -12,10 +14,15 @@ export {safeUrl, unwrapFrame};
 // and never rebuilds the bubble interior — scroll/identity stability). A module-global
 // counter would mint fresh keys every render and defeat that.
 function inline(text: string, k: () => string): React.ReactNode[] {
-  const re = /!\[([^\]]*)\]\(([^)]+)\)|\[([^\]]+)\]\(([^)]+)\)|`([^`]+)`|\*\*([^*]+)\*\*|\*([^*]+)\*|_([^_]+)_/g;
+  const re = /!\[([^\]]*)\]\(([^)]+)\)|\[([^\]]+)\]\(([^)]+)\)|`([^`]+)`|\*\*([^*]+)\*\*|\*([^*]+)\*|_([^_\n]+)_(?![\p{L}\p{N}_])/gu;
   const out: React.ReactNode[] = [];
   let last = 0, m: RegExpExecArray | null;
   while ((m = re.exec(text))) {
+    // A failed opener cannot consume a later, valid emphasis delimiter.
+    if (m[8] !== undefined && /[\p{L}\p{N}_]$/u.test(text.slice(Math.max(0, m.index - 2), m.index))) {
+      re.lastIndex = m.index + 1;
+      continue;
+    }
     if (m.index > last) out.push(text.slice(last, m.index));
     if (m[1] !== undefined) { const u = safeUrl(m[2]); out.push(u ? <ZoomImage key={k()} className="md-img max-w-full" src={u} alt={m[1]} />: m[0]); }
     else if (m[3] !== undefined) { const u = safeUrl(m[4]); out.push(u ? <a key={k()} href={u} target="_blank" rel="noopener noreferrer">{m[3]}</a>: m[3]); }
@@ -41,7 +48,8 @@ const tableAt = (lines: string[], i: number) => lines[i]?.includes('|') && lines
 const hr = (line: string) => /^\s*(?:-{3,}|\*{3,}|_{3,})\s*$/.test(line);
 
 // Minimal block markdown → React (headings, code fence, quote, list, paragraph).
-export function Markdown({src}: {src: string}) {
+export const Markdown = React.memo(function Markdown({src}: {src: string}) {
+  const {t} = useTranslation();
   let seq = 0;
   const k = () => 'md' + (seq++); // per-render deterministic keys
   const lines = String(src ?? '').replace(/\r\n/g, '\n').split('\n');
@@ -51,9 +59,17 @@ export function Markdown({src}: {src: string}) {
     const line = lines[i];
     if (!line.trim()) { i++; continue; }
     if (/^```/.test(line)) {
+      const language = line.slice(3).trim().split(/\s+/)[0];
       i++; const buf: string[] = [];
       while (i < lines.length && !/^```/.test(lines[i])) { buf.push(lines[i]); i++; }
-      i++; blocks.push(<pre key={k()} className="md-pre rounded-lg bg-surface p-3 text-xs"><code>{buf.join('\n')}</code></pre>);
+      i++;
+      const code = buf.join('\n');
+      blocks.push(<div key={k()} className="rounded-lg border border-line bg-surface text-ink">
+        <div className="flex items-center justify-between gap-2 px-3 text-xs text-muted">
+          <span className="truncate">{language}</span><CopyControl kind="code" text={code} label={t('msg.copyCode')} />
+        </div>
+        <pre className="md-pre p-3 text-xs"><code>{code}</code></pre>
+      </div>);
       continue;
     }
     if (hr(line)) { blocks.push(<hr key={k()} className="md-hr" />); i++; continue; }
@@ -74,9 +90,15 @@ export function Markdown({src}: {src: string}) {
       continue;
     }
     if (/^\s*([-*+]|\d+\.)\s+/.test(line)) {
-      const ordered = /^\s*\d+\.\s+/.test(line); const items: React.ReactNode[] = [];
-      while (i < lines.length && /^\s*([-*+]|\d+\.)\s+/.test(lines[i])) { items.push(<li key={k()}>{inline(lines[i].replace(/^\s*([-*+]|\d+\.)\s+/, ''), k)}</li>); i++; }
-      blocks.push(React.createElement(ordered ? 'ol': 'ul', {key: k(), className: 'md-list ml-5 list-disc'}, items));
+      const ordered = /^\s*\d+\.\s+/.test(line);
+      const marker = ordered ? /^\s*\d+\.\s+/ : /^\s*[-*+]\s+/;
+      const items: React.ReactNode[] = [];
+      while (i < lines.length && marker.test(lines[i])) {
+        items.push(<li key={k()}>{inline(lines[i++].replace(marker, ''), k)}</li>);
+      }
+      blocks.push(ordered
+        ? <ol key={k()} start={parseInt(line, 10)} className="md-list ml-5 list-decimal">{items}</ol>
+        : <ul key={k()} className="md-list ml-5 list-disc">{items}</ul>);
       continue;
     }
     const buf = [line]; i++;
@@ -84,4 +106,4 @@ export function Markdown({src}: {src: string}) {
     blocks.push(<p key={k()} className="md-p">{inline(buf.join('\n'), k)}</p>);
   }
   return <>{blocks}</>;
-}
+});

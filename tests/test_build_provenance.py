@@ -71,8 +71,8 @@ class BuildIdentityTests(unittest.TestCase):
         module.BUILD_REF = "v0.9.0"
         module.BUILT_AT = "T"
         with patch.dict(sys.modules, {"pangpang._build": module}):
-            self.assertTrue(version_string().startswith(__version__ + " ("))
-        self.assertEqual(__version__, "0.9.1.dev0")
+            self.assertEqual(version_string(), __version__ + " (build bbbbbbb @ v0.9.0, built T)")
+        self.assertEqual(build_provenance._version_tag_name(__version__), __version__)
 
 
 class CollectProvenanceTests(unittest.TestCase):

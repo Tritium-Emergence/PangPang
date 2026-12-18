@@ -157,7 +157,7 @@ function FileReceiveControl({host, device, store}: {host: Host; device?: {allow_
       store.setNotice(t('hosts.fileReceiveSaved'));
       await store.refresh();
     } catch (err: any) {
-      const code = String(err?.message || '').split(':')[0].trim();
+      const code = err instanceof ApiError ? err.code : '';
       store.setNotice(code === 'connector_operation_pending'
         ? t('hosts.fileReceivePending')
         : friendlyError(err));
@@ -331,6 +331,7 @@ export function HostsView({store, upgrades}: {store: Store; upgrades: ReturnType
   const {t} = useTranslation();
   const snap = store.snapshot!;
   const cloud = (snap.cloud_build || {}) as InstallBuild;
+  const [savingLevel, setSavingLevel] = useState<string | null>(null);
   const [pairCode, setPairCode] = useState<string | null>(null);
   const [showSettings, setShowSettings] = useState(false);
   const {busy, setBusy, step, setStep} = upgrades;
@@ -381,7 +382,7 @@ export function HostsView({store, upgrades}: {store: Store; upgrades: ReturnType
           setStep({phase: plan.already_current ? 'latest' : 'available', base, target, boot: cloud.boot_id});
         }
       } catch (e) {
-        setStep({phase: 'error', reason: e instanceof ApiError ? e.message.split(':')[0]
+        setStep({phase: 'error', reason: e instanceof ApiError ? e.code
           : e instanceof InvalidResponse ? 'invalid_response' : 'update_check_interrupted'});
       } finally {
         setBusy(null);
@@ -405,7 +406,7 @@ export function HostsView({store, upgrades}: {store: Store; upgrades: ReturnType
       } else setStep({phase: 'unconfirmed', boot, target});
     } catch (e) {
       // An interrupted response may still have changed the checkout.
-      if (e instanceof ApiError && e.status < 500) setStep({phase: 'error', reason: e.message.split(':')[0]});
+      if (e instanceof ApiError && e.status < 500) setStep({phase: 'error', reason: e.code});
       else setStep({phase: 'unconfirmed', boot, target});
     } finally {
       setBusy(null);
@@ -438,7 +439,7 @@ export function HostsView({store, upgrades}: {store: Store; upgrades: ReturnType
     } catch (e: any) {
       // A pending wait says the result was not confirmed — not that the upgrade
       // failed; the durable command may still complete on the device.
-      const code = String(e?.message || '').split(':')[0].trim();
+      const code = e instanceof ApiError ? e.code : '';
       store.setNotice(code === 'connector_operation_pending'
         ? t('hosts.upgradePending')
         : friendlyError(e));
@@ -495,7 +496,7 @@ export function HostsView({store, upgrades}: {store: Store; upgrades: ReturnType
         <div className="setup-actions mt-2 flex gap-2">
           <button id="settings" className="rounded-lg border border-line px-3 py-1.5 text-sm" onClick={() => setShowSettings(true)}>{t('hosts.setGlobalModel')}</button>
           <button id="pair-device" className="rounded-lg bg-brand px-3 py-1.5 text-sm text-white" onClick={async () => {
-            try { const r = await api<any>('setup/pairing', {}); setPairCode(r.code); } catch (e: any) { store.setNotice(e?.message); }
+            try { const r = await api<any>('setup/pairing', {}); setPairCode(r.code); } catch (e: any) { store.setNotice(friendlyError(e)); }
           }}>{t('hosts.connectNewComputer')}</button>
         </div>
         <DreamingForm store={store} />
@@ -566,9 +567,14 @@ export function HostsView({store, upgrades}: {store: Store; upgrades: ReturnType
                   {h.transport === 'connector' ? (
                     <label className="flex items-center gap-1 text-xs text-muted" title={t('hosts.executionLevelHint')}>
                       {t('hosts.executionLevel')}
-                      <select className="rounded-lg border border-line bg-raised px-1.5 py-1 text-xs" defaultValue={h.execution_level || 'L0'} onChange={async (e) => {
+                      <select className="rounded-lg border border-line bg-raised px-1.5 py-1 text-xs" value={h.execution_level || 'L0'}
+                        disabled={savingLevel !== null || device?.revoked === true}
+                        aria-busy={savingLevel === h.id} onChange={async (e) => {
+                        if (savingLevel !== null) return;
+                        setSavingLevel(h.id);
                         try { await api(`hosts/${h.id}/execution-level`, {level: e.target.value}); await store.refresh(); }
                         catch (err: any) { store.setNotice(friendlyError(err)); }
+                        finally { setSavingLevel(null); }
                       }}>{['L0', 'L1', 'L2'].map((lv) => <option key={lv} value={lv}>{lv}</option>)}</select>
                     </label>
 ): null}
@@ -580,10 +586,10 @@ export function HostsView({store, upgrades}: {store: Store; upgrades: ReturnType
                     >{t('hosts.upgradeDevice')}</button>
                   ) : null}
                   {h.transport === 'connector' && !device?.revoked ? (
-                    <button className="rounded-lg border border-line px-2 py-1 text-xs" onClick={async () => {
+                    <button className="rounded-lg border border-line-strong px-2 py-1 text-xs text-danger" onClick={async () => {
                       if (!confirm(t('hosts.revokeConfirm'))) return;
                       try { await api(`devices/${h.id}/revoke`, {}); await store.refresh(); }
-                      catch (e: any) { store.setNotice(e?.message || t('hosts.revokeFailed')); }
+                      catch (e: any) { store.setNotice(friendlyError(e)); }
                     }}>{t('hosts.revokeDevice')}</button>
 ): null}
                 </div>
@@ -617,7 +623,7 @@ export function HostsView({store, upgrades}: {store: Store; upgrades: ReturnType
                         <p className="whitespace-pre-wrap break-all">{probe?.version}</p>
                         <p className="whitespace-pre-wrap break-all">{probe?.reason}</p>
                       </details>
-                      <button className="mt-1 text-xs text-brand" onClick={async () => { try { await api(`installations/${e.id}/probe`, {}); await store.refresh(); } catch (err: any) { store.setNotice(err?.message); } }}>{t('hosts.probeInstall')}</button>
+                      <button className="mt-1 text-xs text-brand" onClick={async () => { try { await api(`installations/${e.id}/probe`, {}); await store.refresh(); } catch (err: any) { store.setNotice(friendlyError(err)); } }}>{t('hosts.probeInstall')}</button>
                     </div>
 );
                 }): <p className="text-sm text-muted">{t('hosts.noExecutors')}</p>}

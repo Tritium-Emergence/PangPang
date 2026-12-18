@@ -452,6 +452,9 @@ class Store:
         ]
         for name, cols in specs:
             self.db.execute("CREATE INDEX IF NOT EXISTS %s ON objects(kind,%s)" % (name, cols))
+        self.db.execute(
+            "CREATE INDEX IF NOT EXISTS message_bot_created ON objects("
+            "json_extract(data,'$.bot_id'),created) WHERE kind='message'")
         # A full (kind, bot_id, started_at) index is eligible for every bot_id
         # equality, so with no sqlite_stat1 the planner picks it for COUNT too
         # and then json_extracts every turn. find/count bind kind as a parameter,
@@ -743,6 +746,20 @@ class Store:
         with self.lock:
             row = self.db.execute(sql, [bot_id]).fetchone()
         return row[0] if row and row[0] is not None else None
+
+    def private_messages(self, bot_id, *, offset, limit):
+        """Filter rooms before paging. Match project_room.is_room_work exactly:
+        only JSON true denotes a room. Legacy messages may have no Work.
+        """
+        with self.lock:
+            rows = self.db.execute(
+                "SELECT m.data FROM objects m LEFT JOIN objects w "
+                "ON w.kind='work' AND w.id=json_extract(m.data,'$.work_id') "
+                "WHERE m.kind='message' AND json_extract(m.data,'$.bot_id') IS ? "
+                "AND json_type(w.data,'$.room') IS NOT 'true' "
+                "ORDER BY m.created DESC,m.rowid DESC LIMIT ? OFFSET ?",
+                (bot_id, limit, offset)).fetchall()
+        return [json.loads(row[0]) for row in reversed(rows)]
 
     def find_page(self, kind, *, cursor=None, limit=1000, newest=False, omit=(), **where):
         """Keyset-paginated scan for _all. The cursor

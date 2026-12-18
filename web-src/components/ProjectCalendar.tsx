@@ -17,7 +17,7 @@ export function ProjectCalendar({store}: {store: Store}) {
     return () => window.clearInterval(timer);
   }, []);
   const [month, setMonth] = useState(() => today.slice(0, 7));
-  const [selected, setSelected] = useState(today);
+  const [selected, setSelectedDate] = useState(today);
   const focusDate = useRef<string | null>(null);
   useLayoutEffect(() => {
     if (focusDate.current) {
@@ -33,14 +33,14 @@ export function ProjectCalendar({store}: {store: Store}) {
   const locale = i18n.resolvedLanguage || 'zh-CN';
   const previous = addMonths(month, -1), next = addMonths(month, 1);
   const weekdays = t('overview.weekdays').split(' ');
-  const openProject = (id: string) => {store.selectProject(id); (window as any).__gotoChat?.();};
+  const openProject = (id: string) => {store.selectProject(id); store.gotoChat();};
   const create = (date: string) => {
     if (!available) return;
-    setSelected(date); setEditor({date});
+    setSelectedDate(date); setEditor({date});
   };
   const chooseMonth = (value: string) => {
     if (!isCalendarMonth(value)) return;
-    setMonth(value); setSelected(value === today.slice(0, 7) ? today : value + '-01');
+    setMonth(value); setSelectedDate(value === today.slice(0, 7) ? today : value + '-01');
   };
   const moveDay = (event: KeyboardEvent<HTMLButtonElement>, date: string) => {
     const delta: Record<string, number> = {ArrowLeft:-1, ArrowRight:1, ArrowUp:-7, ArrowDown:7, Home:-mondayIndex(date), End:6-mondayIndex(date)};
@@ -49,7 +49,7 @@ export function ProjectCalendar({store}: {store: Store}) {
     const destination = addDays(date, delta[event.key]);
     if (!destination) return;
     focusDate.current = destination;
-    setSelected(destination); setMonth(destination.slice(0, 7));
+    setSelectedDate(destination); setMonth(destination.slice(0, 7));
   };
   const eventTime = (event: CalendarEvent) => event.all_day ? t('calendar.allDay')
     : event.start.slice(0, 10) === event.end.slice(0, 10) ? event.start.slice(11) + '–' + event.end.slice(11)
@@ -86,11 +86,11 @@ export function ProjectCalendar({store}: {store: Store}) {
                   {day.today ? <span className="calendar-today-label">{t('overview.today')}</span> : null}
                 </button>
                 {total ? <button type="button" className="calendar-count" data-calendar-count={day.date} aria-label={t('calendar.showDay', {date:dateLabel(day.date, locale), count:total})}
-                  onClick={event => {event.stopPropagation(); event.currentTarget.focus(); setSelected(day.date); setAgendaDate(day.date);}}>{t('calendar.count', {count:total})}</button> : null}
+                  onClick={event => {event.stopPropagation(); event.currentTarget.focus(); setSelectedDate(day.date); setAgendaDate(day.date);}}>{t('calendar.count', {count:total})}</button> : null}
               </div>
               <div className="calendar-cards">
                 {dayEvents.slice(0, 2).map(event => <button key={event.id} type="button" className="calendar-event-chip" data-calendar-event={event.id} title={eventTime(event) + ' · ' + event.title}
-                  onClick={e => {e.stopPropagation(); e.currentTarget.focus(); setSelected(day.date); setEditor({date:day.date, event});}}>
+                  onClick={e => {e.stopPropagation(); e.currentTarget.focus(); setSelectedDate(day.date); setEditor({date:day.date, event});}}>
                   {!event.all_day ? <span>{event.start.slice(0, 10) === day.date ? event.start.slice(11) : t('calendar.continues')} </span> : null}{event.title}
                 </button>)}
                 {day.cards.slice(0, Math.max(0, 2 - dayEvents.length)).map(({project, status}) => <button key={project.id} type="button" data-calendar-project={project.id}

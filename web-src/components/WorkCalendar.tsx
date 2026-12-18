@@ -147,13 +147,16 @@ function PagedRows({
   const word = useWords();
   const reload = useContext(CalendarReload);
   const [page, setPage] = useState<CalendarPage | null>(null),
-    [offset, setOffset] = useState(0),
+    [requestedOffset, setOffset] = useState<number | null>(null),
     [error, setError] = useState("");
+  const list = useRef<HTMLDivElement>(null);
+  const busy = useContext(CalendarBusy);
+  const pendingFocus = useRef(locate);
   useEffect(() => {
-    setOffset(0);
+    setOffset(null);
     setPage(null);
-  }, [snapshot, itemKey, focus]);
-  const [located, setLocated] = useState(false);
+    pendingFocus.current = locate;
+  }, [snapshot, itemKey, focus, locate]);
   useEffect(() => {
     let live = true;
     setError("");
@@ -161,28 +164,13 @@ function PagedRows({
       snapshot,
       mode,
       limit: 50,
-      offset,
+      offset: requestedOffset ?? 0,
       ...(itemKey ? { key: itemKey } : {}),
       ...(focus ? { focus } : {}),
-      ...(locate && !located ? { locate } : {}),
+      ...(locate && requestedOffset === null ? { locate } : {}),
     })
       .then((p) => {
-        if (live) {
-          setPage(p);
-          if (locate && !located) {
-            setLocated(true);
-            setOffset(p.offset);
-            window.setTimeout(() => {
-              const button = Array.from(
-                document.querySelectorAll<HTMLButtonElement>(
-                  "[data-work-open]",
-                ),
-              ).find((b) => b.dataset.workOpen === locate);
-              button?.focus();
-              button?.scrollIntoView({ block: "nearest" });
-            }, 0);
-          }
-        }
+        if (live) setPage(p);
       })
       .catch((e) => {
         if (live) setError(friendlyError(e));
@@ -190,7 +178,18 @@ function PagedRows({
     return () => {
       live = false;
     };
-  }, [snapshot, mode, itemKey, focus, offset, locate, located]);
+  }, [snapshot, mode, itemKey, focus, requestedOffset, locate]);
+  // Wait for the requested rows to commit and become actionable. A timer
+  // can fire before React mounts the row, or focus an unrelated dialog row.
+  useEffect(() => {
+    if (!page || busy || !list.current || !pendingFocus.current) return;
+    const button = Array.from(list.current.querySelectorAll<HTMLButtonElement>("[data-work-open]"))
+      .find((b) => b.dataset.workOpen === pendingFocus.current);
+    pendingFocus.current = undefined;
+    button?.focus();
+    button?.scrollIntoView({ block: "nearest" });
+  }, [page, busy]);
+  const offset = page?.offset ?? 0;
   if (error)
     return (
       <p role="alert">
@@ -198,7 +197,7 @@ function PagedRows({
       </p>
     );
   return (
-    <div className="wc-page">
+    <div className="wc-page" ref={list}>
       {page?.items.map((r) => (
         <Row
           key={r.key}
@@ -335,7 +334,7 @@ export function WorkCalendar({ store }: { store: Store }) {
   const word = useWords(),
     { i18n } = useTranslation();
   const [today, setToday] = useState(() => dateInZone(Date.now())),
-    [selected, setSelected] = useState(today),
+    [selected, setSelectedDate] = useState(today),
     [anchor, setAnchor] = useState(today);
   const [view, setView] = useState<"date" | "work">("date"),
     [span, setSpan] = useState<"week" | "month">("week");
@@ -498,7 +497,7 @@ export function WorkCalendar({ store }: { store: Store }) {
   };
   const open = async (row: CalendarRow) => {
     if (row.type === "group") {
-      setSelected(row.date!);
+      setSelectedDate(row.date!);
       setExpanded((s) => {
         const n = new Set(s);
         n.has(row.key) ? n.delete(row.key) : n.add(row.key);
@@ -550,12 +549,12 @@ export function WorkCalendar({ store }: { store: Store }) {
         : addMonths(anchor.slice(0, 7), direction) + "-01";
     if (next) {
       setAnchor(next);
-      setSelected(next);
+      setSelectedDate(next);
       setExpanded(new Set());
     }
   };
   const selectDate = (day: string) => {
-    setSelected(day);
+    setSelectedDate(day);
   };
   const gotoConversation = (row: CalendarRow, continueWork = false) => {
     if (row.type === "project") store.selectProject(row.id!);
@@ -564,7 +563,7 @@ export function WorkCalendar({ store }: { store: Store }) {
       if (continueWork && row.can_continue)
         store.setContinueTarget({ id: row.id!, goal: row.work?.goal || "" });
     }
-    (window as any).__gotoChat?.();
+    store.gotoChat();
   };
   const locate = (row: CalendarRow) => {
     if (!row.date) return;
@@ -574,7 +573,7 @@ export function WorkCalendar({ store }: { store: Store }) {
     setStatus("all");
     setView("date");
     setAnchor(row.date);
-    setSelected(row.date);
+    setSelectedDate(row.date);
     closeDetail();
     const occurrence = row.occurrence_key || (row.type === "run" ? row.key : null);
     if ((occurrence || row.type === "history") && row.routine_id) {
@@ -657,7 +656,7 @@ export function WorkCalendar({ store }: { store: Store }) {
                 onClick={() => {
                   store.select("bot-main");
                   store.setContinueTarget(null);
-                  (window as any).__gotoChat?.();
+                  store.gotoChat();
                 }}
               >
                 {word("开始工作", "Start work")}
@@ -801,7 +800,7 @@ export function WorkCalendar({ store }: { store: Store }) {
                 setView(back.view);
                 setType(back.type);
                 setStatus(back.status);
-                setSelected(back.selected);
+                setSelectedDate(back.selected);
                 setAnchor(back.anchor);
                 setFocus(back.focus);
                 setBack(null);
@@ -839,7 +838,7 @@ export function WorkCalendar({ store }: { store: Store }) {
                     onChange={(e) => {
                       if (e.target.value) {
                         setAnchor(e.target.value);
-                        setSelected(e.target.value);
+                        setSelectedDate(e.target.value);
                       }
                     }}
                   />
@@ -852,7 +851,7 @@ export function WorkCalendar({ store }: { store: Store }) {
                   <button
                     onClick={() => {
                       setAnchor(today);
-                      setSelected(today);
+                      setSelectedDate(today);
                     }}
                   >
                     {word("今天", "Today")}
@@ -913,7 +912,7 @@ export function WorkCalendar({ store }: { store: Store }) {
                             const next = addDays(day, delta[e.key]);
                             if (next) {
                               setAnchor(next);
-                              setSelected(next);
+                              setSelectedDate(next);
                               window.setTimeout(
                                 () =>
                                   document
@@ -945,7 +944,7 @@ export function WorkCalendar({ store }: { store: Store }) {
                             data-state={r.status}
                             title={r.title}
                             onClick={() => {
-                              setSelected(day);
+                              setSelectedDate(day);
                               void open(r);
                             }}
                           >

@@ -142,6 +142,28 @@ class EventStreamContinuityTests(unittest.TestCase):
     def head(self):
         return self.app.store.event_bounds()[1]
 
+    def test_empty_room_stream_only_binds_after_first_write(self):
+        project = self.app.create_project("bot-main", {"title": "Empty"})
+        key = project["id"]
+        head = self.head()
+        with self.client.open(self.origin + "/api/v1/projects/" + key + "/stream", timeout=5) as resp:
+            self.assertEqual(resp.status, 200)
+            self.assertEqual(self.head(), head)
+            self.assertFalse(self.app.store.get("project", key).get("room_work_id"))
+            sent = self.app.send_project(key, {"text": "first"}, "enter")
+            self.app.record_delta(sent["turn_id"], 1, "room-only", 1)
+            deadline = time.monotonic() + 4
+            while time.monotonic() < deadline:
+                line = resp.readline()
+                if not line:
+                    break
+                if line.startswith(b"data: "):
+                    frame = json.loads(line[6:])
+                    self.assertEqual(frame["turn_id"], sent["turn_id"])
+                    self.assertEqual(frame["text"], "room-only")
+                    return
+            self.fail("the first room reply did not reach the already-open stream")
+
     def test_fresh_connection_resets_at_head_without_replaying_history(self):
         self.bump(500)
         first = self.first_events()[0]

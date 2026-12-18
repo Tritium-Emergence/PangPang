@@ -7,7 +7,7 @@ import copy
 import time
 
 from .store import Fault
-from . import usage
+from . import dreaming, usage
 
 
 TEMPLATES = {
@@ -92,6 +92,10 @@ def policy(service, work, root_id=None, *, freeze=False):
         if root and "execution_policy" in root:
             return copy.deepcopy(root["execution_policy"])
         project_id = work.get("project_id")
+        # Unattached memory uses a directory key, not a persisted project.
+        # All other project references must still resolve before admission.
+        if work.get("kind") == "dreaming" and project_id == dreaming.UNCATEGORIZED_ID:
+            project_id = None
         result = default()
         if project_id:
             project = service.store.get("project", project_id)

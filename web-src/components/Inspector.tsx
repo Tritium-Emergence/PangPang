@@ -66,7 +66,7 @@ export function Inspector({store, botId, goto}: {store: Store; botId?: string; g
 
   const act = async (fn: () => Promise<unknown>) => {
     try { await fn(); store.setNotice(null); await store.refresh(); }
-    catch (e: any) { store.setNotice(e?.message || t('inspector.operationFailed')); }
+    catch (e: any) { store.setNotice(friendlyError(e)); }
   };
 
   return (
@@ -81,7 +81,7 @@ export function Inspector({store, botId, goto}: {store: Store; botId?: string; g
               data-testid="approval-scope-hint"
               className="mb-3 text-left text-xs text-brand hover:underline"
               onClick={() => {
-                (window as any).__gotoChat?.();
+                store.gotoChat();
                 window.setTimeout(() => document.querySelector('[data-testid="approval-pin"]')?.scrollIntoView({block: 'nearest'}), 0);
               }}
             >{t('inspector.pendingApprovalElsewhere', {n: elsewhere.length})}</button>
@@ -127,7 +127,7 @@ export function Inspector({store, botId, goto}: {store: Store; botId?: string; g
                 </div>
 ))}
 
-              <button className="mt-3 text-xs text-brand hover:underline" onClick={() => { store.setContinueTarget({id: current.id, goal: current.goal || ''}); (window as any).__gotoChat?.(); }}>{t('inspector.continueWork')}</button>
+              <button className="mt-3 text-xs text-brand hover:underline" onClick={() => { store.setContinueTarget({id: current.id, goal: current.goal || ''}); store.gotoChat(); }}>{t('inspector.continueWork')}</button>
             </div>
 )}
         </div>

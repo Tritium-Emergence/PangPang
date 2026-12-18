@@ -67,14 +67,10 @@ function LangToggle() {
 // responsively on narrow viewports (the center chat is always reachable).
 export function App() {
   const {t} = useTranslation();
-  const store = useStore();
-  const upgrades = useUpgradeState(store);
   const [pane, setPane] = useState<'chat' | 'work' | 'hosts'>('chat');
-  const [navOpen, setNavOpen] = useState(false); // mobile drawer open state
-
-  // Work-pane / Inspector "继续此 Work" sets the one-shot target AND returns to chat so
-  // the composer (which owns the target UI) is visible — mirrors old app.js view('chat').
-  (window as any).__gotoChat = () => setPane('chat');
+  const store = useStore(() => setPane('chat'));
+  const upgrades = useUpgradeState(store);
+  const [navOpen, setNavOpen] = useState(false);
 
   // 待处理 navigation: a Work opens its Bot's chat with that Work current in the right
   // pane (approve / stop / recover there); anything else opens the Work pane.

@@ -2,6 +2,7 @@
 // asserts this). Display labels only — never used for state/permission decisions.
 export default {
   recovery: {
+    prepareFailed: 'Message not sent. Check browser storage permissions and try again.',
     storage: 'Command accepted. Tab state could not be saved. Check the current work before sending again.',
     stale: 'Could not refresh. Displayed data may be out of date.',
     retry: 'Retry read',
@@ -40,6 +41,7 @@ export default {
   work: {phase: {new: 'Just started', delivered: 'Delivered'}, checkpoint: {phase: 'Current phase', summary: 'Progress', completed: 'Completed', next_actions: 'Next', blocked_on: 'Waiting / Blocked'}},
   format: {sizeUnknown: 'Size unknown', empty: '—', daily: 'Daily at {{time}}', weekly: 'Weekly {{weekdays}} {{time}}', interval: 'Every {{minutes}} min', oneShot: 'Once · {{at}}', noTimezone: 'No timezone'},
   errors: {
+    turn_budget: 'This turn reached its limit. Check progress before continuing.',
     work_calendar_expired: 'This work snapshot expired. Choose Reload to read current records.',
     routine_time_in_past: 'The scheduled time has passed. Choose a future time.',
     invalid_routine_title: 'Enter a schedule title of up to 100 characters.',
@@ -487,6 +489,7 @@ export default {
 
   chat: {
 
+    startTitle: 'Start a conversation', startHint: 'Describe your goal or attach a file.',
     botFallback: 'PangPang', executorFallback: 'executor', emptyTitle: 'Connect a working Agent first.',
 
     emptyHint: 'Only then can tasks be assigned automatically.', thinking: 'Thinking…',
@@ -531,6 +534,7 @@ export default {
   },
 
   msg: {
+    copyCode: 'Copy code', copyFailed: 'Copy failed. Select the text manually.',
 
     you: 'You', sentTo: 'Sent to {{name}}', from: 'Message from {{name}}', exchange: 'Exchange', leadTag: 'Lead',
 

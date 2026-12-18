@@ -2,6 +2,9 @@
 @tailwind components;
 @tailwind utilities;
 
+:where(button, a, input, select, textarea):focus-visible { outline: 2px solid var(--brand); outline-offset: 2px; }
+:is(select, textarea, input:not([type=checkbox]):not([type=radio])):enabled { border-color: var(--line-strong); }
+
 /* Work calendar: compact date overview and a readable, shared work agenda. */
 .work-calendar { max-width: 1180px; margin: 0 auto; }
 .wc-heading, .wc-toolbar, .wc-actions { display: flex; align-items: center; gap: .65rem; flex-wrap: wrap; }
@@ -97,14 +100,16 @@
 /* Product-surface design tokens. A later theme pass only touches these vars. */
 :root {
   --ink: #2b2723;
-  --muted: #8a8178;
+  --muted: #665e56;
+  --line-strong: #857b70;
+  --danger: #b91c1c;
   --line: #e9e3da;
   --surface: #faf7f1;
   --raised: #fffdf9;
   --soft: #f2ede4;
   --brand: #1f6f6b;
-  --warn: #b45309;
-  --good: #047857;
+  --warn: #9f4608;
+  --good: #04694e;
   color-scheme: light;
 }
 
@@ -299,7 +304,7 @@ pre, .facts, .body, .panel { min-width: 0; overflow-wrap: anywhere; }
   /* 100% on a shrink-to-fit bubble can fail to resolve (the iOS pan). cqi is the
      transcript's own content width, which does not depend on the bubble. */
   max-width: min(100%, 72ch, 42em);
-  max-width: min(100cqi, 72ch, 42em);
+  max-width: min(100%, 100cqi, 72ch, 42em);
   padding-left: clamp(0.75rem, 1.2cqi, 1rem);
   padding-right: clamp(0.75rem, 1.2cqi, 1rem);
 }
@@ -401,7 +406,10 @@ pre, .facts, .body, .panel { min-width: 0; overflow-wrap: anywhere; }
     }
   }
 }
-@container transcript (max-width: 40rem) {
+/* At the compact boundary the pane has two 0.75rem gutters. Query the
+   stable parent so WebKit rotation cannot reuse the previous padding when
+   calculating the transcript's content box. */
+@container pane (max-width: 41.5rem) {
   #messages .bubble,
   #messages .bubble.thinking,
   #messages [data-testid="stream-preview"] {

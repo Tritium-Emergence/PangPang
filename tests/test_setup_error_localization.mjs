@@ -3,7 +3,7 @@ import test from 'node:test';
 import fs from 'node:fs';
 
 const read = (p) => fs.readFileSync(p, 'utf8');
-const api = read('web-src/api.ts');
+import {api, ApiError, InvalidResponse} from '../web-src/api.ts';
 const setup = read('web-src/components/Setup.tsx');
 const zh = read('web-src/i18n/zh-CN.ts');
 const en = read('web-src/i18n/en-US.ts');
@@ -11,8 +11,24 @@ const en = read('web-src/i18n/en-US.ts');
 // First-run model setup is where a wrong key/endpoint is decided. A raw code in the
 // dialog ("model_auth_failed") is not actionable; friendlyError maps errors.<code>
 // to a localized sentence with the code appended for inspectability.
-test('an advised fault is shown as code and advice', () => {
-  assert.ok(api.includes('${code}: ${advice}'), 'the client must show advice with the code');
+test('advice stays separate from the error code and HTTP status', async (ctx) => {
+  ctx.mock.method(globalThis, 'fetch', async () => Response.json(
+    {code: 'model_auth_failed', advice: '  diagnostic only  '}, {status: 409}));
+  await assert.rejects(api('setup/model'), error => {
+    assert.ok(error instanceof ApiError);
+    assert.equal(error.code, 'model_auth_failed');
+    assert.equal(error.message, error.code);
+    assert.equal(error.status, 409);
+    assert.equal(error.advice, 'diagnostic only');
+    return true;
+  });
+});
+
+test('unreadable rejections preserve status, empty success remains unconfirmed', async (ctx) => {
+  const stub = ctx.mock.method(globalThis, 'fetch', async () => new Response('expired', {status: 401}));
+  await assert.rejects(api('snapshot'), error => error instanceof ApiError && error.status === 401);
+  stub.mock.mockImplementation(async () => new Response(null, {status: 204}));
+  await assert.rejects(api('test', {}), InvalidResponse);
 });
 
 test('model setup failures surface localized hints, not raw codes', () => {

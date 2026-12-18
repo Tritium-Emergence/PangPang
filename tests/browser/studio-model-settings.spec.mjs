@@ -49,14 +49,22 @@ test('an upstream 401 surfaces as the real 409 model_auth_failed with a localize
   await page.locator('#model-endpoint').fill('https://gateway.invalid/v1');
   // Deliberately not sk-prefixed: secret scanners flag sk-* shapes.
   await page.locator('#model-secret').fill('subscription-token-not-an-api-key');
+  let release;
+  const waiting = new Promise(resolve => { release = resolve; });
   await page.route('**/api/v1/setup/model', async route => {
+    await waiting;
     // Real chain: upstream 401 -> Fault('model_auth_failed') -> store.py Fault default 409,
     // http.py responds retryable:false; the UI translates by code only.
-    await route.fulfill({status: 409, contentType: 'application/json', body: JSON.stringify({code: 'model_auth_failed', message: 'model_auth_failed', retryable: false})});
+    await route.fulfill({status: 409, contentType: 'application/json', body: JSON.stringify({code: 'model_auth_failed', message: 'model_auth_failed', advice: 'private endpoint detail', retryable: false})});
   });
   await page.locator('#model-save').click();
   const err = page.locator('#model-error');
+  try {
+    await expect(page.locator('#settings-form [role=status]')).toContainText('正在验证工具调用');
+    await expect(err).toHaveCount(0);
+  } finally { release(); }
   await expect(err).toContainText('鉴权失败');
+  await expect(err).not.toContainText('private endpoint detail');
   await expect(page.locator('#model-secret')).toHaveValue('');
   await expect(err).toContainText('model_auth_failed');
 });

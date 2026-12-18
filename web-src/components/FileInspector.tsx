@@ -17,6 +17,14 @@ export function FileInspector({store, artifact, forceModal=false}: {store: Store
   const [narrow, setNarrow] = useState(() => window.matchMedia('(max-width: 1023px)').matches);
   const close = () => store.setPreviewArtifact(null);
   useEffect(() => {
+    if (narrow || forceModal) return;
+    const escape = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !document.querySelector('dialog[open]')) store.setPreviewArtifact(null);
+    };
+    document.addEventListener('keydown', escape);
+    return () => document.removeEventListener('keydown', escape);
+  }, [narrow, forceModal, store.setPreviewArtifact]);
+  useEffect(() => {
     const query = window.matchMedia('(max-width: 1023px)');
     const change = () => setNarrow(query.matches);
     query.addEventListener('change', change);
@@ -49,7 +57,7 @@ export function FileInspector({store, artifact, forceModal=false}: {store: Store
         <button type="button" className="rounded-lg border border-line px-2 py-1 text-xs" onClick={() => {
           store.setAttached((prev) => prev.some((a) => a.id === file.id) ? prev : [...prev, {id: file.id, name}]);
           close();
-          (window as any).__gotoChat?.();
+          store.gotoChat();
         }}>{t('workpane.referenceInChat')}</button>
         <button type="button" className="rounded-lg border border-line px-2 py-1 text-xs disabled:opacity-50" disabled={copying} onClick={async () => {
           const hostId = prompt(t('workpane.targetHostPrompt'))?.trim();

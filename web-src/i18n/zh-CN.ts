@@ -2,6 +2,7 @@
 // labels only — never used for state/permission decisions (those use raw codes).
 export default {
   recovery: {
+    prepareFailed: '发送准备失败，消息尚未发出。请检查浏览器存储权限后重试。',
     storage: '命令已接收，但未能保存标签页状态。请核对当前工作，勿重复发送。',
     stale: '未能读取最新数据，当前内容可能已过时。',
     retry: '重新读取',
@@ -40,6 +41,7 @@ export default {
   work: {phase: {new: '刚开始', delivered: '已交付'}, checkpoint: {phase: '当前阶段', summary: '进展摘要', completed: '已完成', next_actions: '下一步', blocked_on: '等待 / 阻塞'}},
   format: {sizeUnknown: '大小未知', empty: '—', daily: '每天 {{time}}', weekly: '每周 {{weekdays}} {{time}}', interval: '每 {{minutes}} 分钟', oneShot: '一次 · {{at}}', noTimezone: '时区未登记'},
   errors: {
+    turn_budget: '本轮已达到执行上限。请检查进度再决定是否继续。',
     work_calendar_expired: '这份工作记录已过期，请点击「重新读取」获取最新记录。',
     routine_time_in_past: '预约时间已过去，请选择未来的执行时间。',
     invalid_routine_title: '请输入不超过 100 字的计划名称。',
@@ -363,6 +365,7 @@ export default {
     dreamingTimeInvalid: '时间须为 HH:MM。',
   },
   chat: {
+    startTitle: '开始一段对话', startHint: '说说你想完成的工作，或添加相关文件。',
     botFallback: '胖胖', executorFallback: '执行器', emptyTitle: '先接上一个能干活的 Agent。',
     emptyHint: '接好之后，任务才能自动分配。', thinking: '正在思考…',
     workingComplex: '这个有点复杂，我正在处理，稍候给你结果…',
@@ -388,6 +391,7 @@ export default {
     placeholder: '直接告诉胖胖你的新要求、补充或改方向…（回车发送，Shift+Enter 换行）', send: '发送',
   },
   msg: {
+    copyCode: '复制代码', copyFailed: '复制失败，请手动选择文本。',
     you: '你', sentTo: '已发送给 {{name}}', from: '消息来自 {{name}}', exchange: '往来', leadTag: '主理人',
     copy: '拷贝', reply: '回复',
     handoffDetails: '工作交接详情', resultEvidence: '结果与证据', botReportNotVerified: 'Bot 自述，未经独立核验',

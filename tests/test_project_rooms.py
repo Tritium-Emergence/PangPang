@@ -78,7 +78,11 @@ class ProjectRoomTests(unittest.TestCase):
     def test_send_project_initializes_room_work(self):
         project = self._project(members=[self.lead, self.member])
         self.assertFalse(project.get("room_work_id"))
-        self.app.list_project_messages(project["id"])
+        before = self.app.store.event_bounds()
+        self.assertEqual(self.app.list_project_messages(project["id"]), [])
+        self.assertEqual(self.app.store.event_bounds(), before)
+        self.assertFalse(self.app.store.get("project", project["id"]).get("room_work_id"))
+        self.app.send_project(project["id"], {"text": "start"}, uid("key"))
         project = self.app.store.get("project", project["id"])
         self.assertTrue(project["room_work_id"])
         work = self.app.store.get("work", project["room_work_id"])
@@ -478,6 +482,41 @@ class ProjectRoomTests(unittest.TestCase):
         self.assertTrue(again["turn_id"])
         self.assertEqual(self.app.store.get("project", project["id"])["room_work_id"], work["id"])
         self.assertEqual(self.app.store.get("work", work["id"])["status"], "active")
+
+    def test_room_read_never_follows_a_foreign_or_private_pointer(self):
+        other, room, _ = self._room()
+        p = self._project()
+        for key in (room["id"], "missing", self.app.send(self.lead, {"text": "private"}, uid("k"))["work_id"]):
+            self.app.store.put("project", dict(p, room_work_id=key))
+            head = self.app.store.event_bounds()
+            self.assertEqual(self.app.list_project_messages(p["id"]), [])
+            self.assertEqual(head, self.app.store.event_bounds())
+
+    def test_private_history_has_constant_query_count_and_no_scan_ceiling(self):
+        st = self.app.store
+        with st.atomic():
+            for n in range(201):
+                st.put("work", {"id": str(n), "room": n == 200})
+            for n in range(4100):
+                st.put("message", {"id": str(n), "bot_id": self.lead, "work_id": str(n % 201)})
+            st.put("message", {"id": "missing-work", "bot_id": self.lead, "work_id": "absent"})
+            st.put("message", {"id": "foreign", "bot_id": self.member})
+        sql = []
+        st.db.set_trace_callback(sql.append)
+        try:
+            page = self.app.list_bot_messages(self.lead)
+        finally:
+            st.db.set_trace_callback(None)
+        self.assertEqual(len(sql), 2)
+        plan = " ".join(r[3] for r in st.db.execute("EXPLAIN QUERY PLAN " + sql[-1]))
+        self.assertIn("message_bot_created", plan)
+        self.assertNotIn("TEMP B-TREE", plan)
+        self.assertEqual(page[-1]["id"], "missing-work")
+        self.assertEqual(len(page), 200)
+        self.assertTrue(all(m.get("work_id") != "200" and m["bot_id"] == self.lead for m in page))
+        older = self.app.list_bot_messages(self.lead, offset=4000)
+        self.assertEqual(len(older), 81)
+        self.assertEqual(older[0]["id"], "0")
 
     def test_private_history_is_newest_first_page_and_skips_rooms(self):
         for index in range(250):

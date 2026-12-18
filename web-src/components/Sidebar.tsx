@@ -1,5 +1,5 @@
 import {Modal} from './Modal';
-import {useMemo, useState} from 'react';
+import {useEffect, useMemo, useRef, useState} from 'react';
 import {useTranslation} from 'react-i18next';
 import type {Bot, Project, Work, Notification} from '../types';
 import type {Store as StoreType} from '../store';
@@ -9,9 +9,7 @@ import {PROJECT_STATUS_LABEL_KEY, displayProjectStatus, sidebarProjects} from '.
 import mark from '../mark.png';
 import {ExecutionOptions, executionDefaults} from './ExecutionOptions';
 
-function friendlyError(e: unknown): string {
-  return e instanceof Error ? e.message : String(e);
-}
+import {friendlyError} from '../display';
 
 // Left rail. On >=sm it is a static column; on mobile it is an off-canvas drawer.
 export function Sidebar({store, pane, setPane, navOpen, onClose}: {
@@ -23,15 +21,24 @@ export function Sidebar({store, pane, setPane, navOpen, onClose}: {
   const bots = orderBots(snap.bots.filter((b) => b.lifecycle !== 'archived'), snap.turns || []);
   const [editing, setEditing] = useState<Bot | null | undefined>(undefined);
   const [creating, setCreating] = useState(false);
-  const unreadFor = (botId: string) => (snap.notifications || []).filter((n) => n.bot_id === botId && !n.read).length;
+  const unreadCounts = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const n of snap.notifications) if (n.bot_id && !n.read) counts.set(n.bot_id, (counts.get(n.bot_id) || 0) + 1);
+    return counts;
+  }, [snap.notifications]);
+  const busyBots = useMemo(() => new Set(snap.work.filter(w => w.attention === 'working').map(w => w.owner_bot_id)), [snap.work]);
   const botName = (id?: string) => snap.bots.find((b) => b.id === id)?.name || id || '';
 
-  const works = (snap.work || []).filter((w) => w.kind !== 'dreaming');
   const projectWork = useMemo(() => {
     const map = new Map<string, Work[]>();
-    for (const w of works) if (w.project_id) (map.get(w.project_id) || map.set(w.project_id, []).get(w.project_id)!).push(w);
+    for (const w of snap.work) {
+      if (w.kind === 'dreaming' || !w.project_id) continue;
+      const work = map.get(w.project_id) || [];
+      work.push(w);
+      map.set(w.project_id, work);
+    }
     return map;
-  }, [works]);
+  }, [snap.work]);
   const workById = useMemo(() => new Map((snap.work || []).map((w) => [w.id, w])), [snap.work]);
   const dreamNotes = useMemo(() => {
     const notes = new Map<string, Notification[]>();
@@ -51,6 +58,24 @@ export function Sidebar({store, pane, setPane, navOpen, onClose}: {
   ];
 
   const railProjects = sidebarProjects(snap.projects || []);
+  const rail = useRef<HTMLElement>(null);
+  useEffect(() => {
+    const narrow = window.matchMedia('(max-width: 639px)');
+    const update = () => rail.current?.toggleAttribute('inert', narrow.matches && !navOpen);
+    update();
+    narrow.addEventListener('change', update);
+    return () => narrow.removeEventListener('change', update);
+  }, [navOpen]);
+  useEffect(() => {
+    if (!navOpen) return;
+    const escape = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape' || document.querySelector('dialog[open]')) return;
+      onClose();
+      document.getElementById('nav-toggle')?.focus();
+    };
+    document.addEventListener('keydown', escape);
+    return () => document.removeEventListener('keydown', escape);
+  }, [navOpen, onClose]);
 
   const openRoom = (projectId: string) => {
     store.selectProject(projectId);
@@ -61,7 +86,7 @@ export function Sidebar({store, pane, setPane, navOpen, onClose}: {
   return (
     <>
       {navOpen ? <div className="fixed inset-0 z-30 bg-black/30 sm:hidden" onClick={onClose} aria-hidden="true" />: null}
-      <aside className={`z-40 flex w-64 shrink-0 flex-col border-r border-line bg-raised max-sm:fixed max-sm:inset-y-0 max-sm:left-0 max-sm:transition-transform ${navOpen ? 'max-sm:translate-x-0': 'max-sm:-translate-x-full'} sm:static sm:translate-x-0`}>
+      <aside ref={rail} className={`z-40 flex w-64 shrink-0 flex-col border-r border-line bg-raised max-sm:fixed max-sm:inset-y-0 max-sm:left-0 max-sm:transition-transform ${navOpen ? 'max-sm:translate-x-0': 'max-sm:-translate-x-full'} sm:static sm:translate-x-0`}>
         <div className="px-5 py-4">
           <div className="flex items-center gap-2">
             <img src={mark} alt="" width={32} height={32} className="h-8 w-8 shrink-0" />
@@ -69,7 +94,7 @@ export function Sidebar({store, pane, setPane, navOpen, onClose}: {
           </div>
         </div>
         <nav className="flex flex-col gap-1 px-3">
-          {nav.map((n) => <button key={n.id} data-view={n.id} onClick={() => setPane(n.id)} className={`nav rounded-lg px-3 py-2 text-left text-sm ${pane === n.id ? 'active bg-surface font-medium text-ink': 'text-muted hover:bg-surface'}`}>{n.label}</button>)}
+          {nav.map((n) => <button key={n.id} data-view={n.id} aria-current={pane === n.id ? "page" : undefined} onClick={() => setPane(n.id)} className={`nav rounded-lg px-3 py-2 text-left text-sm ${pane === n.id ? 'active bg-surface font-medium text-ink': 'text-muted hover:bg-surface'}`}>{n.label}</button>)}
         </nav>
         <div className="flex min-h-0 flex-1 flex-col overflow-auto">
           <div className="flex items-center justify-between px-5 pb-1 pt-5">
@@ -81,10 +106,10 @@ export function Sidebar({store, pane, setPane, navOpen, onClose}: {
           </div>
           <div id="bot-list" className="px-3">
             {bots.map((b) => {
-              const unread = unreadFor(b.id);
-              const busy = snap.work.some((w) => w.owner_bot_id === b.id && w.attention === 'working');
+              const unread = unreadCounts.get(b.id) || 0;
+              const busy = busyBots.has(b.id);
               const selected = b.id === store.selected && !store.selectedProjectId;
-              return <button key={b.id} onClick={() => { store.select(b.id); setPane('chat'); onClose(); }} className={`bot-item flex w-full items-center gap-2 rounded-lg px-3 py-2 text-left text-sm ${selected ? 'selected bg-surface font-medium': 'hover:bg-surface'}`}>
+              return <button key={b.id} aria-current={selected ? "true" : undefined} onClick={() => { store.select(b.id); setPane('chat'); onClose(); }} className={`bot-item flex w-full items-center gap-2 rounded-lg px-3 py-2 text-left text-sm ${selected ? 'selected bg-surface font-medium': 'hover:bg-surface'}`}>
                 <span className="bot-avatar text-brand" aria-hidden="true">{b.kind === 'main' ? '◉': '◇'}</span>
                 {busy ? <span className="dot busy text-good" title={t('nav.busyTitle')} aria-label={t('nav.busy')}>●</span>: null}
                 <span className="truncate">{b.name}</span>{unread > 0 ? <span className="unread-count ml-auto rounded-full bg-brand px-1.5 text-xs text-white">{unread}</span>: null}
@@ -98,25 +123,22 @@ export function Sidebar({store, pane, setPane, navOpen, onClose}: {
           <div id="projects-grid" className="grid gap-2 px-3 pb-3">
             {railProjects.length === 0 ? <div className="panel rounded-xl border border-line bg-surface p-3 text-xs text-muted">{t('workpane.noProjects')}</div>: null}
             {railProjects.map((p) => (
-              <div
-                key={p.id}
-                role="button"
-                tabIndex={0}
-                onClick={() => openRoom(p.id)}
-                onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); openRoom(p.id); } }}
-                className={`panel cursor-pointer rounded-xl border border-line p-3 text-left ${p.id === store.selectedProjectId ? 'bg-surface': 'bg-raised hover:bg-surface'}`}
-              >
-                <div className="flex items-start justify-between gap-2">
-                  <h4 className="font-medium">{p.title}</h4>
+              <div key={p.id} className={p.id === store.selectedProjectId
+                ? 'panel rounded-xl border border-line bg-surface p-3' : 'panel rounded-xl border border-line bg-raised p-3 hover:bg-surface'}>
+                <button type="button" role="button" className="block w-full text-left" onClick={() => openRoom(p.id)}
+                  aria-current={p.id === store.selectedProjectId ? 'true' : undefined}>
+                <span className="flex items-start justify-between gap-2">
+                  <span className="font-medium">{p.title}</span>
                   <span className="shrink-0 rounded-full border border-line px-2 text-xs text-muted" data-project-status={displayProjectStatus(p)}>{t(PROJECT_STATUS_LABEL_KEY[displayProjectStatus(p)])}</span>
-                </div>
-                <p className="text-xs text-muted">{botName(p.owner_bot_id)} · {t('workpane.projectWorkCount', {n: projectWork.get(p.id)?.length || 0})}</p>
-                {p.goal ? <p className="mt-1 text-sm">{p.goal}</p>: null}
-                <p className="text-xs text-muted">{t('workpane.projectAttentionCount', {n: (projectWork.get(p.id) || []).filter((w) => ['needs_attention', 'blocked', 'working', 'unknown'].includes(w.attention || 'unknown')).length})}</p>
-                {p.dream_alert?.kind === 'failed' ? <p className="mt-1 text-xs text-warn">{p.dream_alert.text || t('workpane.dreamFailed')}</p> : null}
-                {p.dream_alert?.kind === 'needs_approval' ? <p className="mt-1 text-xs text-warn">{t('workpane.dreamNeedsApproval')}</p> : null}
+                </span>
+                <span className="block text-xs text-muted">{botName(p.owner_bot_id)} · {t('workpane.projectWorkCount', {n: projectWork.get(p.id)?.length || 0})}</span>
+                {p.goal ? <span className="block mt-1 text-sm">{p.goal}</span>: null}
+                <span className="block text-xs text-muted">{t('workpane.projectAttentionCount', {n: (projectWork.get(p.id) || []).filter((w) => ['needs_attention', 'blocked', 'working', 'unknown'].includes(w.attention || 'unknown')).length})}</span>
+                {p.dream_alert?.kind === 'failed' ? <span className="block mt-1 text-xs text-warn">{p.dream_alert.text || t('workpane.dreamFailed')}</span> : null}
+                {p.dream_alert?.kind === 'needs_approval' ? <span className="block mt-1 text-xs text-warn">{t('workpane.dreamNeedsApproval')}</span> : null}
+                </button>
                 {(dreamNotes.get(p.id) || []).map((note) => (
-                  <div key={note.id} data-dream-note={note.id} className="mt-2 rounded-lg border border-line bg-surface px-2 py-1.5" onClick={(e) => e.stopPropagation()}>
+                  <div key={note.id} data-dream-note={note.id} className="mt-2 rounded-lg border border-line bg-surface px-2 py-1.5">
                     <p className="text-xs">{t('workpane.dreamPublished')}</p>
                     <button className="mt-1 text-xs text-brand" onClick={async () => {
                       try { await api(`notifications/${note.id}/read`, {}); await store.refresh(); }
@@ -124,8 +146,7 @@ export function Sidebar({store, pane, setPane, navOpen, onClose}: {
                     }}>{t('workpane.dreamMarkRead')}</button>
                   </div>
                 ))}
-                {p.dreamed_at ? <button className="mt-1 block text-xs text-brand" data-dream-rollback={p.id} onClick={async (e) => {
-                  e.stopPropagation();
+                {p.dreamed_at ? <button className="mt-1 block text-xs text-brand" data-dream-rollback={p.id} onClick={async () => {
                   try { await api(`projects/${p.id}/rollback-memory`, {}); store.setNotice(t('workpane.dreamRolledBack')); await store.refresh(); }
                   catch (e: unknown) { store.setNotice(friendlyError(e)); }
                 }}>{t('workpane.dreamRollback')}</button> : null}

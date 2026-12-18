@@ -1,5 +1,6 @@
 import type {TFunction} from 'i18next';
 import i18n from './i18n';
+import {ApiError} from './api';
 import {setupCardSentence} from './pure';
 import type {Routine} from './types';
 
@@ -37,7 +38,10 @@ export function scheduleText(r: Routine, t: TFunction = i18n.t) {
 // show an internal exception string). t defaults to i18n.t so event-callback callers
 // (store.setNotice etc.) work without threading a hook-bound t.
 export function friendlyError(e: unknown, t: TFunction = i18n.t) {
-  const code = e instanceof Error ? e.message: String(e || 'operation_failed');
+  // Only known machine-shaped codes may reach the dictionary. Advice can
+  // contain paths or credentials and is not display text.
+  const code = e instanceof ApiError ? e.code : e instanceof Error ? e.message : String(e || 'operation_failed');
+  if (!/^[a-z][a-z0-9_]{0,95}$/.test(code)) return t('errors.operation_failed');
   const label = t(`errors.${code}`, {defaultValue: ''});
   return label ? `${label}（${code}）`: code;
 }

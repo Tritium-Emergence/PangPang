@@ -1,3 +1,4 @@
+import {friendlyError} from '../display';
 import {useRef} from 'react';
 import {useTranslation} from 'react-i18next';
 import {api} from '../api';
@@ -19,14 +20,13 @@ export function ApprovalButtons({task, store, single, compact}: {task: Task; sto
 }
 
 function Once({label, className, run, store}: {label: string; className: string; run: () => Promise<unknown>; store: Store}) {
-  const {t} = useTranslation();
   const busy = useRef(false);
   return <button className={className} onClick={async (e) => {
     const btn = e.currentTarget;
     if (busy.current) return;
     busy.current = true; btn.disabled = true;
     try { await run(); store.setNotice(null); await store.refresh(); }
-    catch (err: any) { store.setNotice(err?.message || t('chat.operationFailed')); btn.disabled = false; }
+    catch (err: any) { store.setNotice(friendlyError(err)); btn.disabled = false; }
     finally { busy.current = false; }
   }}>{label}</button>;
 }

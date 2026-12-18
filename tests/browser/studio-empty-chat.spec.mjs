@@ -21,6 +21,7 @@ async function routeEmpty(page) {
     if (!response.ok()) return route.fulfill({response});
     const s = await response.json();
     s.work = (s.work || []).map((w) => ({...w, attention: 'settled'}));
+    s.setup.capabilities = [{capability: 'executor', state: 'unconfigured'}];
     s.turns = [];
     s.tasks = [];
     s.exchanges = [];
