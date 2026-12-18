@@ -28,7 +28,28 @@ export function Chat({store, botId}: {store: Store; botId: string}) {
   const atBottomRef = useRef(true);
 
   // setup_result stays stored for the model. The timeline omits that payload.
-  const visible = useMemo(() => visibleChatMessages(store.messages), [store.messages]);
+  const {transcript, loadOlder} = store;
+  const visible = useMemo(() => visibleChatMessages(transcript.rows), [transcript.rows]);
+  const anchor = useRef<{node: HTMLElement; top: number} | null>(null);
+  // Measure the first visible element immediately before the prepend commit.
+  // Adjust by its actual movement so native scroll anchoring is not counted twice.
+  useLayoutEffect(() => {
+    const saved = anchor.current;
+    if (!saved || transcript.loading) return;
+    anchor.current = null;
+    if (saved.node.isConnected && scrollRef.current) {
+      scrollRef.current.scrollTop += saved.node.getBoundingClientRect().top - saved.top;
+    }
+  }, [transcript]);
+  function captureAnchor() {
+    const el = scrollRef.current;
+    if (el) {
+      const top = el.getBoundingClientRect().top;
+      const node = [...el.querySelectorAll<HTMLElement>('[data-timeline]')].find(n => n.getBoundingClientRect().bottom > top);
+      if (node) anchor.current = {node, top: node.getBoundingClientRect().top};
+      atBottomRef.current = false;
+    }
+  }
 
   // Approval cards for this bot's work. Only tasks still waiting for the user:
   // an approved task's record lives with the task (Inspector / Work), not as a
@@ -64,7 +85,10 @@ export function Chat({store, botId}: {store: Store; botId: string}) {
 
   // Room messages must never replace the adjacency marker for a private chat.
   // The first pending send can create this tab's stream after the initial read.
-  const lastId = visible[visible.length - 1]?.id;
+  const lastId = useMemo(() => {
+    const latest = visibleChatMessages(store.messages);
+    return latest[latest.length - 1]?.id;
+  }, [store.messages]);
   useEffect(() => {
     if (!lastId || store.selectedProjectId) return;
     try {
@@ -174,6 +198,13 @@ export function Chat({store, botId}: {store: Store; botId: string}) {
     >
       <div ref={timelineRef} aria-live="polite" className={showEmpty ? 'h-full' : undefined}>
         {store.messagesLoading && !store.readFailed ? <p role="status" className="text-sm text-muted">{t('file.loading')}</p> : null}
+        {(transcript.more || !!transcript.gaps?.length) && <div className="text-center">
+          {transcript.error && <p role="status" className="text-warn">{t('history.' + transcript.error)}</p>}
+          <button data-testid="older-messages" className="min-h-11 text-sm text-brand" disabled={transcript.loading}
+            onClick={() => { atBottomRef.current = false; void loadOlder(captureAnchor); }}>
+            {t(transcript.loading ? 'file.loading' : transcript.error === 'expired' ? 'recovery.retry' : transcript.gaps?.length ? 'history.gap' : 'history.older')}
+          </button>
+        </div>}
         {showEmpty ? (
           <div data-testid="chat-empty" className="grid h-full place-items-center text-center text-muted">
             <div>

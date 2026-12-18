@@ -1,6 +1,7 @@
 // English (en-US) UI strings. Logical keys and placeholders must match zh-CN.ts (a node guard
 // asserts this). Display labels only — never used for state/permission decisions.
 export default {
+  history: {gap: 'Load missing messages between pages', older: 'Load older messages', expired: 'This history position has expired. Reload the latest messages.', failed: 'Could not load earlier messages. Try again.'},
   recovery: {
     prepareFailed: 'Message not sent. Check browser storage permissions and try again.',
     storage: 'Command accepted. Tab state could not be saved. Check the current work before sending again.',

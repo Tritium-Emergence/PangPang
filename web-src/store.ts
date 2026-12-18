@@ -85,6 +85,26 @@ function validMessages(list: Message[]) {
     && (m.artifact_refs == null || Array.isArray(m.artifact_refs)));
 }
 
+const MESSAGE_PAGE = 200;
+const messagePath = (bot: string, project: string | null) =>
+  project ? `projects/${project}/messages` : `bots/${bot}/messages`;
+
+// History is display-only. Current work, send reconciliation and approvals
+// continue to use the latest authoritative page exclusively.
+interface Transcript {
+  rows: Message[];
+  more: boolean;
+  gaps?: string[]; // First message after each gap larger than one live page.
+  loading?: boolean;
+  error?: 'expired' | 'failed';
+}
+const emptyTranscript: Transcript = {rows: [], more: false};
+
+function joinPages(older: Message[], newer: Message[]) {
+  const ids = new Set(newer.map(m => m.id));
+  return older.filter(m => !ids.has(m.id)).concat(newer);
+}
+
 export interface Store {
   gotoChat: () => void;
   messagesLoading: boolean;
@@ -93,6 +113,8 @@ export interface Store {
   setPreviewArtifact: (artifact: Artifact | null) => void;
   snapshot: Snapshot | null;
   messages: Message[];
+  transcript: Transcript;
+  loadOlder: (beforeInsert: () => void) => Promise<void>;
   previews: ReturnType<typeof createPreviews>; // turn_id -> ephemeral streaming preview
   pendingSends: PendingSend[];
   pushPendingSend: (pending: PendingSend) => void;
@@ -138,6 +160,14 @@ export function useStore(gotoChat: () => void): Store {
   const [messagesFailed, setMessagesFailed] = useState(false);
   const [messagesLoading, setMessagesLoading] = useState(true);
   const [messages, setMessages] = useState<Message[]>([]);
+  const [transcript, setTranscript] = useState(emptyTranscript);
+  const expanded = useRef(false);
+  const paging = useRef(false);
+  const resetMessages = useCallback(() => {
+    expanded.current = paging.current = false;
+    setTranscript(emptyTranscript);
+    setMessages([]);
+  }, []);
   const [previews] = useState(createPreviews);
   const [pendingSends, setPendingSends] = useState<PendingSend[]>([]);
   const [authed, setAuthed] = useState<boolean | null>(null);
@@ -175,7 +205,7 @@ export function useStore(gotoChat: () => void): Store {
     snapRef.current = null;
     setAuthed(false);
     setSnapshot(null);
-    setMessages([]);
+    resetMessages();
     setMessagesLoading(true);
     setPendingSends([]);
     previews.clear();
@@ -188,6 +218,45 @@ export function useStore(gotoChat: () => void): Store {
     setMessagesFailed(false);
   }, []);
 
+  const loadOlder = async (beforeInsert: () => void) => {
+    if (transcript.error === 'expired') {
+      expanded.current = false;
+      await refresh('messages');
+      return;
+    }
+    const gap = transcript.gaps?.[0];
+    const before = gap || transcript.rows[0]?.id;
+    if (!before || (!gap && !transcript.more) || paging.current) return;
+    const epoch = generation.current;
+    const path = messagePath(selectedRef.current, selectedProjectIdRef.current);
+    paging.current = expanded.current = true;
+    setTranscript(prev => ({...prev, loading: true, error: undefined}));
+    try {
+      const page = await api<Message[]>(path + '?before=' + encodeURIComponent(before));
+      if (epoch !== generation.current) return;
+      if (!validMessages(page) || page.some(m => m.id === before)) throw new InvalidResponse();
+      if (!expanded.current) return;
+      beforeInsert();
+      setTranscript(prev => {
+        if (!gap) return {...prev, loading: false, rows: joinPages(page, prev.rows), more: page.length === MESSAGE_PAGE};
+        const at = prev.rows.findIndex(m => m.id === gap);
+        if (at < 0) return {...prev, loading: false};
+        const older = prev.rows.slice(0, at);
+        const combined = joinPages(older, page);
+        const gaps = (prev.gaps || []).filter(id => id !== gap);
+        if (page.length === MESSAGE_PAGE && combined.length === older.length + page.length) gaps.unshift(page[0].id);
+        return {...prev, loading: false, gaps, rows: combined.concat(prev.rows.slice(at))};
+      });
+    } catch (error) {
+      if (epoch !== generation.current) return;
+      if (error instanceof ApiError && error.status === 401) { endSession(); return; }
+      const expired = error instanceof ApiError && error.code === 'invalid_message_cursor';
+      setTranscript(prev => ({...prev, loading: false, error: expired ? 'expired' : 'failed'}));
+    } finally {
+      if (epoch === generation.current) paging.current = false;
+    }
+  };
+
   // A selection read can overlap a refresh. Fence both success and failure by
   // selection epoch and read order, including A → B → A switches. Also prunes
   // previews whose durable final message has landed (retain-until-persisted handoff).
@@ -198,7 +267,7 @@ export function useStore(gotoChat: () => void): Store {
     const current = () => epoch === generation.current && read === messageRead.current;
     let msgs: Message[];
     try {
-      msgs = await api<Message[]>(projectId ? `projects/${projectId}/messages` : `bots/${bot}/messages`);
+      msgs = await api<Message[]>(messagePath(bot, projectId));
       if (!current()) return;
       if (!validMessages(msgs)) throw new InvalidResponse();
     } catch (e) {
@@ -210,6 +279,18 @@ export function useStore(gotoChat: () => void): Store {
     setMessagesFailed(false);
     setMessagesLoading(false);
     setMessages(msgs);
+    const retain = expanded.current && msgs.length === MESSAGE_PAGE;
+    if (!retain) expanded.current = false;
+    setTranscript(prev => {
+      if (!retain) return {rows: msgs, more: msgs.length === MESSAGE_PAGE};
+      const rows = joinPages(prev.rows, msgs);
+      // A busy chat can advance by 200+ messages during a disconnect. Offer
+      // bounded backfill instead of silently skipping rows or issuing a fetch loop.
+      if (rows.length === prev.rows.length + msgs.length) {
+        return {...prev, rows, gaps: [...(prev.gaps || []), msgs[0].id]};
+      }
+      return {...prev, rows};
+    });
     const pendingScope = projectId ? 'room:' + projectId : bot;
     setPendingSends((prev) => {
       const mine = prev.filter((p) => p.botId === pendingScope);
@@ -301,7 +382,7 @@ export function useStore(gotoChat: () => void): Store {
     // even for one frame (they belong to the bot they were chosen for, a prior bug).
     setSelectedProjectId(null);
     setSelected(botId);
-    setMessages([]);
+    resetMessages();
     setMessagesLoading(true);
     setMessagesFailed(false);
     previews.clear();
@@ -323,7 +404,7 @@ export function useStore(gotoChat: () => void): Store {
     selectedProjectIdRef.current = projectId;
     generation.current += 1;
     setSelectedProjectId(projectId);
-    setMessages([]);
+    resetMessages();
     setMessagesLoading(true);
     setMessagesFailed(false);
     previews.clear();
@@ -422,5 +503,5 @@ export function useStore(gotoChat: () => void): Store {
   // initial load
   useEffect(() => { void refresh(); }, [refresh]);
 
-  return {gotoChat, messagesLoading, readFailed: snapshotFailed || messagesFailed, previewArtifact, setPreviewArtifact, snapshot, messages, previews, pendingSends, pushPendingSend, dropPendingSend, authed: authed !== false, selected, selectedProjectId, projectDateSuggestion, clearProjectDateSuggestion, savingProjectDates, saveProjectTargetDate, liveSelected, liveProject, selectionToken, selectionCurrent, select, selectProject, refresh, login, logout, connection, notice, setNotice, continueTarget, setContinueTarget, attached, setAttached};
+  return {gotoChat, transcript, loadOlder, messagesLoading, readFailed: snapshotFailed || messagesFailed, previewArtifact, setPreviewArtifact, snapshot, messages, previews, pendingSends, pushPendingSend, dropPendingSend, authed: authed !== false, selected, selectedProjectId, projectDateSuggestion, clearProjectDateSuggestion, savingProjectDates, saveProjectTargetDate, liveSelected, liveProject, selectionToken, selectionCurrent, select, selectProject, refresh, login, logout, connection, notice, setNotice, continueTarget, setContinueTarget, attached, setAttached};
 }

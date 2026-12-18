@@ -369,9 +369,12 @@ TYPESCRIPT = Path(__file__).resolve().parents[1] / "node_modules" / "typescript"
 SWITCH_HARNESS = r"""
 const fs = require('fs'), vm = require('vm');
 const src = fs.readFileSync(process.argv[1], 'utf8');
-const code = src.slice(src.indexOf('const select = useCallback('), src.indexOf('const liveSelected = useCallback('));
+const reset = src.indexOf('const resetMessages = useCallback(');
+const code = src.slice(reset, src.indexOf('}, []);', reset) + 7) +
+  src.slice(src.indexOf('const select = useCallback('), src.indexOf('const liveSelected = useCallback('));
 const ctx = vm.createContext({
   selectedRef: {current: 'bot-a'}, selectedProjectIdRef: {current: null}, generation: {current: 0},
+  expanded: {current:true}, paging: {current:true}, transcript: {rows:['old']}, emptyTranscript: {rows:[], more:false},
   selected: 'bot-a', attached: ['art-1'], target: 'work-a',
   messages: ['old-message'], messagesFailed: true, previews: new Map([['old', 'preview']]),
   projectDateSuggestion: {projectId: 'proj-1', date: '2026-01-02'}, previewArtifact: 'art-x',
@@ -384,7 +387,7 @@ ctx.setSelectedProjectId = (id) => {ctx.selectedProjectIdRef.current = id;};
 ctx.setMessages = (value) => {ctx.messages = value;};
 ctx.setMessagesLoading = (value) => {ctx.messagesLoading = value;};
 ctx.setMessagesFailed = (value) => {ctx.messagesFailed = value;};
-ctx.setPreviews = (value) => {ctx.previews = value;};
+ctx.setTranscript = value => {ctx.transcript = value;};
 ctx.setContinueTarget = (value) => {ctx.target = value;};
 ctx.setAttached = (value) => {ctx.attached = typeof value === 'function' ? value(ctx.attached): value;};
 const js = require('typescript').transpileModule(code, {compilerOptions: {target: 7, module: 99}}).outputText;
@@ -397,6 +400,7 @@ ctx.switchBot('bot-b'); snap();
 if (!ctx.messagesLoading || ctx.messagesFailed) throw Error('warning leaked to another bot');
 ctx.switchBot('bot-a'); snap();
 if (ctx.generation.current !== 2 || ctx.messages.length || ctx.previews.size) throw Error('selection isolation failed');
+if (ctx.expanded.current || ctx.paging.current || ctx.transcript.rows.length) throw Error('history leaked across bots');
 if (ctx.projectDateSuggestion !== null || ctx.previewArtifact !== null) throw Error('switch did not clear date suggestion / preview artifact');
 console.log(JSON.stringify(out));
 """
