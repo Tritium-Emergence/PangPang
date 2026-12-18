@@ -124,20 +124,26 @@ class Broker:
 
     def request(self, host_id, action, payload):
         from .store import assert_no_txn_io
-        assert_no_txn_io("broker.request") # polls with sleep; never under a txn
+        assert_no_txn_io("broker.request")  # Never wait under a transaction.
         if not self.online(host_id):
             raise Fault("connector_offline")
         cmd = self.enqueue(host_id, action, payload)
         deadline = time.monotonic() + 25
-        while time.monotonic() < deadline:
+        changes = self.service.command_changes
+        while True:
+            # Delivery can race enqueue's return. Read the durable result after
+            # sampling the version, and once more at timeout. No per-ID registry.
+            version = changes.version()
             current = self.store.get("command", cmd["id"])
             if current["status"] == "done":
                 result = current["result"]
                 if result.get("error"):
                     raise Fault(result["error"])
                 return result
-            time.sleep(.1)
-        raise Fault("connector_operation_pending")
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise Fault("connector_operation_pending")
+            changes.wait(version, remaining)
 
     def start(self, task):
         # send the explicit launch contract + its digest so the device can

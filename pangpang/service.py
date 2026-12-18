@@ -604,6 +604,7 @@ class Service:
         # wake the execution worker after any committed task/dependency
         # mutation (the only kinds that create execution-plane runnable work).
         self.event_changes = ChangeSignal()
+        self.command_changes = ChangeSignal()
         self.live_changes = ChangeSignal()
         self.store.on_commit = self._on_store_commit
         from .store import set_strict_txn_io
@@ -8073,6 +8074,8 @@ class Service:
         Best-effort; runs after COMMIT so the worker always sees the change."""
         scheduler = getattr(self, "scheduler", None)
         self.event_changes.notify()
+        if 'command' in kinds:
+            self.command_changes.notify()
         if scheduler is not None and "turn.queued" in kinds:
             scheduler.notify()
         wake = getattr(self, "execution_wake", None)

@@ -421,6 +421,36 @@ class ConnectorTests(unittest.TestCase):
         self.assertEqual(result["status"], "cancelled", result)
         self.assertTrue(result["receipt"]["process_tree_confirmed"])
 
+    def test_mailbox_report_between_read_and_wait_cannot_be_lost(self):
+        changes = self.app.command_changes
+        wait = changes.wait
+
+        def deliver(version, timeout):
+            # Real sync delivers then acknowledges the device result before
+            # request() actually acquires the condition.
+            self.connector.tick()
+            self.connector.tick()
+            self.assertTrue(wait(version, 0))
+            return True
+
+        with patch.object(changes, "wait", side_effect=deliver) as wake:
+            result = self.app.broker.request("local", "probe", {"installation_id": "codex-local"})
+        self.assertEqual(wake.call_count, 1)
+        self.assertIn("available", result)
+
+    def test_mailbox_wait_expiry_preserves_late_result_without_redispatch(self):
+        with patch("pangpang.broker.time.monotonic", side_effect=[0, 26]):
+            with self.assertRaises(Fault) as caught:
+                self.app.broker.request("local", "probe", {"installation_id": "codex-local"})
+        self.assertEqual(caught.exception.code, "connector_operation_pending")
+        cmd, = self.app.store.find("command", status="pending")
+        self.connector.tick()
+        self.connector.tick()
+        self.connector.tick()
+        self.assertEqual(self.app.store.get("command", cmd["id"])["status"], "done")
+        self.assertEqual(len(self.app.store.find("command", action="probe")), 1)
+        self.assertEqual(self.connector.store.get("local_command", cmd["id"])["status"], "acknowledged")
+
     def test_probe_and_file_mailbox(self):
         from concurrent.futures import ThreadPoolExecutor
         def await_operation(pool, action):
