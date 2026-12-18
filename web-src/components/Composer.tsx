@@ -9,7 +9,7 @@ import {restoreComposerDraft} from '../pure';
 
 // Composer. Preserves the selectors/behaviors:
 // - #composer form, #message textbox (role=textbox), #send button "发送 →"
-// - data-testid="continue-target" shows the one-shot "继续此 Work" target
+// - data-testid="continue-target" shows the one-shot "继续此工作" target
 // - stream_id (stable per bot×tab), work_hint_id (last work), continue_work_id (one-shot)
 // - attachments + continuation target belong to the current bot; both clear on bot
 // switch — the store does that in select(), so this component just reads props.
