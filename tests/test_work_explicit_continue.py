@@ -246,6 +246,46 @@ class ExplicitContinueHttpTests(unittest.TestCase):
         with self.client.open(req) as r:
             return json.load(r)
 
+    def test_explicit_new_is_independent_and_cannot_be_linked_back(self):
+        from unittest.mock import patch
+        path = "bots/bot-main/messages"
+        old = self.app.send("bot-main", {"text":"prior","host_id":"local"}, "old")
+        previous = self.app.store.get("work", old["work_id"])
+        previous.update(status="delivered", grant_write=False)
+        self.app.store.put("work", previous)
+        body = {"text":"continue", "new_work":True, "work_hint_id":old["work_id"],
+                "last_seen_event_id":old["message_id"], "stream_id":"new-tab"}
+        with patch.object(self.app, "_validated_work_hint", side_effect=AssertionError("read old hint")), \
+             patch.object(self.app.semantic_gate, "classify_continuation", side_effect=AssertionError("routed")):
+            sent = self.post(path, body, "fresh")
+            self.assertEqual(sent, self.post(path, dict(body, work_hint_id="moved"), "fresh"))
+        self.assertEqual(sent["route_source"], "explicit_new")
+        self.assertNotEqual(sent["work_id"], old["work_id"])
+        self.assertEqual(self.app.store.get("work", old["work_id"])["status"], "delivered")
+        work = self.app.store.get("work", sent["work_id"])
+        self.assertTrue(work["grant_write"])
+        self.assertNotIn("continued_from", work)
+        self.assertNotIn("required_host_id", work)
+        with self.assertRaises(Fault) as err:
+            self.app.link_work(sent["turn_id"], old["work_id"])
+        self.assertEqual(err.exception.code, "work_not_provisional")
+        with self.assertRaises(urllib.error.HTTPError) as conflict:
+            self.post(path, dict(body, new_work=False), "fresh")
+        self.assertEqual(conflict.exception.code, 409)
+        conflict.exception.close()
+
+    def test_ambiguous_new_work_never_commits_or_creates_a_room(self):
+        project = self.app.create_project("bot-main", {"title":"No write"})
+        before = self.app.store.event_bounds()
+        for i,extra in enumerate(({"continue_work_id":"w"}, {"correct_to_work_id":"w"}, {"new_work":"true"},
+                                  {"new_work":1}, {"project_id":project["id"]}, {})):
+            path = "bots/bot-main/messages" if extra else "projects/" + project["id"] + "/messages"
+            with self.assertRaises(urllib.error.HTTPError) as err:
+                self.post(path, {"text":"fresh", "new_work":True, **extra}, "invalid-%d" % i)
+            self.assertEqual(err.exception.code, 400)
+            err.exception.close()
+        self.assertEqual(self.app.store.event_bounds(), before)
+
     def test_legacy_work_id_stays_a_hint_while_continue_work_id_is_authoritative(self):
         first = self.app.send("bot-main", {"text": "阿里估值"}, "seed")
         legacy = self.post("bots/bot-main/messages",

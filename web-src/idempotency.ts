@@ -21,6 +21,7 @@ export interface SendIntent {
   // Explicit "move the previous message" target. Same class of stable intent as
   // continueWorkId: a retry that drops the move must not replay the correction.
   correctToWorkId?: string | null;
+  newWork?: boolean;
 }
 
 async function fingerprint(botId: string, intent: SendIntent, subtle: SubtleCrypto): Promise<string> {
@@ -28,6 +29,7 @@ async function fingerprint(botId: string, intent: SendIntent, subtle: SubtleCryp
     text: intent.text, refs: intent.refs,
     continue_work_id: intent.continueWorkId,
     correct_to_work_id: intent.correctToWorkId ?? null,
+    new_work: intent.newWork || undefined,
   });
   const bytes = await subtle.digest('SHA-256', new TextEncoder().encode(botId + payload));
   return Array.from(new Uint8Array(bytes), (x) => x.toString(16).padStart(2, '0')).join('');

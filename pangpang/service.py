@@ -2311,6 +2311,8 @@ class Service:
     def send_project(self, project_id, body, key):
         """User message into the project room. External attach is allowed here."""
         body = dict(body or {})
+        if self._new_work_requested(body):
+            raise Fault("invalid_new_work", 400)
         project = self.store.get("project", project_id)
         work = self._ensure_room_work(project)
         if project_room.room_closed(self, work, project):
@@ -2562,6 +2564,18 @@ class Service:
         return self._explicit_continuation(
             bot_id, {"continue_work_id": body.get("correct_to_work_id")})
 
+    @staticmethod
+    def _new_work_requested(body):
+        flag = body.get("new_work", False)
+        if type(flag) is not bool or (flag and any(body.get(k) is not None for k in
+                ("continue_work_id", "correct_to_work_id", "project_id", "work_id"))):
+            raise Fault("invalid_new_work", 400)
+        return flag
+
+    @staticmethod
+    def _fresh_route():
+        return {"work_id": None, "route_source": "explicit_new", "route_quality": "deterministic"}
+
     def resolve_continuation(self, bot_id, body):
         """Produce a bounded Work-routing proposal outside Store transactions.
 
@@ -2571,6 +2585,8 @@ class Service:
         it: validated in Python, zero Jev RTT.
         """
         content = text(body.get("text", "")) if isinstance(body, dict) else ""
+        if self._new_work_requested(body):
+            return self._fresh_route()
         hint = self._validated_work_hint(bot_id, body)
         stream_id, last_seen, previous, superseded = self._stream_context(bot_id, body)
         base = {"work_id": hint["id"] if hint else None,
@@ -2905,6 +2921,12 @@ class Service:
         return None
 
     def send(self, bot_id, body, key, *, routing=None):
+        fresh = self._new_work_requested(body)
+        if fresh:
+            # Direct service calls and HTTP use the same decision. Don't let a
+            # stale routing proposal or correction rebind an explicit new Work.
+            routing = self._fresh_route()
+
         def action():
             self.active_bot(bot_id)
             content = text(body.get("text"))
@@ -2969,8 +2991,9 @@ class Service:
                 work = {"id": uid("work"), "owner_bot_id": bot_id, "goal": content, "status": "active",
                         "parent_work_id": None, "reply_to": None, "mode": "deliver_to_user", "depth": 0,
                         "refs": refs, "grant_write": True, "constraints": [], "handoff": None,
-                        "entry_mode": "provisional", "kind": "conversation",
-                        "created": time.time(), "checkpoint": checkpoint(content, refs)}
+                        "kind": "conversation", "created": time.time(), "checkpoint": checkpoint(content, refs)}
+                if not fresh:
+                    work["entry_mode"] = "provisional"
             if body.get("project_id"):
                 project = self.store.get("project", body["project_id"])
                 project_room.assert_member(project, bot_id)
@@ -2987,9 +3010,9 @@ class Service:
                     work["required_" + field] = explicit
             work = self.store.put("work", work)
 
-            hint = self._validated_work_hint(bot_id, body)
+            hint = None if fresh else self._validated_work_hint(bot_id, body)
             meta = {"stream_id": (routing or {}).get("stream_id") or body.get("stream_id"),
-                    "last_seen_event_id": (routing or {}).get("last_seen_event_id") or body.get("last_seen_event_id"),
+                    "last_seen_event_id": None if fresh else (routing or {}).get("last_seen_event_id") or body.get("last_seen_event_id"),
                     "work_hint_id": hint["id"] if hint else None,
                     "route_source": route_source, "route_quality": route_quality}
             result = self.new_turn(bot_id, work, content, artifact_refs=refs,
