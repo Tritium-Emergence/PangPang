@@ -321,7 +321,10 @@ test('work/project/checkpoint/exchange and task evidence remain inspectable', as
   await page.keyboard.press('Escape');
   await page.locator('#tasks summary').click();
   for (const text of ['chosen', 'codex', '输入', '输出', 'pid', '123', '证据错误', '同目录的后续任务会排队']) await expect(page.locator('#tasks')).toContainText(text);
-  for (const area of ['#tasks', '#recovery']) for (const name of ['确认从未启动', '确认已停止']) await expect(page.locator(area).getByRole('button', {name})).toBeVisible();
+  for (const name of ['确认从未启动', '确认已停止']) {
+    await expect(page.locator('#work-view').getByRole('button', {name})).toHaveCount(1);
+    await expect(page.locator('#tasks').getByRole('button', {name})).toBeVisible();
+  }
 });
 
 test('routine schedule, authority restrictions and derived Work truth are visible', async ({page}) => {

@@ -330,7 +330,9 @@ function TreeRow({
   );
 }
 
-export function WorkCalendar({ store }: { store: Store }) {
+export function WorkCalendar({ store, routineTarget, onLocated }: {
+  store: Store; routineTarget?: string; onLocated: () => void;
+}) {
   const word = useWords(),
     { i18n, t } = useTranslation();
   const [today, setToday] = useState(() => dateInZone(Date.now())),
@@ -374,9 +376,11 @@ export function WorkCalendar({ store }: { store: Store }) {
     focus: string | null;
   } | null>(null);
   const request = useRef(0),
+    settledRequest = useRef(0),
     detailRequest = useRef(0),
     locateRequest = useRef(0),
     focusTarget = useRef<string | null>(null);
+  const routineNavigation = useRef<{ id: string; after: number } | null>(null);
   const dates =
     span === "month"
       ? calendarDays(anchor.slice(0, 7))
@@ -461,7 +465,10 @@ export function WorkCalendar({ store }: { store: Store }) {
         if (seq === request.current) setError(friendlyError(e));
       })
       .finally(() => {
-        if (seq === request.current) setBusy(false);
+        if (seq === request.current) {
+          settledRequest.current = seq;
+          setBusy(false);
+        }
       });
     return () => {
       request.current++;
@@ -482,6 +489,8 @@ export function WorkCalendar({ store }: { store: Store }) {
     setDetail(null);
   };
   const reload = () => {
+    request.current++;
+    setBusy(true);
     closeDetail();
     setDetailError("");
     setError("");
@@ -505,6 +514,9 @@ export function WorkCalendar({ store }: { store: Store }) {
       });
       return;
     }
+    await openDetail(row.detail_key || row.key);
+  };
+  const openDetail = async (key: string, pendingId?: string) => {
     if (!data || busy) return;
     const seq = ++detailRequest.current;
     setDetailError("");
@@ -512,14 +524,45 @@ export function WorkCalendar({ store }: { store: Store }) {
       const result = await readCalendar({
         snapshot: data.snapshot,
         mode: "detail",
-        key: row.detail_key || row.key,
+        key,
       });
       if (seq !== detailRequest.current) return;
+      if (pendingId && (result.item?.routine?.id !== pendingId || result.item.routine.approval_state !== "pending")) {
+        store.setNotice(t("attention2.changed"));
+        return;
+      }
       setDetail(result.item!);
     } catch (e) {
       if (seq === detailRequest.current) setDetailError(friendlyError(e));
     }
   };
+  useEffect(() => {
+    if (!routineTarget) return;
+    // Inbox state can be newer than the immutable page. Keep the target until
+    // a read started for this navigation and its detail lookup have completed.
+    routineNavigation.current = { id: routineTarget, after: request.current };
+    reload();
+    return () => {
+      routineNavigation.current = null;
+      detailRequest.current++;
+    };
+  }, [routineTarget]);
+  useEffect(() => {
+    const navigation = routineNavigation.current;
+    if (!routineTarget || navigation?.id !== routineTarget || busy ||
+        settledRequest.current <= navigation.after || (!data && !error)) return;
+    if (error || !store.snapshot?.routines.some(r => r.id === routineTarget && r.approval_state === "pending")) {
+      routineNavigation.current = null;
+      store.setNotice(error || t("attention2.changed"));
+      onLocated();
+      return;
+    }
+    void openDetail("routine:" + routineTarget, routineTarget).finally(() => {
+      if (routineNavigation.current !== navigation) return;
+      routineNavigation.current = null;
+      onLocated();
+    });
+  }, [routineTarget, data, busy, error]);
   const changePage = async (next: number) => {
     if (!data || busy) return;
     const seq = ++request.current;

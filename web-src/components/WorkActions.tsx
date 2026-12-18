@@ -52,7 +52,7 @@ export function TaskPanel({t, store}: {t: Task; store: Store}) {
   const phase = displayedReachability(t);
   const phaseText = phase === 'unreachable' || phase === 'dispatched' ? progressPhaseText(phase, tr) : null;
   return (
-    <div className="panel task rounded-xl border border-line bg-raised p-4" data-status={t.status}>
+    <div className="panel task rounded-xl border border-line bg-raised p-4" data-status={t.status} data-task={t.id} tabIndex={-1}>
       <div className="flex items-center justify-between">
         <span className="text-xs font-medium">{phaseText || (taskLabel[t.status] ? tr(taskLabel[t.status]): t.status)}</span>
         <span className="text-xs text-muted">{t.installation_id} · {t.host_id}</span>
@@ -117,7 +117,7 @@ export function BotProposalCard({p, store}: {p: BotProposal; store: Store}) {
     : p.action === 'archive' ? tr('workpane.botProposalArchive') : tr('workpane.botProposalUpdate');
   const targeted = p.action !== 'create' && !!p.bot_id;
   const title = targeted ? (p.target_name || p.bot_id) : (p.name || p.id);
-  return <div className="panel rounded-xl border border-line bg-raised p-4" data-bot-proposal-card={p.id} data-target-bot={p.bot_id || undefined} data-target-name={targeted ? (p.target_name || '') : undefined} data-proposed-name={p.name || ''}>
+  return <div className="panel rounded-xl border border-line bg-raised p-4" tabIndex={-1} data-bot-proposal-card={p.id} data-target-bot={p.bot_id || undefined} data-target-name={targeted ? (p.target_name || '') : undefined} data-proposed-name={p.name || ''}>
     <h4 className="font-medium">{title}</h4>
     <p className="text-xs text-warn">{kind}</p>
     <button type="button" className="mt-2 rounded-lg border border-line px-3 py-1.5 text-sm" onClick={() => setReview({...p})}>{tr('workpane.reviewAndApprove')}</button>
