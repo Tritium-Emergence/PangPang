@@ -41,6 +41,55 @@ class Endpoint:
 
 
 class ProtocolTests(unittest.TestCase):
+    def test_confirmed_auth_rejection_does_not_consume_backoff_retries(self):
+        for status in (401, 403):
+            with self.subTest(status=status):
+                endpoint = Endpoint(lambda p, n: status)
+                try:
+                    with tempfile.TemporaryDirectory() as tmp:
+                        root = Path(tmp); cfg = config(root)
+                        cfg['models'][0]['endpoint'] = endpoint.url
+                        cfg['turn_retry_delays_s'] = [0, 0]
+                        app = Service(cfg, root / 'data')
+                        try:
+                            sent = app.send('bot-main', {'text': 'hello'}, 'auth')
+                            runtime = Runtime(app)
+                            for _ in range(3):
+                                runtime.scheduler.run_one_sync()
+                            turn = app.store.get('turn', sent['turn_id'])
+                            self.assertEqual(len(endpoint.received), 1)
+                            self.assertEqual(turn['status'], 'blocked')
+                            self.assertEqual(turn['error'], 'model_auth_failed')
+                            self.assertEqual(turn['retry_count'], 0)
+                        finally:
+                            app.store.close()
+                finally:
+                    endpoint.close()
+
+    def test_transient_http_failures_keep_the_existing_retry_schedule(self):
+        for status in (429, 503):
+            with self.subTest(status=status):
+                endpoint = Endpoint(lambda p, n: status if n == 1 else {'content': 'ready'})
+                try:
+                    with tempfile.TemporaryDirectory() as tmp:
+                        root = Path(tmp); cfg = config(root)
+                        cfg['models'][0]['endpoint'] = endpoint.url
+                        cfg['turn_retry_delays_s'] = [0, 0]
+                        app = Service(cfg, root / 'data')
+                        try:
+                            sent = app.send('bot-main', {'text': 'hello'}, 'transient')
+                            runtime = Runtime(app)
+                            runtime.scheduler.run_one_sync()
+                            runtime.scheduler.run_one_sync()
+                            turn = app.store.get('turn', sent['turn_id'])
+                            self.assertEqual(len(endpoint.received), 2)
+                            self.assertEqual(turn['status'], 'done', turn.get('error'))
+                            self.assertEqual(turn['retry_count'], 1)
+                        finally:
+                            app.store.close()
+                finally:
+                    endpoint.close()
+
     def test_real_pi_executes_tool_and_continues(self):
         endpoint = Endpoint(lambda p, n: call("create_bot", name="协议测试", role="编辑") if n == 1 else {"content": "岗位已建立。"})
         try:

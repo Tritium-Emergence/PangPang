@@ -4,6 +4,56 @@ import {project} from './_parity.mjs';
 
 test.afterEach(async ({page}) => { await page.unrouteAll({behavior: 'wait'}); });
 
+async function blockedTurn(page, eligible) {
+  await project(page, s => {
+    s.work = [{id:'retry-work', owner_bot_id:'bot-main', status:'active', attention:'blocked', goal:'核对资料', created:100}];
+    s.turns = [{id:'retry-turn', work_id:'retry-work', bot_id:'bot-main', status:'blocked', error:'model_auth_failed', revision:7, created:101}];
+    s.tasks = []; s.exchanges = [];
+  });
+  await page.route('**/api/v1/bots/bot-main/messages', route => route.fulfill({json:[
+    {id:'retry-message', bot_id:'bot-main', work_id:'retry-work', kind:'user', from:'user', content:'核对资料', created:100},
+  ]}));
+  const posts = [];
+  await page.route('**/api/v1/turns/retry-turn/retry', route => {
+    if (route.request().method() === 'GET') return route.fulfill({json:{turn_id:'retry-turn', revision:7, eligible, reason:eligible ? null:'turn_retry_unsafe'}});
+    posts.push(route.request().postDataJSON());
+    return route.fulfill({status:409, json:{code:'turn_retry_stale'}});
+  });
+  return posts;
+}
+
+test('a blocked model request explains the error on mobile and retries only after review', async ({page}) => {
+  await page.setViewportSize({width:320, height:568});
+  const posts = await blockedTurn(page, true);
+  await login(page);
+  const card = page.getByTestId('turn-failure');
+  await expect(card).toContainText('API Key');
+  const retry = card.getByRole('button', {name:'重试本次请求', exact:true});
+  await expect(retry).toBeVisible();
+  await retry.click();
+  const modal = page.locator('#action-review');
+  await expect(modal).toContainText('原工作、权限和预算保持不变');
+  expect(posts).toEqual([]);
+  await modal.getByRole('button', {name:'取消', exact:true}).click();
+  expect(posts).toEqual([]);
+  await retry.click();
+  await modal.getByRole('button', {name:'核对信息', exact:true}).click();
+  expect(posts).toEqual([]);
+  await modal.getByRole('button', {name:'确认提交', exact:true}).click();
+  await expect(modal.getByRole('alert')).toContainText('当前请求已变化');
+  expect(posts).toEqual([{confirmed:true, revision:7}]);
+  await expect(card).toContainText('API Key');
+});
+
+test('an unsafe blocked request never offers a retry or mutates on read', async ({page}) => {
+  const posts = await blockedTurn(page, false);
+  await login(page);
+  const card = page.getByTestId('turn-failure');
+  await expect(card).toContainText('本次请求暂不能安全重试');
+  await expect(card.getByRole('button')).toHaveCount(0);
+  expect(posts).toEqual([]);
+});
+
 test('a pending read and a ready empty chat never say the executor is missing', async ({page}) => {
   await project(page, s => {
     s.setup.capabilities = [{capability: 'executor', state: 'ready'}];

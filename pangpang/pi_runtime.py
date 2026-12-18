@@ -73,6 +73,20 @@ def _put_turn(store, t):
     return store.put("turn", t)
 
 
+def _model_fault(event):
+    """Only a status observed by our HTTP transport can stop auth retries.
+
+    Older workers and failures without an HTTP response keep their existing
+    diagnostic classification and backoff; gateway prose is not authority.
+    """
+    status = event.get("httpStatus")
+    if type(status) is int and status in {401, 403}:
+        return Fault("model_auth_failed", retryable_in_same_turn=False)
+    if type(status) is int and status >= 400:
+        return Fault("model_rate_limited" if status == 429 else "model_request_failed")
+    return Fault(_model_error_code(event.get("errorMessage")))
+
+
 class PiModel:
     def __init__(self, service=None):
         self.service = service
@@ -249,7 +263,7 @@ class PiModel:
                 if event["stop"] in {"error", "aborted", "length"}:
                     log.warning("model failed (verify) stop=%s %s detail=%s",
                                 event["stop"], _usage_brief(event.get("usage")), _safe_detail(event.get("errorMessage")))
-                    error = Fault(_model_error_code(event.get("errorMessage")))
+                    error = _model_fault(event)
                     error.usage = event.get("usage")
                     raise error
                 result.update(message=event["message"], usage=event["usage"])
@@ -339,7 +353,7 @@ class PiModel:
                 if event["stop"] in {"error", "aborted"}:
                     log.warning("model failed stop=%s %s detail=%s",
                                 event["stop"], _usage_brief(event.get("usage")), _safe_detail(event.get("errorMessage")))
-                    raise Fault(_model_error_code(event.get("errorMessage")))
+                    raise _model_fault(event)
                 release()
                 if event["stop"] == "length":
                     log.warning("model truncated stop=length %s detail=%s",

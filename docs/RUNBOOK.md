@@ -461,6 +461,15 @@ execution_id
 
 retry 是 durable requeue：等待期间释放 model worker，不用 `sleep` 占槽。
 
+模型传输实际收到 HTTP 401/403 时，本次请求立即以 `model_auth_failed` 受阻，不消耗自动退避重试。
+502/503/504、429、连接失败与没有确定 HTTP 状态的旧 worker 仍沿用原有重试策略；错误正文中的鉴权字样不作为停止重试的依据。
+
+修正模型配置后，可在聊天中的受阻提示检查“重试本次请求”。界面先只读查询
+`GET /api/v1/turns/{id}/retry`，仅服务端判定可重试才显示按钮。确认后提交
+`POST /api/v1/turns/{id}/retry`，正文为 `{"confirmed":true,"revision":<读取到的版本>}`，并带 `Idempotency-Key`。
+服务端在同一事务内复查版本、当前轮次、工作状态和执行记录。旧轮次、已结束工作、工具调用、待结依赖或未知执行不得重试；预算不清零，权限不扩大。
+结果不明时先读取当前状态，不能另换幂等键重复提交。
+
 如果最终预算耗尽，Turn/Work 进入可诊断状态；不要无限隐藏重试。
 
 ## 12. Work continuity v3 故障排查
