@@ -146,6 +146,7 @@ body {
 #composer.composer-root { padding-bottom: calc(0.75rem + env(safe-area-inset-bottom)); }
 #messages, #work-view, #hosts-view { min-height: 0; min-width: 0; }
 #composer, .shell-root main > header { flex-shrink: 0; min-width: 0; }
+.shell-root main > header { padding-top: calc(0.75rem + env(safe-area-inset-top)); }
 /* Vertical scroll only. overflow-x:clip is the value that does not ask for a
    horizontal scrollport. Current engines compute that to hidden when overflow-y
    is auto; visible would compute back to auto. Wide lines still have to wrap —
@@ -191,6 +192,7 @@ pre, .facts, .body, .panel { min-width: 0; overflow-wrap: anywhere; }
 .cap-pill[data-state="blocked"], .cap-pill[data-state="unconfigured"] { border-color: color-mix(in srgb, var(--warn) 35%, var(--line)); }
 .chip-thumb { width: 28px; height: 28px; object-fit: cover; border-radius: 5px; }
 .media-preview { margin-top: 8px; border: 1px solid var(--line); border-radius: 12px; overflow: hidden; max-width: 100%; }
+.media-pdf { display: block; width: 100%; height: min(70dvh, 32rem); border: 0; background: var(--soft); }
 .media-img, .media-video { display: block; width: auto; max-width: 100%; max-height: min(26rem, 50dvh); object-fit: contain; background: var(--soft); }
 .media-audio { width: 100%; }
 .media-cap { padding: 6px 10px; background: var(--soft); }
@@ -308,6 +310,13 @@ pre, .facts, .body, .panel { min-width: 0; overflow-wrap: anywhere; }
 #hosts-view {
   padding-left: clamp(0.75rem, 1.6cqi, 1.25rem);
   padding-right: clamp(0.75rem, 1.6cqi, 1.25rem);
+}
+#work-view,
+#hosts-view {
+  padding-bottom: calc(1.25rem + env(safe-area-inset-bottom));
+}
+@media (max-width: 639px) {
+  .shell-root > aside { padding-top: env(safe-area-inset-top); }
 }
 #messages .body,
 #messages .bubble.tcard,
@@ -517,7 +526,7 @@ pre, .facts, .body, .panel { min-width: 0; overflow-wrap: anywhere; }
 
 /* A short visual viewport (landscape phone, soft keyboard) still shows send. */
 @media (max-height: 500px) {
-  .shell-root main > header { padding-top: 0.375rem; padding-bottom: 0.375rem; }
+  .shell-root main > header { padding-top: calc(0.375rem + env(safe-area-inset-top)); padding-bottom: 0.375rem; }
   #setup-panel, #capability-list, #notice { max-height: 15dvh; }
   #composer.composer-root { padding-top: 0.375rem; padding-bottom: calc(0.375rem + env(safe-area-inset-bottom)); }
   #composer .compose-hint { display: none; }

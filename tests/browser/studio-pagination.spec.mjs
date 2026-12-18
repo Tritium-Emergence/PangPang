@@ -11,6 +11,7 @@ import {project} from './_parity.mjs';
 test('work pages retain independent navigation and a stable toolbar', async ({page}) => {
   await project(page,s=>{s.work=Array.from({length:75},(_,i)=>({id:'page-'+i,goal:'Page work '+i,owner_bot_id:'bot-main',kind:'conversation',status:'delivered'}));});
   await login(page);await gotoWork(page);
+  await page.locator('[data-work-tab="calendar"]').click();
   await page.getByRole('button',{name:'按工作',exact:true}).click();
   await page.getByLabel('工作类型',{exact:true}).selectOption('work');
   const grid=page.locator('#work-grid');
@@ -51,4 +52,44 @@ test('artifact browser pages through the server keyset cursor', async ({page}) =
   expect(secondPageIds.length).toBeGreaterThan(0);
   expect(secondPageIds.length).toBeLessThanOrEqual(10);
   expect(secondPageIds.some((id) => firstPageIds.includes(id))).toBe(false);
+});
+
+test('the default work list does not mount the calendar and extends a page in place', async ({page}) => {
+  const calls = [];
+  page.on('request', (r) => {
+    if (r.url().includes('/work-calendar') || r.url().includes('/api/v1/work?')) calls.push(r.url());
+  });
+  await project(page, (s) => {
+    s.work = Array.from({length: 12}, (_, i) => ({id: 'row-' + i, goal: 'Row ' + i, owner_bot_id: 'bot-main', status: 'active', attention: 'working', kind: 'conversation', created: i}));
+    s.work_window = {limit: 1000, truncated: true};
+    s.attention_summary = {...s.attention_summary, complete: true};
+  });
+  await login(page);
+  await page.locator('[data-view="work"]').click();
+  await expect(page.locator('#work-calendar')).toHaveCount(0);
+  await expect(page.locator('[data-work-list]')).toHaveCount(10);
+  expect(calls.filter((url) => url.includes('work-calendar'))).toEqual([]);
+  const before = calls.length;
+  await page.getByTestId('work-list-more').click();
+  await expect(page.locator('[data-work-list]')).toHaveCount(12);
+  expect(calls.length).toBe(before);
+  await expect(page.getByTestId('work-list-incomplete')).toBeVisible();
+  await page.getByTestId('work-list-more').click();
+  await expect.poll(() => calls.some((url) => url.includes('/api/v1/work?') && url.includes('limit=10'))).toBeTruthy();
+  const fetched = calls.find((url) => url.includes('/api/v1/work?'));
+  expect(fetched).toContain('after=');
+  expect(fetched).not.toContain('limit=20');
+});
+
+test('an empty truncated window is not described as all clear', async ({page}) => {
+  await project(page, (s) => {
+    s.work = [];
+    s.work_window = {truncated: true};
+    s.attention_summary = {...s.attention_summary, complete: true};
+  });
+  await login(page);
+  await page.locator('[data-view="work"]').click();
+  await expect(page.getByTestId('work-list-incomplete')).toBeVisible();
+  await expect(page.getByTestId('work-list-empty')).toHaveCount(0);
+  await expect(page.locator('#work-list')).not.toContainText('没有待处理、进行中或最近交付。');
 });

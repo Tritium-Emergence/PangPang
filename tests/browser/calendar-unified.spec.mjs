@@ -4,7 +4,9 @@ const detail=p=>p.locator('#work-calendar-detail'), editor=p=>p.locator('#calend
 async function open(page) {
   await page.clock.install({time:new Date('2026-12-05T04:00:00Z')});await login(page);
   if(await page.locator('#nav-toggle').isVisible())await page.locator('#nav-toggle').click();
-  await page.locator('[data-view=work]').click();await expect(page.locator('.wc-asof')).toBeVisible();
+  await page.locator('[data-view=work]').click();
+  await page.locator('[data-work-tab=calendar]').click();
+  await expect(page.locator('.wc-asof')).toBeVisible();
 }
 async function post(page,path,body) {
   return page.evaluate(async({path,body})=>{

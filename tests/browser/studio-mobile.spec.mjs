@@ -287,3 +287,78 @@ test.describe('responsive chat, fine pointer', () => {
     await page.unrouteAll({behavior: 'ignoreErrors'});
   });
 });
+
+test('header, drawer, work and hosts reserve safe-area insets', async ({page}) => {
+  await page.setViewportSize({width: 390, height: 844});
+  await login(page);
+  const found = await page.evaluate(() => {
+    const hits = [];
+    const visit = (list) => {
+      for (const rule of list) {
+        if (rule.cssRules) visit([...rule.cssRules]);
+        const text = rule.cssText || '';
+        if (text.includes('safe-area-inset-top') && (text.includes('header') || text.includes('aside'))) hits.push(text);
+        if (text.includes('safe-area-inset-bottom') && (text.includes('#work-view') || text.includes('#hosts-view'))) hits.push(text);
+      }
+    };
+    for (const sheet of document.styleSheets) {
+      try { visit([...sheet.cssRules]); } catch { /* cross-origin sheet */ }
+    }
+    return hits;
+  });
+  expect(found.some((rule) => rule.includes('header') && rule.includes('safe-area-inset-top'))).toBeTruthy();
+  expect(found.some((rule) => rule.includes('aside') && rule.includes('safe-area-inset-top'))).toBeTruthy();
+  expect(found.some((rule) => rule.includes('#work-view') && rule.includes('safe-area-inset-bottom'))).toBeTruthy();
+  expect(found.some((rule) => rule.includes('#hosts-view') && rule.includes('safe-area-inset-bottom'))).toBeTruthy();
+});
+
+test('narrow chat stops the current active or blocked work without leaking it', async ({page}) => {
+  await page.setViewportSize({width: 390, height: 844});
+  await project(page, (s) => {
+    s.work = [
+      {id: 'w-stop', owner_bot_id: 'bot-main', goal: '停止窄屏', status: 'active', attention: 'working', kind: 'conversation'},
+      {id: 'w-blocked', owner_bot_id: 'bot-main', goal: '受阻窄屏', status: 'blocked', attention: 'blocked', kind: 'conversation'},
+    ];
+  });
+  await login(page);
+  await page.evaluate(() => sessionStorage.setItem('currentWorkId:bot-main', 'w-stop'));
+  await page.locator('#refresh').click();
+  const stop = page.getByTestId('chat-stop-work');
+  await expect(stop).toHaveAttribute('data-work', 'w-stop');
+  for (const [width, height] of [[320, 568], [390, 844], [844, 390]]) {
+    await page.setViewportSize({width, height});
+    await expect(stop).toBeInViewport();
+  }
+  await page.setViewportSize({width: 390, height: 844});
+  const posts = [];
+  await page.route('**/api/v1/work/w-stop/cancel', (route) => {
+    posts.push(route.request().url());
+    return route.fulfill({json: {ok: true}});
+  });
+  await stop.getByRole('button', {name: '停止此工作'}).click();
+  await expect.poll(() => posts.length).toBe(1);
+  await page.locator('#nav-toggle').click();
+  await page.locator('#bot-list .bot-item', {hasText: '文字编辑'}).click();
+  await expect(page.getByTestId('chat-stop-work')).toHaveCount(0);
+  await page.setViewportSize({width: 1280, height: 800});
+  await page.locator('#bot-list .bot-item', {hasText: '胖胖'}).click();
+  await expect(page.getByTestId('chat-stop-work')).toBeHidden();
+  await expect(page.getByTestId('work-inspector').getByRole('button', {name: '停止此工作'})).toBeVisible();
+  await page.evaluate(() => sessionStorage.setItem('currentWorkId:bot-main', 'w-blocked'));
+  await page.setViewportSize({width: 390, height: 844});
+  await page.locator('#refresh').click();
+  await expect(page.getByTestId('chat-stop-work')).toHaveAttribute('data-work', 'w-blocked');
+});
+
+test('scanning local commands does not register one and leaves the upgrade entry', async ({page}) => {
+  await page.setViewportSize({width: 390, height: 844});
+  await login(page);
+  await page.locator('#nav-toggle').click();
+  await page.locator('[data-view="hosts"]').click();
+  await expect(page.locator('#upgrade-cloud')).toBeVisible();
+  const before = await page.evaluate(async () => (await fetch('/api/v1/snapshot')).json());
+  await page.getByTestId('scan-local-builtins').click();
+  await expect(page.getByTestId('local-builtin-scan')).toContainText('不会运行');
+  const after = await page.evaluate(async () => (await fetch('/api/v1/snapshot')).json());
+  expect(after.installations.map((row) => row.id).sort()).toEqual(before.installations.map((row) => row.id).sort());
+});

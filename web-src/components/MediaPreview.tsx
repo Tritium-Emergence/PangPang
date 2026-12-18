@@ -19,6 +19,11 @@ export function ZoomImage({src, alt, className = '', onError}: {src: string; alt
 }
 
 const TEXT_LIMIT = 256 * 1024;
+const TEXT_EXT = /\.(txt|md|csv|tsv|json|jsonl|log|ya?ml|toml|ini|xml|svg|html?|css|[cm]?[jt]sx?|py|sql|sh|diff|patch)$/i;
+
+function pdfInline(): boolean {
+  return typeof navigator !== 'undefined' && navigator.pdfViewerEnabled === true;
+}
 function TextPreview({url, size}: {url: string; size?: number | null}) {
   const {t} = useTranslation();
   const [text, setText] = useState<string | null>(null);
@@ -60,12 +65,22 @@ export function MediaPreview({artifact}: {artifact: Artifact}) {
   const url = `/api/v1/artifacts/${encodeURIComponent(artifact.id)}?download=1`;
   const kind = mediaKind(name), big = artifact.size != null && artifact.size > 8 * 1024 * 1024;
   const download = <a className="media-fallback text-brand" href={url} download={name}>{t('media.download', {name})}</a>;
-  if (kind === 'other') return <div className="space-y-3">
-    {/\.(txt|md|csv|tsv|json|jsonl|log|ya?ml|toml|ini|xml|svg|html?|css|[cm]?[jt]sx?|py|sql|sh|diff|patch)$/i.test(name)
-      ? <TextPreview url={url} size={artifact.size} />
-      : <p className="text-sm text-muted">{t('filePreview.downloadView')}</p>}
-    {download}
-  </div>;
+  const ext = name.split('.').pop()?.toLowerCase() || '';
+  // These extensions are forced attachments. Do not mount a media element that will error.
+  if (ext === 'mov' || ext === 'm4a' || kind === 'other') {
+    if (ext === 'pdf' && pdfInline()) return <div className="media-preview">
+      <object data={url} type="application/pdf" className="media-pdf" aria-label={name}>
+        <p className="p-3 text-sm text-muted">{t('filePreview.downloadView')}</p>
+      </object>
+      <div className="media-cap text-xs">{download}</div>
+    </div>;
+    return <div className="space-y-3">
+      {ext !== 'mov' && ext !== 'm4a' && TEXT_EXT.test(name)
+        ? <TextPreview url={url} size={artifact.size} />
+        : <p className="text-sm text-muted">{t('filePreview.downloadView')}</p>}
+      {download}
+    </div>;
+  }
   return <div className={`media-preview ${big ? 'media-toobig': failed ? 'media-error': ''}`}>
     {big || failed ? <p className="p-3 text-sm text-muted">{big ? t('media.tooBig'): t('media.loadFailed')}</p>:
       kind === 'image' ? <ZoomImage src={url} alt={name} className="media-img" onError={() => setFailed(true)} />:

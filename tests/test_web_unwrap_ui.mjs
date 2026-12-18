@@ -4,7 +4,7 @@
 // TS types natively (baseline Node >=22.19), so the test exercises the exact shipped code.
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
-import {safeUrl, unwrapFrame, mediaKind} from '../web-src/pure.ts';
+import {safeUrl, unwrapFrame, mediaKind, workListRows, workWindowIncomplete} from '../web-src/pure.ts';
 
 test('safeUrl allows http/https/relative/data-image and blocks script & other schemes (XSS)', () => {
   for (const u of ['http://x/y', 'https://x/y', '/rel/path', './rel', 'data:image/png;base64,AAA']) assert.equal(safeUrl(u), u, u);
@@ -26,6 +26,25 @@ test('mediaKind classifies by file extension (case-insensitive)', () => {
   assert.equal(mediaKind('cover.PNG'), 'image');
   assert.equal(mediaKind('clip.mp4'), 'video');
   assert.equal(mediaKind('voice.mp3'), 'audio');
+  assert.equal(mediaKind('clip.mov'), 'other');
+  assert.equal(mediaKind('voice.m4a'), 'other');
+  assert.equal(mediaKind('notes.pdf'), 'other');
   assert.equal(mediaKind('季度报告.html'), 'other');
   assert.equal(mediaKind('noext'), 'other');
+});
+
+test('work list keeps pending, active, and recent deliverables and names a short window', () => {
+  const rows = workListRows([
+    {id: 'old', attention: 'settled', created: 1, kind: 'conversation'},
+    {id: 'dream', attention: 'working', created: 5, kind: 'dreaming'},
+    {id: 'room', attention: 'working', created: 6, room: true, kind: 'conversation'},
+    {id: 'pending', attention: 'needs_attention', created: 2, kind: 'conversation'},
+    {id: 'active', attention: 'working', created: 4, kind: 'conversation'},
+    {id: 'blocked', attention: 'blocked', created: 3, kind: 'conversation'},
+    {id: 'done', attention: 'done_unread', created: 1, kind: 'conversation'},
+  ]);
+  assert.deepEqual(rows.map((row) => row.id), ['active', 'blocked', 'pending', 'done']);
+  assert.equal(workWindowIncomplete({work_window: {truncated: true}, attention_summary: {complete: true}}), true);
+  assert.equal(workWindowIncomplete({attention_summary: {complete: false}}), true);
+  assert.equal(workWindowIncomplete({work_window: {truncated: false}, attention_summary: {complete: true}}), false);
 });

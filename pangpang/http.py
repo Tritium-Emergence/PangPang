@@ -296,7 +296,10 @@ def serve(service, token, host="127.0.0.1", port=8790, origin=None):
                             by_id.setdefault(o["id"], o)
                         return sorted(by_id.values(), key=lambda o: (o.get("created", 0), o.get("id", "")))
                     # Shipped payload stays at the original bounded display windows.
-                    work = list(reversed(service.store.find("work", newest=True, limit=1000)))
+                    # A full page sets a cursor even when the book is exactly that
+                    # long, so the client treats it as possibly incomplete.
+                    work_rows, work_cursor = service.store.find_page("work", limit=1000, newest=True)
+                    work = list(reversed(work_rows))
                     tasks = list(reversed(service.store.find("task", newest=True, limit=1000)))
                     exchanges = list(reversed(service.store.find("exchange", newest=True, limit=500)))
                     notifications = list(reversed(service.store.find("notification", newest=True, limit=500)))
@@ -346,6 +349,7 @@ def serve(service, token, host="127.0.0.1", port=8790, origin=None):
                     from .install_git import install_identity
                     self.respond({"setup": service.onboarding.status(), "bots": service.store.find("bot"),
                                   "work": work,
+                                  "work_window": {"limit": 1000, "truncated": work_cursor is not None},
                                   "tasks": tasks,
                                   "turns": public_turns,
                                   "artifacts": list(reversed(service.store.find("artifact", newest=True, limit=1000))),
@@ -462,6 +466,21 @@ def serve(service, token, host="127.0.0.1", port=8790, origin=None):
                                          download=safe, csp="default-src 'none'; sandbox")
                     else:
                         self.respond(artifact)
+                    return
+                if parts == ["work"] and query.get("newest") == ["1"]:
+                    try:
+                        limit = int((query.get("limit") or ["10"])[0])
+                    except (TypeError, ValueError):
+                        raise Fault("invalid_work_page", 400)
+                    limit = min(50, max(1, limit))
+                    after_id = (query.get("after") or [None])[0]
+                    cursor = None
+                    if after_id:
+                        if not isinstance(after_id, str):
+                            raise Fault("invalid_work_page", 400)
+                        cursor = (service.store.object_created("work", after_id), after_id)
+                    rows, nxt = service.store.find_page("work", cursor=cursor, limit=limit, newest=True)
+                    self.respond({"items": rows, "next_after": nxt[1] if nxt else None})
                     return
                 kind = {"bots": "bot", "tasks": "task", "work": "work", "routines": "routine",
                         "notifications": "notification", "exchanges": "exchange"}.get(parts[0])
@@ -655,6 +674,10 @@ def serve(service, token, host="127.0.0.1", port=8790, origin=None):
                     self.respond(service.upgrade_all_devices(body)); return
                 if parts == ["setup", "pairing"]:
                     self.respond(service.onboarding.pairing_code()); return
+                if parts == ["setup", "local-builtins", "scan"]:
+                    self.respond(service.onboarding.scan_local_builtins()); return
+                if parts == ["setup", "local-builtins", "stage"]:
+                    self.respond(service.onboarding.stage_local_builtin(body.get("adapter"), cwd=body.get("cwd"))); return
                 if len(parts) == 3 and parts[0] == "setup":
                     if parts[2] == "approve":
                         self.respond(service.onboarding.approve(parts[1], body)); return

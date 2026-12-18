@@ -219,8 +219,9 @@ export function orderBots<B extends BotListItem>(bots: readonly B[], turns: read
 
 const MEDIA_EXT: Record<string, string[]> = {
   image: ['png', 'jpg', 'jpeg', 'gif', 'webp', 'bmp'],
-  video: ['mp4', 'webm', 'mov'],
-  audio: ['mp3', 'wav', 'ogg', 'm4a'],
+  // .mov and .m4a are served as attachment downloads, so they are not inline media.
+  video: ['mp4', 'webm'],
+  audio: ['mp3', 'wav', 'ogg'],
 };
 
 // Contract `rel` is the name the user was promised. Split that on `/` only, so a
@@ -243,6 +244,26 @@ export function mediaKind(name: string): string {
   const e = String(name).split('.').pop()!.toLowerCase();
   for (const k in MEDIA_EXT) if (MEDIA_EXT[k].includes(e)) return k;
   return 'other';
+}
+
+const WORK_LIST_ATTENTION = new Set(['needs_attention', 'blocked', 'working', 'done_unread']);
+
+// Pending, active, and recent deliverables already on the snapshot. No detail read.
+export function workListRows<T extends {id?: string; attention?: string; kind?: string; room?: boolean; created?: number}>(work: T[] | undefined): T[] {
+  return [...(work || [])]
+    .filter((row) => !!row?.id && !row.room && row.kind !== 'dreaming' && WORK_LIST_ATTENTION.has(row.attention || ''))
+    .sort((a, b) => (b.created || 0) - (a.created || 0) || (a.id! < b.id! ? 1 : a.id! > b.id! ? -1 : 0));
+}
+
+// The snapshot window or the live-fact cap is short of the book. An empty
+// filtered list is then incomplete, not "all clear".
+export function workWindowIncomplete(snap: {
+  work_window?: {truncated?: boolean};
+  attention_summary?: {complete?: boolean};
+} | null | undefined): boolean {
+  if (!snap) return false;
+  if (snap.work_window?.truncated) return true;
+  return snap.attention_summary?.complete === false;
 }
 
 export interface PreviewState {text: string; rev: number; done: boolean; bot_id?: string}

@@ -78,6 +78,7 @@ test('en-US first paint: capability rows and known phase in English; raw codes s
   await expect(list.locator('[data-capability="device"]')).toHaveAttribute('title', 'no_device_paired');
 
   await page.locator('[data-view="work"]').click();
+  await page.locator('[data-work-tab="calendar"]').click();
 
   await page.getByRole('button',{name:'By work',exact:true}).click();
   await page.getByLabel('Work type',{exact:true}).selectOption('work');
@@ -109,6 +110,7 @@ test('zh-CN first paint: the same projection renders in Chinese', async ({page})
   for (const en of ['Chat model', 'Ready', 'Not configured']) await expect(list).not.toContainText(en);
 
   await page.locator('[data-view="work"]').click();
+  await page.locator('[data-work-tab="calendar"]').click();
 
   await page.getByRole('button',{name:'按工作',exact:true}).click();
   await page.getByLabel('工作类型',{exact:true}).selectOption('work');

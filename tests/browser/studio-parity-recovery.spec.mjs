@@ -309,6 +309,7 @@ test('work/project/checkpoint/exchange and task evidence remain inspectable', as
   });
   await login(page); await gotoWork(page);
   for (const text of ['项目目标', '1 项工作', '1 项仍需关注']) await expect(page.locator('#projects-grid')).toContainText(text);
+  await page.locator('[data-work-tab="calendar"]').click();
   await page.getByRole('button',{name:'按工作',exact:true}).click();
   await page.getByLabel('工作类型',{exact:true}).selectOption('work');
   await expect(page.locator('#work-grid')).toContainText('完整工作要求');
@@ -319,6 +320,7 @@ test('work/project/checkpoint/exchange and task evidence remain inspectable', as
   await page.locator('#work-calendar-detail summary').filter({hasText:'Bot 间消息'}).click();
   await expect(page.locator('#work-calendar-detail')).toContainText('消息历史');
   await page.keyboard.press('Escape');
+  await page.locator('[data-work-tab="history"]').click();
   await page.locator('#tasks summary').click();
   for (const text of ['chosen', 'codex', '输入', '输出', 'pid', '123', '证据错误', '同目录的后续任务会排队']) await expect(page.locator('#tasks')).toContainText(text);
   for (const name of ['确认从未启动', '确认已停止']) {

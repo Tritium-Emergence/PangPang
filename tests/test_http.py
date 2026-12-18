@@ -495,6 +495,25 @@ class HttpTests(unittest.TestCase):
         self.assertTrue(all("history" not in t for t in turns))
         self.assertNotIn("LIVE-HISTORY", json.dumps(turns))
 
+    def test_work_page_returns_only_the_next_newest_slice(self):
+        self.login()
+        for i in range(25):
+            self.app.store.put("work", {"id": "w-%02d" % i, "owner_bot_id": "bot-main",
+                "goal": "g%d" % i, "status": "active", "kind": "conversation"})
+        with self.request("snapshot") as response:
+            window = json.load(response)["work_window"]
+        self.assertEqual(window["limit"], 1000)
+        self.assertIs(window["truncated"], False)
+        with self.request("work?newest=1&limit=10") as response:
+            first = json.load(response)
+        self.assertEqual(len(first["items"]), 10)
+        self.assertEqual(first["items"][0]["id"], "w-24")
+        with self.request("work?newest=1&limit=10&after=" + first["next_after"]) as response:
+            second = json.load(response)
+        self.assertEqual(len(second["items"]), 10)
+        self.assertTrue(set(row["id"] for row in first["items"]).isdisjoint(row["id"] for row in second["items"]))
+        self.assertNotIn(first["items"][0]["id"], [row["id"] for row in second["items"]])
+
     def test_artifact_download_forces_attachment_for_active_content(self):
         # R1: HTML (active content) is served as octet-stream attachment with a
         # locked sandbox CSP so it can never execute in the admin session; a PNG
