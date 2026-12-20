@@ -131,7 +131,7 @@ def project(work, turns, tasks, exchanges, routines, notifications, claims, *, b
         wid = w.get("id")
         wt = tasks_by_work.get(wid, [])
         wr = turns_by_work.get(wid, [])
-        signals = set()
+        signals = {"blocked"} if w.get("status") == "blocked" else set()
         if any(t.get("status") == "awaiting_approval" for t in wt):
             signals.add("needs_attention")
         if any(t.get("status") == "unknown" for t in wt):
