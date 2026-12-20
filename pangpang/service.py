@@ -191,7 +191,8 @@ def portable_upload(artifact):
 UPLOAD_LOCATION_ADVICE = (
     "The referenced file is not on the executor's device. A chat upload is copied "
     "there automatically; a workspace reference or an earlier task output is not. "
-    "Choose an executor on the device that already has the file, or drop that reference."
+    "Choose an executor on the original device or, for an authorized cross-device handoff, "
+    "use transfer_artifact first and submit the returned artifact_ref on its host_id."
 )
 
 
@@ -5389,11 +5390,11 @@ class Service:
         return tuple(sorted(ids))
 
     def _placement_artifact(self, artifact):
-        """Ingress uploads and their device copies do not pin execution affinity."""
+        """Inbox placements are not evidence that an executor ran there."""
         current = artifact
         seen = set()
         while isinstance(current, dict):
-            if portable_upload(current):
+            if portable_upload(current) or (current.get("inbox_transfer") and not current.get("task_id")):
                 return True
             ident = current.get("id")
             if ident in seen:
@@ -6900,19 +6901,19 @@ class Service:
         code = error.code if isinstance(error, Fault) else "delivery_failed"
         label = (host or {}).get("name") or (host or {}).get("id") or "the target device"
         if code == "local_file_receive_disabled":
-            return ("The chat upload is on the coordinator, and %s refused to receive files "
+            return ("The target device %s refused to receive files "
                     "(allow_file_receive is off). In 我的电脑 (My computers), turn on "
                     "允许接收文件 (Allow file receive) for that computer. The connector applies "
                     "it immediately; no restart and no database edit. Then submit again, or "
                     "choose an executor on the device that already has the file." % label)
         if code == "connector_offline":
-            return ("The chat upload is on the coordinator, and %s is offline, so the file cannot "
+            return ("The target device %s is offline, so the file cannot "
                     "be delivered. Wait until that device is connected and submit again, or choose "
                     "an executor on a device that is online." % label)
         if code == "upload_not_staged":
             return ("The chat upload is not on %s yet. Submit the task again so it can be delivered."
                     % label)
-        return ("The chat upload could not be delivered to %s (%s). Choose an executor on the "
+        return ("The file could not be delivered to %s (%s). Choose an executor on the "
                 "device that already has the file, or retry when that device is online. If it "
                 "refused the file, turn on 允许接收文件 (Allow file receive) for it under "
                 "我的电脑 (My computers)." % (label, code))
@@ -6925,6 +6926,7 @@ class Service:
         owner = artifact.get("owner_bot_id")
         for row in self._all("artifact", host_id=host_id):
             if (row.get("source") == artifact.get("id")
+                    and not row.get("inbox_transfer")
                     and row.get("digest") == digest_hex
                     and row.get("owner_bot_id") == owner
                     and (artifact.get("size") is None or row.get("size") == artifact.get("size"))
@@ -6951,26 +6953,119 @@ class Service:
         """
         from .store import assert_no_txn_io
         assert_no_txn_io("deliver_upload")
-        host = self.execution.hosts.get(host_id)
-        if not host:
-            raise Fault("host_not_found", 404)
-        source = self.execution.read_artifact(artifact)
+        host = self._host(host_id)
+        placed = self._receive_artifact(artifact, host, self.execution.read_artifact(artifact))
+        return self.store.put("artifact", placed)
+
+    def _receive_artifact(self, artifact, host, source):
+        """Verify the actual source bytes before sending. Only the receiver picks the path."""
         raw = artifact_bytes(artifact, source)
-        name = artifact.get("name") if isinstance(artifact.get("name"), str) and artifact["name"].strip() else Path(str(artifact.get("path") or "")).name
+        name = artifact.get("name")
+        if not isinstance(name, str) or not name.strip():
+            name = artifact_display_name(artifact)
         try:
-            info = self.execution.inspect_file(host, (name or "upload")[:200], "receive", source.get("data"))
+            info = self.execution.inspect_file(host, name[:200], "receive", source["data"])
         except Fault as error:
-            raise Fault("artifact_delivery_failed",
+            if error.code == "connector_operation_pending":
+                raise Fault("transfer_unconfirmed", retryable_in_same_turn=False,
+                            advice="Delivery may still be pending. Check the destination inbox before retrying.") from error
+            raise Fault("artifact_delivery_failed", reason=error.code,
                         advice=self._upload_delivery_advice(error, host)) from error
-        if (info.get("digest") != artifact["digest"]
-                or hashlib.sha256(raw).hexdigest() != artifact["digest"]):
+        if not isinstance(info, dict) or info.get("digest") != artifact["digest"]:
             raise Fault("transfer_digest_mismatch")
-        placed = dict(info, id=uid("artifact"), owner_bot_id=artifact["owner_bot_id"],
-                      host_id=host_id, work_id=artifact.get("work_id"), source=artifact["id"],
-                      name=Path(info["path"]).name, size=len(raw))
-        placed = self.store.put("artifact", placed)
-        log.info("delivered upload %s to host %s as %s", artifact["id"], host_id, placed["id"])
-        return placed
+        path = info.get("path")
+        if (not isinstance(path, str) or not path.strip() or len(path) > 4096
+                or type(info.get("size")) is not int or info["size"] != len(raw)):
+            raise Fault("invalid_transfer_receipt")
+        return dict(id=uid("artifact"), owner_bot_id=artifact["owner_bot_id"],
+                    host_id=host["id"], work_id=artifact.get("work_id"), source=artifact["id"],
+                    name=artifact_display_name(info), path=path, digest=artifact["digest"], size=len(raw))
+
+    def _transfer_context(self, turn, body):
+        """Check the live principal, evidence scope and frozen write restrictions."""
+        current = self.store.get("turn", turn["id"])
+        bot_id = turn["bot_id"]
+        if current.get("cancel_requested") or current.get("status") not in {"queued", "running"}:
+            raise Fault("turn_cancelled")
+        if current["work_id"] != turn["work_id"] or project_room.acting_id(current) != bot_id:
+            raise Fault("wrong_work_owner", 403)
+        self.active_bot(bot_id)
+        work = self.store.get("work", current["work_id"])
+        project = self._project_for_work(work)
+        if not project_room.may_act_on_work(bot_id, work, project):
+            raise Fault("wrong_work_owner", 403)
+        if project_room.is_room_work(work) and project_room.room_closed(self, work, project):
+            raise Fault("project_room_closed")
+        if work.get("cancel_requested") or work.get("status") in {"cancelled", "delivered", "failed", "linked"}:
+            raise Fault("work_cancelled")
+        root_id = current.get("accounted_root_request_id") or current.get("trigger_root_request_id")
+        authority = self._request_authority(work, root_id, current.get("authorization"))
+        if not authority["grant_write"] or current.get("route_quality") == "fallback":
+            raise Fault("transfer_write_forbidden", 403)
+        kind, artifact = self._evidence_typed(bot_id, body["artifact_ref"], work)
+        if kind != "artifact":
+            raise Fault("artifact_required", 400)
+        if (artifact.get("size") or 0) > UPLOAD_MAX_BYTES:
+            raise Fault("transfer_limit_8MiB", 413, advice="Choose a single artifact of at most 8 MiB.")
+        host = resolve_registered_host(self.execution.hosts.values(), body["host_id"])
+        target = host["id"]
+        if target == artifact["host_id"]:
+            raise Fault("same_host_transfer", advice="Use the original artifact_ref on this device.")
+        if any(h.get("transport") not in {"local", "connector"} for h in (host, self._host(artifact["host_id"]))):
+            raise Fault("ssh_transport_retired")
+        if self.control_only and host["transport"] == "local":
+            raise Fault("control_only_no_local_executor", 403)
+        required = authority.get("required_installation_id")
+        installations = [i for i in self.execution.installations.values() if i["host_id"] == target]
+        # Inbox-only computers need no CLI. Never bypass a pinned installation or Bot ACL.
+        if authority.get("required_host_id", target) != target:
+            raise Fault("authorization_constraint_conflict", 403)
+        if (required or installations) and not any(
+                (not required or i["id"] == required) and i.get("enabled") is not False
+                and (not i.get("allowed_bots") or bot_id in i["allowed_bots"]) for i in installations):
+            raise Fault("authorization_constraint_conflict", 403)
+        if host["transport"] == "connector":
+            # Avoid sending bytes to a known-off inbox. A positive observation
+            # never grants a write: the connector still enforces its live policy.
+            if not self.broker.online(target):
+                reason = "connector_offline"
+            elif self.store.get("device", target).get("allow_file_receive") is False:
+                reason = "local_file_receive_disabled"
+            else:
+                return artifact, host
+            raise Fault("artifact_delivery_failed", reason=reason,
+                        advice=self._upload_delivery_advice(Fault(reason), host))
+        return artifact, host
+
+    def transfer_artifact(self, turn, body, call):
+        """A Bot can copy a verified ref to an inbox, never choose a filesystem path."""
+        from .store import assert_no_txn_io
+        assert_no_txn_io("transfer_artifact")
+        scope, key = "tool:" + turn["id"], call["id"]
+        # A receive creates a fresh filename. Reserve before I/O so a crash
+        # between dispatch and the receipt cannot cause a second physical write.
+        with self.store.atomic():
+            if self.store.once_lookup("send:" + scope, key, call):
+                return self.store.once_lookup(scope, key, call) or {
+                    "error": "transfer_unconfirmed", "retryable_in_same_turn": False,
+                    "advice": "Check the destination inbox before retrying."}
+            artifact, host = self._transfer_context(turn, body)
+            self.store.journal_once("send:" + scope, key, call, True)
+        try:
+            source = self.execution.read_artifact(artifact)
+            # Reading a remote source can block. Check live authority again before sending.
+            with self.store.atomic():
+                if self._transfer_context(turn, body) != (artifact, host):
+                    raise Fault("transfer_context_changed")
+            placed = self._receive_artifact(artifact, host, source)
+        except Fault as error:
+            return self.store.journal_once(scope, key, call, error.detail())
+        placed.update(work_id=turn["work_id"], owner_bot_id=turn["bot_id"], inbox_transfer=True)
+        with self.store.atomic():
+            self.store.put("artifact", placed)
+            result = {k: placed[k] for k in ("host_id", "path", "digest", "size")}
+            result.update(artifact_ref=placed["id"], source_ref=artifact["id"], status="copied")
+            return self.store.journal_once(scope, key, call, result)
 
     def transfer(self, artifact_id, body):
         artifact = self.store.get("artifact", artifact_id)
@@ -9046,8 +9141,8 @@ class Service:
     def _routine_envelope(value):
         """Operator-chosen standing authority: exactly _authority()'s three fields.
         Omitted means no standing write authority. That is NOT a read-only Routine:
-        grant_write only feeds the existing submit_task gate (Executor write tasks
-        then wait for per-task operator approval) and delegate inheritance."""
+        Without grant_write, executor writes wait for approval and the Bot cannot
+        copy files to another inbox. Delegates inherit the restriction."""
         value = {} if value is None else value
         if not isinstance(value, dict) or set(value) - {"grant_write", "required_host_id", "required_installation_id"}:
             raise Fault("invalid_routine_authority", 400)

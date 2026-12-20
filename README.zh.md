@@ -241,6 +241,8 @@ PangPang 能操作真实文件和真实机器。因此，比起展示“完全�
 
 同一页上，已配对的远程电脑有 **允许接收文件**。它写入该连接器自己的 `allow_file_receive`（缺省或非 `true` 都是关闭），连接器立即按新值收或拒文件，不必重启，也不必改数据库。本机不使用这个开关。
 
+可以对 Bot 说「把刚生成的报告复制到工作站，再交给那台机器上的 Codex 复核」。Bot 用 `transfer_artifact(artifact_ref, host_id)` 把已登记、可访问的文件复制到目标设备的 `.pangpang-inbox`。每次一个文件，最大 8 MiB。目标设备用登记 ID 或唯一显示名指定。复制需要写授权，无需启动执行器。源文件保留，目标设备生成新文件名。后续任务使用回执中的新文件引用和设备 ID。
+
 
 managed 行存在之后，`main_bot_max_active_turns` 和 `main_bot_reserved_user_slots` 没有受支持的修改路径。`service_bot_max_active_turns` 通过上面的模型设置保存流程修改，不靠编辑启动文件或数据库。
 
