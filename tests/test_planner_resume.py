@@ -31,6 +31,10 @@ PLAN = {"role": "assistant", "content": "尚未启动，下一步派发。"}
 DONE = {"role": "assistant", "content": "结果已核验。"}
 
 
+def report(status="continue", message=PLAN["content"]):
+    return call("report_outcome", status=status, message=message)
+
+
 class PlannerResumeTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -58,6 +62,132 @@ class PlannerResumeTests(unittest.TestCase):
 
     def plan(self):
         return self.check(next_actions=["派发"], blocked_on=[])
+
+    def test_question_wording_does_not_control_scheduling(self):
+        cases = [
+            ("任务为什么尚未启动？", "任务尚未启动，下一步需要你在面板上批准写入权限。"),
+            ("帮我解释下一步怎么做", "下一步派发前，建议先确认素材路径。"),
+            ("How do I run this later?", "Next, I will submit the form once you confirm the date."),
+            ("接下来呢", "下一步我会派发吗？不需要，全部已完成。"),
+            ("上次它说了什么", "上次的回复是 '尚未启动，下一步派发。'"),
+            ("现在进度如何？", "【进行中】目前 A 已完成，B 正在执行器上运行。"),
+            ("为什么停了？", "【受阻】执行器离线。你可以稍后重试。"),
+        ]
+        for i, (question, answer) in enumerate(cases):
+            with self.subTest(question=question):
+                sent = self.app.send("bot-main", {"text": question}, str(i))
+                self.wid = sent["work_id"]
+                reply = dict(DONE, content=answer)
+                rt = Runtime(self.app, Script(reply, reply))
+                rt.step()
+                if self.queued():
+                    rt.step()
+                self.assertEqual(self.work()["status"], "delivered")
+                self.assertEqual(len(self.app.store.find("turn", work_id=self.wid)), 1)
+                self.assertFalse(self.queued())
+                self.assertFalse([n for n in self.app.store.find("notification", work_id=self.wid)
+                                  if n["kind"] == "blocked"])
+
+    def test_clear_cannot_be_overruled_by_prose(self):
+        self.send()
+        Runtime(self.app, Script(self.check(next_actions=[]), dict(DONE, content="【受阻】这是旧状态。"))).step()
+        self.assertEqual(self.work()["status"], "delivered")
+
+    def test_review_can_commit_a_first_plan_once(self):
+        self.send()
+        rt = Runtime(self.app, Script(report(), self.plan(), PLAN, self.plan(), PLAN))
+        rt.step()
+        self.assertTrue(self.queued()[0]["verify_reply"])
+        rt.step()
+        self.assertEqual(len(self.queued()), 1)
+        rt.step()
+        self.assertEqual(self.work()["error"], "planner_no_progress")
+
+    def test_paging_forward_counts_but_rereading_does_not(self):
+        from base64 import b64encode
+        ref = self.app.upload_file("bot-main", {"host_id": "local", "name": "source.txt",
+                                    "data": b64encode(b"x" * 12002).decode()})["id"]
+        self.send(refs=[ref])
+        def page(n):
+            return call("read_evidence", reference=ref, offset=n)
+        rt = Runtime(self.app, Script(self.plan(), PLAN, page(0), PLAN, page(6000), PLAN, page(6000), PLAN))
+        for _ in range(3):
+            rt.step()
+            self.assertEqual(len(self.queued()), 1)
+        rt.step()
+        self.assertEqual(self.work()["error"], "planner_no_progress")
+
+    def test_optional_failed_transfer_does_not_cancel_other_work(self):
+        self.send()
+        rt = Runtime(self.app, Script(call("transfer_artifact", host_id="missing", artifact_ref="missing", purpose="optional"),
+                                      self.plan(), PLAN))
+        rt.step()
+        self.assertEqual(len(self.queued()), 1)
+
+    def test_only_structured_decision_changes_state_with_identical_text(self):
+        for i, (reply, status) in enumerate(((PLAN, "delivered"), (report(), "active"),
+                                             (report("blocked"), "blocked"))):
+            with self.subTest(status=status):
+                sent = self.app.send("bot-main", {"text": "review"}, str(i))
+                self.wid = sent["work_id"]
+                rt = Runtime(self.app, Script(reply, DONE))
+                rt.step()
+                self.assertEqual(self.work()["status"], status)
+                messages = self.app.store.find("message", work_id=self.wid)
+                self.assertEqual([m["content"] for m in messages if m["kind"] == "assistant"], [PLAN["content"]])
+                if status == "active":
+                    rt.step()
+                    self.assertEqual(self.work()["status"], "delivered")
+                self.assertFalse(self.queued())
+
+    def test_last_round_status_quotation_and_json_are_data(self):
+        self.app.config["turn_budget"] = 1
+        for i, answer in enumerate(("【进行中】", "[Blocked] Example", "【受阻】", "[In progress]",
+                                    '{"status":"continue","message":"example"}', 'Ready', PLAN["content"])):
+            with self.subTest(answer=answer):
+                sent = self.app.send("bot-main", {"text": "quote"}, str(i))
+                self.wid = sent["work_id"]
+                Runtime(self.app, Script(dict(DONE, content=answer))).step()
+                self.assertEqual(self.work()["status"], "delivered")
+                self.assertFalse(self.queued())
+
+    def test_report_cannot_grant_or_be_batched_with_a_write(self):
+        forged = report()
+        forged["tool_calls"] += call("submit_task", prompt="not allowed")["tool_calls"]
+        cases = [forged, report("complete"), report("continue", " "),
+                 call("report_outcome", status="continue", message="x", grant_write=True)]
+        for i, event in enumerate(cases):
+            with self.subTest(i=i):
+                sent = self.app.send("bot-main", {"text": "review"}, str(i))
+                Runtime(self.app, Script(event)).step()
+                t = self.app.store.get("turn", sent["turn_id"])
+                self.assertNotIn("planner_outcome", t)
+                self.assertNotEqual(self.app.store.get("work", sent["work_id"])["status"], "delivered")
+                self.assertFalse(self.app.store.find("task"))
+                self.assertFalse(self.queued())
+
+    def test_outcome_normalized_before_recovery_cannot_replay_as_a_tool(self):
+        self.send()
+        rt = Runtime(self.app, Script())
+        t = rt.scheduler.claim_one()
+        t["history"] = [{"role": "user", "content": "review"}, rt.accept_reply(t, report())]
+        self.app.store.put("turn", t)
+        self.app.store.close()
+        self.app = Service(self.cfg, self.data)
+        review, = self.queued()
+        self.assertTrue(review["verify_reply"])
+        self.assertEqual(review["resume_from"], t["id"])
+        self.assertFalse(self.app.store.find("task"))
+
+    def test_off_cursor_and_other_work_evidence_cannot_keep_plan_alive(self):
+        other = self.app.send("bot-main", {"text": "other"}, "other")
+        Runtime(self.app, Script(DONE)).step()
+        self.send()
+        rt = Runtime(self.app, Script(self.plan(), PLAN, call("read_evidence", reference=other["message_id"]),
+                                      call("read_evidence", reference=self.sent["message_id"], offset=1), PLAN))
+        rt.step()
+        rt.step()
+        self.assertEqual(self.work()["error"], "planner_no_progress")
 
     def test_early_reply_is_progress_and_recovers_once_under_original_authority(self):
         t = self.send(installation_id="codex-local", host_id="local")
@@ -97,7 +227,7 @@ class PlannerResumeTests(unittest.TestCase):
                 m["tool_calls"][0]["id"] += str(n)
                 return m
             if n == 8:
-                return PLAN
+                return report()
             return call("submit_task", prompt="produce result", installation_id="codex-local")
         ep = Endpoint(reply)
         self.addCleanup(ep.close)
@@ -107,7 +237,7 @@ class PlannerResumeTests(unittest.TestCase):
         rt = Runtime(self.app)
         rt.step()
         self.assertEqual(self.app.store.get("turn", t["id"])["rounds"], 8)
-        self.assertFalse(ep.received[7].get("tools"))
+        self.assertEqual([t["function"]["name"] for t in ep.received[7]["tools"]], ["report_outcome"])
         self.assertEqual(len(self.queued()), 1)
         rt.step()
         self.assertEqual(self.work()["status"], "waiting")
@@ -118,7 +248,7 @@ class PlannerResumeTests(unittest.TestCase):
         self.app.probe("codex-local")
         first = self.send()
         rt = Runtime(self.app, Script(call("catalog"), *[call("read_work", work_id=self.wid)] * 4,
-                                      PLAN, call("submit_task", prompt="A", installation_id="codex-local")))
+                                      report(), call("submit_task", prompt="A", installation_id="codex-local")))
         rt.step()
         self.assertEqual(self.app.store.get("turn", first["id"])["rounds"], 6)
         self.assertEqual(self.work()["status"], "active")
@@ -131,7 +261,7 @@ class PlannerResumeTests(unittest.TestCase):
         self.app.probe("codex-local")
         self.send(text="依次执行 A 和 B")
         rt = Runtime(self.app, Script(call("submit_task", installation_id="codex-local", prompt="A"),
-            {"role": "assistant", "content": "A 已完成，下一步我会派发 B。"},
+            report(message="A 已完成，下一步我会派发 B。"),
             call("submit_task", installation_id="codex-local", prompt="B"), DONE))
         for _ in range(300):
             rt.step()
@@ -184,7 +314,7 @@ class PlannerResumeTests(unittest.TestCase):
 
     def test_optional_copy_failure_does_not_block_answer(self):
         self.send(text="列举三种用法，附件可选")
-        Runtime(self.app, Script(call("transfer_artifact", host_id="missing", artifact_ref="missing"), DONE)).step()
+        Runtime(self.app, Script(call("transfer_artifact", host_id="missing", artifact_ref="missing", purpose="optional"), DONE)).step()
         self.assertEqual(self.work()["status"], "delivered")
         self.assertFalse(self.queued())
 
@@ -210,7 +340,7 @@ class PlannerResumeTests(unittest.TestCase):
     def test_own_progress_after_summary_verifies_request_without_reviving_old_actions(self):
         self.send()
         self.app.checkpoint_work("bot-main", self.wid, {"next_actions": ["historical"]}, "old")
-        rt = Runtime(self.app, Script(self.check(summary="optional ideas"), PLAN, DONE))
+        rt = Runtime(self.app, Script(self.check(summary="optional ideas"), report(), DONE))
         rt.step()
         review, = self.queued()
         self.assertTrue(review["verify_reply"])
@@ -219,10 +349,9 @@ class PlannerResumeTests(unittest.TestCase):
         self.assertEqual(self.work()["status"], "delivered")
         self.assertFalse(self.app.store.find("task"))
 
-    def test_explicit_progress_and_blocked_without_tools(self):
+    def test_explicit_progress_and_blocked_without_business_tools(self):
         self.send()
-        rt = Runtime(self.app, Script(dict(PLAN, content="[In progress] Checking."),
-                                     dict(PLAN, content="【受阻】缺少许可。")))
+        rt = Runtime(self.app, Script(report(message="Checking."), report("blocked", "缺少许可。")))
         rt.step()
         self.assertEqual(len(self.queued()), 1)
         rt.step()
@@ -259,7 +388,7 @@ class PlannerResumeTests(unittest.TestCase):
 
     def test_preparation_report_is_not_completion_without_checkpoint(self):
         self.send(text="把任务串联起来，一次性执行到结束")
-        model = Script(dict(PLAN, content="参考材料已就绪。生成尚未启动。下一步按操作书完成测试。"))
+        model = Script(report(message="参考材料已就绪。生成尚未启动。下一步按操作书完成测试。"))
         Runtime(self.app, model).step()
         review, = self.queued()
         self.assertTrue(review["verify_reply"])

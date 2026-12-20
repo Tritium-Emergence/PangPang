@@ -65,7 +65,7 @@ async function main() {
   const runStream = async (selected, context, options) => {
     modelHttpStatus = null;
     await rpc('model_begin');
-    if (finalRound) context = {...context, tools: []};
+    if (finalRound) context = {...context, tools: context.tools.filter(t => t.name === 'report_outcome')};
     return streamModel(model, context, profile, {...options, apiKey: init.secret || 'pangpang-no-auth',
       maxRetries: 0, timeoutMs: (profile.timeout_s || 120) * 1000, fetch: safeFetch,
       maxTokens: model.maxTokens, signal: controller.signal});
