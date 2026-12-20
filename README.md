@@ -239,6 +239,8 @@ Each computer (host) can set **task concurrency** (`max_concurrency`, 1–16) an
 
 The same page has **Allow file receive** on each paired remote computer. It writes that connector's own `allow_file_receive` (missing or any value other than `true` stays off). The connector applies the new value immediately: no restart and no database edit. The local coordinator does not use this switch.
 
+Ask a Bot to “copy the report you just made to Workstation and have Codex review it there.” With write authority, `transfer_artifact(artifact_ref, host_id)` copies one accessible, registered file (up to 8 MiB) into the destination computer’s `.pangpang-inbox`. Use the registered ID or a unique display name. Copying requires no executor, preserves the original and creates a new filename. The next task uses the new artifact reference and host ID from the receipt.
+
 
 After the managed row exists, `main_bot_max_active_turns` and `main_bot_reserved_user_slots` have no supported change path. `service_bot_max_active_turns` is changed through the model settings save above, not by editing the startup file or the database.
 

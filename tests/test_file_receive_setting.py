@@ -18,7 +18,8 @@ from concurrent.futures import ThreadPoolExecutor, TimeoutError as FutureTimeout
 from pathlib import Path
 from unittest.mock import patch
 
-from test_bot_runtime import config
+from test_bot_runtime import config, call
+from pangpang.runtime import Runtime
 from pangpang.connector import Connector, policy_digest
 from pangpang.http import serve
 from pangpang.service import Service
@@ -93,6 +94,44 @@ class FileReceiveSettingTests(unittest.TestCase):
         with self.assertRaises(Fault) as missing_row:
             self.connector.store.get("settings", "managed")
         self.assertEqual(missing_row.exception.status, 404)
+
+    def test_bot_transfer_through_connector_both_directions_and_recovery(self):
+        child = self.app.create_bot({"name": "Reporter", "role": "Writer"})["id"]
+        raw = b"\x00\xffreport"
+        file = self.cloud_root / "report.bin"
+        file.write_bytes(raw)
+        source = self.app.import_file(child, {"host_id": "coordinator", "path": str(file)})
+        runtime = Runtime(self.app)
+
+        def transfer(ref, target, key):
+            sent = self.app.send(child, {"text": "copy report"}, key)
+            turn = {"id": sent["turn_id"]}
+            request = call("transfer_artifact", artifact_ref=ref, host_id=target)["tool_calls"][0]
+            result = self.await_operation(lambda: runtime.durable_tool(turn, request))
+            # Simulate a restart after journal commit but before history append.
+            stored = self.app.store.get("turn", turn["id"])
+            self.app.store.put("turn", dict(stored, history=[]))
+            self.assertEqual(runtime.durable_tool(turn, request), result)
+            return result
+
+        # Even a stale positive coordinator observation cannot open the live device gate.
+        observed = self.app.store.get("device", "local")
+        self.app.store.put("device", dict(observed, allow_file_receive=True))
+        denied = transfer(source["id"], "local", "denied")
+        self.assertEqual(denied.get("reason"), "local_file_receive_disabled", denied)
+        self.assertFalse(list(self.device_root.rglob("*report.bin")))
+        self.await_operation(lambda: self.app.set_host_file_receive("local", {"allow": True}))
+        out = transfer(source["id"], "Work-Windows", "out")
+        self.assertEqual(out.get("status"), "copied", out)
+        self.assertEqual(out["source_ref"], source["id"])
+        self.assertEqual(out["host_id"], "local")
+        self.assertEqual(list(self.device_root.rglob("*report.bin")), [Path(out["path"])])
+        back = transfer(out["artifact_ref"], "coordinator", "back")
+        self.assertEqual(back.get("status"), "copied", back)
+        self.assertEqual(Path(back["path"]).read_bytes(), raw)
+        self.assertEqual(Path(back["path"]).parent.parent, self.cloud_root / ".pangpang-inbox")
+        self.assertEqual(back["digest"], source["digest"])
+        self.assertEqual(self.app.store.find("task"), [])
 
     def test_api_enables_persists_and_disables_without_restart(self):
         digest_before = policy_digest(self.connector.config, "codex-local")

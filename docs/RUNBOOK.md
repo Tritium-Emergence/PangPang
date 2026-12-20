@@ -369,6 +369,15 @@ local installation 配置页支持 `cwd/max_concurrency/enabled/timeout_s/priori
 
 前端有 per-installation dirty/saving draft；background refresh 不应覆盖未提交编辑。
 
+### Bot 跨机复制文件
+
+主 Bot 和服务 Bot 都能调用 `transfer_artifact`。聊天上传的附件随 `submit_task` 自动送达。工作区导入的文件和执行器产物需要跨机交接时，先复制，再派发。
+
+1. 从附件清单或任务回执取 `artifact_ref`，从 `catalog` 确认目标设备。工具只接受这两个字段，例如 `{"artifact_ref":"artifact-…","host_id":"workstation"}`。不要传路径或文件内容。
+2. 协调器按当前 Work、请求和本轮的权限检查写入和设备限制，优先读取已归档的版本，校验字节长度和 SHA-256。每个文件最多 8 MiB。远端接收须在「我的电脑」开启「允许接收文件」。
+3. 目标机在首个允许根目录的 `.pangpang-inbox/YYYYMMDD/` 下独占新建文件。收到 `status=copied` 后可将新 `artifact_ref` 放入 `submit_task.artifact_refs` 并传回执中的 `host_id`。仅需复制时到此结束。回执中的路径、大小和摘要用于核对文件。
+4. 如遇 `transfer_unconfirmed`，先核对目标机收件箱。同一工具调用恢复时不会重发，另一次新调用可能生成第二份副本。
+
 ### Artifact 下载/预览安全
 
 管理员网页只 inline 预览有限 allowlist：PNG/JPEG/GIF/WebP/AVIF/BMP、常见 audio/video、PDF。SVG/HTML/JS/其他未知类型必须下载，不在 admin origin 直接渲染。

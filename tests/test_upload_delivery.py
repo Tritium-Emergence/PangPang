@@ -1,6 +1,7 @@
 """A chat upload on the coordinator can be read by an executor on another device."""
 import base64
 import hashlib
+import json
 import sys
 import tempfile
 import time
@@ -259,6 +260,154 @@ class UploadDeliveryTests(unittest.TestCase):
         self.assertIn("allow_file_receive", result["advice"])
         self.assertIn("允许接收文件", result["advice"])
         self.assertEqual(self.app.store.find("task"), [])
+
+    def _transfer(self, sent, ref=None, host="device", **extra):
+        c = call("transfer_artifact", artifact_ref=ref or self.upload["id"],
+                 host_id=host, **extra)["tool_calls"][0]
+        return Runtime(self.app).durable_tool({"id": sent["turn_id"]}, c)
+
+    def test_pi_tool_round_trip_uses_metadata_only(self):
+        from test_model_protocol import Endpoint
+        request = call("transfer_artifact", artifact_ref=self.upload["id"], host_id="device")
+        endpoint = Endpoint(lambda payload, n: request if n == 1 else {"content": "Copied."})
+        self.addCleanup(endpoint.close)
+        self.app.config["models"][0]["endpoint"] = endpoint.url
+        sent = self._work("pi-copy")
+        Runtime(self.app).step()
+        turn = self.app.store.get("turn", sent["turn_id"])
+        self.assertEqual(turn["status"], "done", turn.get("error"))
+        self.assertIn("transfer_artifact", {t["function"]["name"] for t in endpoint.received[0]["tools"]})
+        receipt = json.loads(endpoint.received[1]["messages"][-1]["content"])
+        self.assertEqual(receipt["status"], "copied")
+        self.assertEqual(receipt["digest"], self.upload["digest"])
+        self.assertNotIn(b64(self.raw), json.dumps(endpoint.received))
+        self.assertEqual(len(self.receives), 1)
+
+    def test_transfer_size_limit_before_read(self):
+        source = self.local_root / "large.bin"
+        with source.open("wb") as file:
+            file.truncate(runner.HARVEST_MAX_FILE_BYTES + 1)
+        ref = self.app.import_file("bot-main", {"host_id": "local", "path": str(source)})
+        self.assertEqual(self._transfer(self._work("large"), ref["id"])["error"], "transfer_limit_8MiB")
+        self.assertEqual(self.receives, [])
+
+    def test_transfer_snapshot_then_submit_by_new_ref(self):
+        sent = self._work("snapshot")
+        # The workspace was edited after the execution delivered its version.
+        path = self.local_root / "report.txt"
+        path.write_bytes(b"newer version")
+        execution = "exec-" + "a" * 32
+        archive = self.app.data / "runs" / execution / "artifacts"
+        archive.mkdir(parents=True)
+        (archive / self.upload["digest"]).write_bytes(self.raw)
+        source = self.app.store.put("artifact", dict(
+            id="artifact-snapshot", owner_bot_id="bot-main", work_id=sent["work_id"],
+            host_id="local", path=str(path), digest=self.upload["digest"], size=len(self.raw),
+            snapshot_execution_id=execution))
+        result = self._transfer(sent, source["id"], "lab-device")
+        self.assertEqual(result["status"], "copied", result)
+        self.assertNotIn("data", result)
+        self.assertEqual(self.app.store.find("task"), [])
+        self.assertEqual(self.app._route_affinity(self.app.store.get("work", sent["work_id"])),
+                         {"host_id": "local", "artifact_host": "local"})
+        submitted = self._submit(sent, host_id=result["host_id"], artifact_refs=[result["artifact_ref"]])
+        task = self.app.store.get("task", submitted["task_id"])
+        self.assertEqual(task["inputs"], [{"artifact_id": result["artifact_ref"],
+                         "path": result["path"], "digest": source["digest"]}])
+        self.assertEqual(Path(result["path"]).read_bytes(), self.raw)
+        self.assertEqual(path.read_bytes(), b"newer version")
+        self.assertEqual(len(self.receives), 1)
+
+    def test_transfer_rejects_paths_wrong_kind_and_unscoped_refs(self):
+        sent = self._work("paths")
+        self.assertEqual(self._transfer(sent, path="/tmp/foo")["error"], "invalid_tool_arguments")
+        self.assertEqual(self._transfer(self._work("msg"), sent["message_id"])["error"], "artifact_required")
+        child = self.app.create_bot({"name": "Child", "role": "Editor"})["id"]
+        other = self.app.send(child, {"text": "copy"}, "other")
+        self.assertEqual(self._transfer(other)["error"], "evidence_forbidden")
+        self.assertEqual(self._transfer(self._work("same"), host="local")["error"], "same_host_transfer")
+        self.assertEqual(self._transfer(self._work("absent"), host="unknown")["error"], "host_not_found")
+        self.assertEqual(self.receives, [])
+
+    def test_transfer_honors_current_and_frozen_authority(self):
+        for kind, change, expected in [
+                ("work", {"grant_write": False}, "transfer_write_forbidden"),
+                ("root_request", {"authorization": {"grant_write": False}}, "transfer_write_forbidden"),
+                ("turn", {"authorization": {"grant_write": True, "required_host_id": "local"}},
+                 "authorization_constraint_conflict"),
+                ("work", {"required_installation_id": "codex-local"}, "authorization_constraint_conflict"),
+                ("turn", {"route_quality": "fallback"}, "route_confirmation_required"),
+                ("work", {"cancel_requested": True}, "work_cancelled")]:
+            with self.subTest(kind=kind, change=change):
+                sent = self._work(str(change) + kind)
+                turn = self.app.store.get("turn", sent["turn_id"])
+                key = turn["accounted_root_request_id"] if kind == "root_request" else sent[kind + "_id"]
+                self.app.store.put(kind, dict(self.app.store.get(kind, key), **change))
+                self.assertEqual(self._transfer(sent)["error"], expected)
+        self.app.execution.installations["worker-device"]["allowed_bots"] = ["other"]
+        self.assertEqual(self._transfer(self._work("policy"))["error"], "authorization_constraint_conflict")
+        self.assertEqual(self.receives, [])
+
+    def test_transfer_does_not_send_to_ambiguous_offline_or_disabled_target(self):
+        self.app.execution.hosts["local"]["name"] = "lab-device"
+        self.assertEqual(self._transfer(self._work("ambiguous"), host="lab-device")["error"],
+                         "ambiguous_host_name")
+        self.app.store.put("device", {"id": "device", "allow_file_receive": False})
+        self.assertEqual(self._transfer(self._work("disabled"))["reason"], "local_file_receive_disabled")
+        self.app.broker._last_seen.pop("device")
+        self.assertEqual(self._transfer(self._work("offline"))["reason"], "connector_offline")
+        self.assertEqual(self.receives, [])
+
+    def test_transfer_room_and_private_refs_stay_separate(self):
+        member = self.app.create_bot({"name": "Reader", "role": "Editor"})["id"]
+        project = self.app.create_project("bot-main", {
+            "title": "Review", "member_bot_ids": ["bot-main", member], "lead_bot_id": "bot-main"})
+        source = self.app.upload_file("bot-main", {"host_id": "local", "project_id": project["id"],
+                                      "name": "room.md", "data": b64(self.raw)})
+        room = self.app.send_project(project["id"], {"text": "copy room file"}, "room-copy")
+        result = self._transfer(room, source["id"])
+        self.assertEqual(result.get("status"), "copied", result)
+        self.assertEqual(self._transfer(self._work("private"), result["artifact_ref"])["error"],
+                         "evidence_forbidden")
+        self.assertEqual(len(self.receives), 1)
+
+    def test_transfer_rechecks_authority_after_source_io(self):
+        sent = self._work("cancel")
+        read = self.app.execution.read_artifact
+        def cancel(artifact):
+            data = read(artifact)
+            work = self.app.store.get("work", sent["work_id"])
+            self.app.store.put("work", dict(work, cancel_requested=True))
+            return data
+        self.app.execution.read_artifact = cancel
+        self.assertEqual(self._transfer(sent)["error"], "work_cancelled")
+        self.assertEqual(self.receives, [])
+
+    def test_transfer_changed_source_and_invalid_receipt_do_not_publish_copies(self):
+        Path(self.upload["path"]).write_bytes(b"changed")
+        self.assertEqual(self._transfer(self._work("changed"))["error"], "source_changed")
+        self.assertEqual(self.receives, [])
+        Path(self.upload["path"]).write_bytes(self.raw)
+        for patch, error in [({"digest": "0" * 64}, "transfer_digest_mismatch"),
+                             ({"size": 0}, "invalid_transfer_receipt"),
+                             ({"path": ""}, "invalid_transfer_receipt")]:
+            self.app.broker.request = lambda *args: dict(self._receive(*args), **patch)
+            self.assertEqual(self._transfer(self._work(str(patch)))["error"], error)
+        self.assertEqual(self.app.store.find("artifact", host_id="device"), [])
+
+    def test_transfer_interrupted_after_receive_cannot_write_twice(self):
+        sent = self._work("interrupted")
+        def interrupt(*args):
+            self._receive(*args)
+            raise RuntimeError("stopped before journaling")
+        self.app.broker.request = interrupt
+        with self.assertRaises(RuntimeError):
+            self._transfer(sent)
+        result = self._transfer(sent)
+        self.assertEqual(result["error"], "transfer_unconfirmed")
+        self.assertFalse(result["retryable_in_same_turn"])
+        self.assertEqual(len(self.receives), 1)
+        self.assertEqual(self.app.store.find("artifact", host_id="device"), [])
 
     def test_prompt_says_a_chat_upload_can_be_copied(self):
         self.assertIn("source user_upload", PLANNER_SYSTEM)
