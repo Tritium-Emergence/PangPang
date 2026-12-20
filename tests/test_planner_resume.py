@@ -352,3 +352,47 @@ class PlannerResumeTests(unittest.TestCase):
         self.app.finish_turn(t, "progress")
         self.assertEqual(self.work()["status"], "blocked")
         self.assertFalse(self.queued())
+
+    def test_resumed_delegation_pins_bot_input_and_executor_until_verified_result(self):
+        self.app.probe("codex-local")
+        editor = self.app.create_bot({"name": "Editor", "role": "edit the selected draft"})
+        self.app.create_bot({"name": "Reviewer", "role": "review only"})
+        # Identical names, different bytes. Only the selected ref is delegated.
+        draft, other = [self.app.upload_file("bot-main", {
+            "host_id": "local", "name": "draft.txt", "data": data}) for data in ("QQ==", "Qg==")]
+        root = self.send(refs=[draft["id"], other["id"]], host_id="local", installation_id="codex-local")
+        handoff = call("delegate", target_bot_id=editor["id"], goal="Edit",
+                       request="Produce result.txt", artifact_refs=[draft["id"]],
+                       acceptance=["result.txt"], mode="return_to_sender")
+        parent = Runtime(self.app, Script(self.plan(), PLAN, handoff))
+        parent.step()
+        parent.step()
+        child, = self.queued()
+        self.assertEqual(child["bot_id"], editor["id"])
+        self.assertEqual(self.work()["status"], "waiting")
+        model = Script(call("checkpoint_work", work_id=child["work_id"], next_actions=["edit"]),
+                       PLAN, call("submit_task", prompt="edit", artifact_refs=[draft["id"]],
+                                  outputs=["result.txt"]), DONE, DONE)
+        rt = Runtime(self.app, model)
+        rt.step()
+        resumed, = self.queued()
+        self.assertEqual(resumed["bot_id"], editor["id"])
+        self.assertEqual(resumed["accounted_root_request_id"], root["accounted_root_request_id"])
+        self.assertEqual(resumed["authorization"], root["authorization"])
+        context = rt.context(resumed)[0]["content"]
+        self.assertIn(draft["id"], context)
+        self.assertNotIn(other["id"], context)
+        for _ in range(300):
+            rt.step()
+            if self.work()["status"] == "delivered":
+                break
+            time.sleep(.03)
+        task, = self.app.store.find("task")
+        self.assertEqual(task["owner_bot_id"], editor["id"])
+        self.assertEqual(task["installation_id"], "codex-local")
+        self.assertEqual(task["host_id"], "local")
+        self.assertEqual([item["artifact_id"] for item in task["inputs"]], [draft["id"]])
+        self.assertEqual(task["status"], "succeeded")
+        self.assertTrue(task["artifact_refs"])
+        self.assertEqual(self.work()["status"], "delivered")
+        self.assertFalse(self.queued())
