@@ -50,7 +50,7 @@ TOOLS = [
     tool("propose_state_patch", "Versioned update of your own long-term stable state; facts and decisions must carry an accessible evidence_ref.",
          {"revision": I, "facts": {"type": "array", "items": {"type": "object"}},
           "decisions": {"type": "array", "items": {"type": "object"}}, "open_items": L}, ["revision"]),
-    tool("checkpoint_work", "Update dynamic work's authoritative checkpoint: phase, completed, next steps and blockers. The system atomically reads the latest work state then updates only the checkpoint fields; no revision needed.",
+    tool("checkpoint_work", "Record progress. next_actions lists only remaining authorized work to resume, never optional suggestions. Clear with [] when satisfied. Set blocked_on for real blockers, clear with [] when resolved.",
          {"work_id": S, "phase": S, "summary": S, "completed": L,
           "next_actions": L, "blocked_on": L, "evidence_refs": L}, ["work_id"]),
     tool("link_work", "Associate the current new conversation instruction to a confirmed existing work of your own; use only on a unique hit after find_work/read_work.", {"work_id": S}, ["work_id"]),
@@ -168,6 +168,8 @@ class Runtime:
                 work = self.store.get("work", work_id)
             except Fault:
                 work = None
+        if turn.get("rebound") or turn.get("resume_from"):
+            hidden.add("link_work")
         if project_room.is_room_work(work):
             hidden.update(project_room.ROOM_FORBIDDEN_TOOLS)
             if project_room.is_lead_turn(turn, work):
@@ -407,7 +409,7 @@ class Runtime:
                 return True
         return False
 
-    def _append_tool_result(self, turn_id, call_id, result):
+    def _append_tool_result(self, turn_id, call_id, result, *, tool_name=None):
         current = self.store.get("turn", turn_id)
         changed = False
         if isinstance(result, dict) and result.get("semantic_gate_barrier"):
@@ -415,6 +417,18 @@ class Runtime:
                 current["semantic_gate_barrier"] = True
                 changed = True
         if not any(m.get("tool_call_id") == call_id for m in current.get("history", [])):
+            # Persist these receipt facts alongside the result, including
+            # journal replay, so history compaction cannot erase them.
+            if tool_name == "catalog" and self.committed_result(result):
+                current["catalog_seen"] = True
+            if tool_name == "transfer_artifact" and result.get("status") == "copied":
+                copies = current.setdefault("copies", [])
+                if result not in copies:
+                    copies.append(result)
+                    current["new_copy"] = True
+            if tool_name in {"submit_task", "delegate", "transfer_artifact"}:
+                if result.get("error") or result.get("semantic_gate_barrier"):
+                    current["dispatch_error"] = result.get("error") or "planner_blocked"
             current["history"].append(
                 {"role": "tool", "tool_call_id": call_id, "content": encode(result)})
             changed = True
@@ -587,17 +601,16 @@ class Runtime:
                 return json.loads(message["content"])
 
         scope = "tool:" + turn["id"]
+        name = None
         try:
+            name = call["function"]["name"]
             # Reality already committed wins over every later control decision.
             replay = self.store.once_lookup(scope, call["id"], call)
             if replay is not None:
-                name = call["function"]["name"]
                 self._log_semantic_gate(
                     current, name, self.semantic_gate.mode,
                     result=replay, final_result="dedup_replayed")
-                return self._append_tool_result(turn["id"], call["id"], replay)
-
-            name = call["function"]["name"]
+                return self._append_tool_result(turn["id"], call["id"], replay, tool_name=name)
 
             # Routing and action authorization are separate control planes.
             # Only a `fallback` route (Jev genuinely unavailable → Work attribution
@@ -761,7 +774,7 @@ class Runtime:
                 current, call["function"]["name"], mode, snapshot=snapshot,
                 decision=decision, result=result, final_result=final_result)
 
-        return self._append_tool_result(turn["id"], call["id"], result)
+        return self._append_tool_result(turn["id"], call["id"], result, tool_name=name)
 
     def bot_view(self, viewer_id, target):
         """Only the supervisor or the Bot itself receives private instructions."""

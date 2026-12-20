@@ -550,6 +550,14 @@ def projection(service, turn):
         root = service.store.get("root_request", root_id)
         options["remaining_root_turns"] = max(0, limits["max_model_turns_per_root"]
                                               - root.get("model_turn_count", 0))
+    if turn.get("resume_from"):
+        options["resume"] = (
+            "Review the original request under its existing authority. Reuse confirmed copies. "
+            "Dispatch only outstanding authorized work. Record blockers or clear next_actions "
+            "in checkpoint_work if the request is already satisfied.")
+        options["confirmed_copies"] = [
+            {k: row[k] for k in ("source_ref", "artifact_ref", "host_id", "digest")}
+            for row in turn.get("copies", [])]
     packet["execution_options"] = options
     # Files attached to this turn / this Work — so the model never says "no
     # attachment" or edits the wrong file. Bounded; content stays behind read_evidence.

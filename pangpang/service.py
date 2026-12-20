@@ -1732,7 +1732,7 @@ class Service:
         with self.store.atomic():
             return self._ensure_work_turn_locked(work_id, mode=mode)
 
-    def _ensure_work_turn_locked(self, work_id, *, mode="normal"):
+    def _ensure_work_turn_locked(self, work_id, *, mode="normal", resume=None):
         work = self.store.get("work", work_id)
         if work["status"] in {"delivered", "failed", "cancelled", "linked"}:
             return None
@@ -1747,6 +1747,12 @@ class Service:
                 self._close_departed_room(work, project)
                 return None
         inbox = self._scheduling_inbox(self._work_inbox(work_id))
+        if resume:
+            # finish_turn owns this transaction and has ruled out other wakes.
+            # Use the actual interim message as context. It stays outbound and
+            # cannot authorize a direct-user-only action or a recovery handoff.
+            previous, progress = resume
+            inbox.append(progress)
         if not inbox:
             return None
         pending = bool(work.get("pending_dep_ids"))
@@ -1758,7 +1764,7 @@ class Service:
         # user instruction is P0; one server-verified active-work exchange is P1
         # and may cross the join in either direction (delegator update / solicited reply).
         # A lead nomination wakes the named member even while the room is otherwise waiting.
-        wake = has_user or has_work_exchange or has_nomination or (has_result and not pending)
+        wake = has_user or has_work_exchange or has_nomination or ((has_result or resume is not None) and not pending)
         if not wake:
             return None # only FYIs, or ordinary/results while waiting -> ride next turn
         actor, inbox = self._inbox_for_room_actor(work, inbox, has_user)
@@ -1811,7 +1817,7 @@ class Service:
         # rootless (legacy/backfilled) message can never yield a turn whose
         # trigger_root_request_id is None (which would let each downstream delegate
         # mint a fresh count-1 root and evade the caps).
-        root_id = trigger.get("root_request_id")
+        root_id = previous["accounted_root_request_id"] if resume else trigger.get("root_request_id")
         if not root_id:
             root_id = self._new_root("operator", trigger.get("work_id", work_id))["id"]
             trigger["root_request_id"] = root_id
@@ -1835,6 +1841,8 @@ class Service:
             # queued turn already charged its immutable accounted root at creation.
             queued.setdefault("acting_bot_id", actor)
             if trigger.get("wake_intent") in {"user", "delegator_update", "delegator_reply"}:
+                if queued.pop("resume_from", None):
+                    queued.pop("copies", None)
                 queued["message_id"] = trigger["id"]
                 queued["trigger_root_request_id"] = root_id
                 if trigger.get("stream_id"):
@@ -1860,6 +1868,13 @@ class Service:
                 "accounted_root_request_id": root_id,
                 "reply_exchange_ids": reply_ids, "status": "queued", "rounds": 0, "history": [],
                 "created": time.time(), "priority": priority}
+            if resume:
+                turn_data.update(resume_from=previous["id"],
+                                 trigger_root_request_id=previous["trigger_root_request_id"],
+                                 authorization=previous.get("authorization"),
+                                 route_quality=previous.get("route_quality", "deterministic"))
+                if previous.get("copies"):
+                    turn_data["copies"] = previous["copies"]
             if trigger.get("stream_id"):
                 turn_data["stream_id"] = trigger["stream_id"]
             if trigger.get("last_seen_event_id"):
@@ -1870,7 +1885,9 @@ class Service:
                 turn_data["route_quality"] = turn_route_quality
             turn = self.store.put("turn", turn_data)
         for m in inbox:
-            if m.get("consumed_by_turn_id") != turn["id"]:
+            if m.get("rebound"):
+                turn["rebound"] = True
+            if m.get("inbox_eligible") and m.get("consumed_by_turn_id") != turn["id"]:
                 m["consumed_by_turn_id"] = turn["id"]
                 self.store.put("message", m)
         restrictions = []
@@ -3048,6 +3065,8 @@ class Service:
                     if work.get("pending_dep_ids"):
                         work.update(refs=new_refs)
                     else:
+                        if work["status"] == "blocked":
+                            work.pop("error", None)
                         work.update(status="active", refs=new_refs)
             if work is None:
                 work = {"id": uid("work"), "owner_bot_id": bot_id, "goal": content, "status": "active",
@@ -3192,6 +3211,7 @@ class Service:
                 except Fault:
                     continue
                 msg["work_id"] = target["id"]
+                msg["rebound"] = True
                 msg["consumed_by_turn_id"] = None
                 self.store.put("message", msg)
             # Rebind the (ending) turn onto the target so the runtime's terminal
@@ -3232,6 +3252,9 @@ class Service:
                     if not isinstance(values, list) or len(values) > 40 or any(not isinstance(v, str) or len(v.encode()) > 1000 for v in values):
                         raise Fault("invalid_checkpoint", 400)
                     cp[field] = values
+                    # A summary-only edit must never re-arm an old to-do list.
+                    if field in ("next_actions", "blocked_on"):
+                        cp[field + "_source"] = message_id
             if "evidence_refs" in body:
                 refs = body["evidence_refs"]
                 if not isinstance(refs, list) or len(refs) > 40:
@@ -3916,7 +3939,8 @@ class Service:
                     # turn sees it and decides how to combine it with the user's edit.
                     live_turn = bool(self._all("turn", work_id=work["id"], status="queued")
                                      or self._all("turn", work_id=work["id"], status="running"))
-                    if not live_turn and self._complete_work(work, str(summary or ""), refs):
+                    if (not live_turn and not self._has_planned_steps(work)
+                            and self._complete_work(work, str(summary or ""), refs)):
                         delivered = self.store.put("message", self._stamp_message({"id": uid("msg"), "bot_id": work["owner_bot_id"], "work_id": work["id"],
                             "kind": "delivery", "from": child["owner_bot_id"], "artifact_refs": list(refs),
                             "content": str(summary or ""), "created": time.time()},
@@ -3995,6 +4019,7 @@ class Service:
             # normal wake and let the planner combine it with the result.
             if (kind == "task" and fast_accept and fast_accept.get("fast_accept")
                     and not project_room.is_room_work(work)
+                    and not self._has_planned_steps(work)
                     and self._fast_accept_txn_ok(work, dep["id"])):
                 self._deliver_fast_accept(work, dep, summary, refs)
                 return
@@ -5029,6 +5054,55 @@ class Service:
             return DEPENDENCY_FORBIDDEN_ADVICE
         return DEPENDENCY_FORBIDDEN_CANNOT_LINK_ADVICE
 
+    @staticmethod
+    def _has_planned_steps(work):
+        # A single receipt must not bypass planner review of a multi-step
+        # checkpoint. Seeded handoff text is not a planner checkpoint.
+        cp = work.get("checkpoint") or {}
+        return any(cp.get(field + "_source") and cp.get(field)
+                   for field in ("next_actions", "blocked_on"))
+
+    def _planner_exit(self, turn, work):
+        """Classify progress from committed fields, never from assistant prose.
+
+        A newly seeded handoff, historical checklist, suggestion in a reply or
+        final_round alone is not an execution obligation. A continuation gets
+        one chance to dispatch between real results. Rewording a checkpoint,
+        reading history and repeating copies cannot keep the planner alive.
+        """
+        if (work.get("kind") not in {"conversation", "delegated"}
+                or project_room.is_room_work(work)
+                or turn.get("reply_exchange_ids") or turn.get("reply_exchange_id")
+                or work.get("cancel_requested") or turn.get("cancel_requested")
+                or work["status"] in {"cancelled", "failed", "linked", "delivered"}):
+            return None
+        cp = work.get("checkpoint") or {}
+        mid = turn.get("message_id")
+        if mid and cp.get("blocked_on_source") == mid and cp.get("blocked_on"):
+            return "planner_blocked"
+        if turn.get("dispatch_error"):
+            return turn["dispatch_error"]
+        fresh = mid and cp.get("next_actions_source") == mid
+        if fresh and not cp.get("next_actions"):
+            return None
+        if not turn.get("resume_from") and not fresh:
+            # No recorded disposition before the forced text-only boundary.
+            # Give preparation for dispatch a verification turn. A plain
+            # answer, a lookup alone or a standalone copy is not a dispatch.
+            forced = (turn.get("context_metrics") or {}).get("final_round")
+            prepared = turn.get("catalog_seen") and (
+                turn.get("copies") or work.get("required_installation_id")
+                or (mid and cp.get("updated_from_message_id") == mid))
+            if not (forced and prepared):
+                return None
+        if (cp.get("blocked_on") or self._turn_semantic_barrier(turn)
+                or turn.get("route_quality") == "fallback"):
+            return "planner_blocked"
+        if (not turn.get("accounted_root_request_id") or not turn.get("trigger_root_request_id")
+                or (turn.get("resume_from") and not turn.get("new_copy"))):
+            return "planner_no_progress"
+        return "resume"
+
     def finish_turn(self, turn, content):
         content = reply_text(content)
         # Local import: runtime calls back into Service, and this must not cycle
@@ -5049,10 +5123,14 @@ class Service:
                                  for ref in self.store.get("message", mid).get("artifact_refs", [])))}
             if turn.get("stream_id"):
                 delivery_data["stream_id"] = turn["stream_id"]
+            disposition = self._planner_exit(turn, work)
+            if disposition:
+                delivery_data["interim"] = True
             delivery = self.store.put("message", self._stamp_message(
                 delivery_data, root_request_id=turn.get("trigger_root_request_id")))
-            experience.delivery(self, delivery)
-            if not project_room.is_room_work(work):
+            if not disposition:
+                experience.delivery(self, delivery)
+            if not disposition and not project_room.is_room_work(work):
                 state = self.store.get("state", turn["bot_id"])
                 state.update(last_work_id=work["id"], last_delivery_ref=delivery["id"],
                              recent_result={"summary": content[:1500], "evidence_ref": delivery["id"], "verified": False})
@@ -5072,7 +5150,8 @@ class Service:
             # assistant message + checkpoint, but never resurrect a cancelled/terminal
             # Work to active/delivered. Settlements below are also
             # skipped — a cancelled Work's obligations were handled by cancel_work.
-            if work.get("cancel_requested") or work.get("status") in {"cancelled", "failed", "linked"}:
+            if (turn.get("cancel_requested") or work.get("cancel_requested")
+                    or work.get("status") in {"cancelled", "failed", "linked", "delivered"}):
                 self.store.put("work", work) # persist checkpoint/refs only
                 return
             if (project_room.is_nominated_turn(turn, work)
@@ -5094,8 +5173,8 @@ class Service:
             # inbox messages that arrived during the run (or another live turn) also
             # hold the work open — otherwise a message racing this finish is stranded.
             pending = bool(work.get("pending_dep_ids"))
-            other_turns = any(t["id"] != turn["id"] and t["status"] in {"queued", "running"}
-                              for t in self.store.find("turn", work_id=work["id"]))
+            other_turns = (self.store.find("turn", work_id=work["id"], status="queued", limit=1)
+                           or self.store.running_turn_id(work["id"]))
             inbox = self._work_inbox(work["id"])
             # Only a WAKEABLE inbox (user, or results with an empty join) keeps the
             # work active; an FYI-only inbox must not block delivery (it rides the
@@ -5115,6 +5194,16 @@ class Service:
                 elif self._unresolved_declared_outputs(work["id"]):
                     self._block_acceptance_failure(work, error="declared_output_missing",
                                                    summary="declared output missing")
+                elif disposition == "resume":
+                    self._ensure_work_turn_locked(work["id"], resume=(turn, delivery))
+                    return
+                elif disposition:
+                    self._block_acceptance_failure(work, error=disposition, summary=disposition)
+                    if disposition == "planner_no_progress" and not work.get("parent_work_id"):
+                        self.notification(work["owner_bot_id"], "blocked",
+                                          "工作未完成。再次规划仍未派发，请检查执行条件和下一步。",
+                                          work_id=work["id"], refs=[delivery["id"]])
+                    return
                 else:
                     self._complete_work(work, content)
 
@@ -7050,6 +7139,13 @@ class Service:
                     "error": "transfer_unconfirmed", "retryable_in_same_turn": False,
                     "advice": "Check the destination inbox before retrying."}
             artifact, host = self._transfer_context(turn, body)
+            # Reuse only a confirmed receipt in this planning chain, after
+            # checking current authority. Never perform another physical write
+            # merely because the planner resumed with a new call id.
+            for receipt in turn.get("copies", []):
+                if (receipt["source_ref"] == artifact["id"] and receipt["host_id"] == host["id"]
+                        and receipt["digest"] == artifact["digest"]):
+                    return self.store.journal_once(scope, key, call, receipt)
             self.store.journal_once("send:" + scope, key, call, True)
         try:
             source = self.execution.read_artifact(artifact)

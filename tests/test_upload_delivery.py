@@ -283,6 +283,47 @@ class UploadDeliveryTests(unittest.TestCase):
         self.assertNotIn(b64(self.raw), json.dumps(endpoint.received))
         self.assertEqual(len(self.receives), 1)
 
+    def test_resume_reuses_three_confirmed_receipts_before_dispatch(self):
+        from test_model_protocol import Endpoint
+        files = [self.upload] + [self.app.upload_file("bot-main", {
+            "host_id": "local", "name": f"notes{i}.txt", "data": b64(bytes([i]))}) for i in (1, 2)]
+        sent = self._work("resume")
+        wid = sent["work_id"]
+        copies = [call("transfer_artifact", host_id="device", artifact_ref=f["id"]) for f in files]
+        plan = [call("read_work", work_id=wid), call("catalog"), call("search_history", query="notes"),
+                *copies, call("checkpoint_work", work_id=wid, next_actions=["produce"], blocked_on=[])]
+        for i, action in enumerate(plan):
+            action["tool_calls"][0]["id"] += str(i)
+        refs = []
+
+        def reply(payload, n):
+            if n <= 7:
+                return plan[n - 1]
+            if n == 8:
+                return {"content": "Ready to start."}
+            if n == 9:
+                return call("transfer_artifact", host_id="device", artifact_ref=files[0]["id"])
+            return call("submit_task", installation_id="worker-device", host_id="device",
+                        artifact_refs=refs, prompt="produce")
+
+        ep = Endpoint(reply)
+        self.addCleanup(ep.close)
+        self.app.config["models"][0]["endpoint"] = ep.url
+        rt = Runtime(self.app)
+        rt.step()
+        self.assertEqual(len(self.receives), 3)
+        self.assertFalse(ep.received[7].get("tools"))
+        turn, = self.app.store.find("turn", status="queued")
+        refs.extend(r["artifact_ref"] for r in turn["copies"])
+        self.assertEqual(len(refs), 3)
+        rt.step()
+        self.assertEqual(len(self.receives), 3)
+        task, = self.app.store.find("task")
+        self.assertEqual({i["artifact_id"] for i in task["inputs"]}, set(refs))
+        self.assertEqual(self.app.store.get("work", wid)["status"], "waiting")
+        for ref in refs:
+            self.assertIn(ref, ep.received[8]["messages"][0]["content"])
+
     def test_transfer_size_limit_before_read(self):
         source = self.local_root / "large.bin"
         with source.open("wb") as file:
