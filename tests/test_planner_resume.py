@@ -42,8 +42,8 @@ class PlannerResumeTests(unittest.TestCase):
         self.app = Service(self.cfg, self.data)
         self.addCleanup(lambda: self.app.store.close())
 
-    def send(self, **extra):
-        self.sent = self.app.send("bot-main", dict(text="串联执行到结束", **extra), "once")
+    def send(self, text="串联执行到结束", **extra):
+        self.sent = self.app.send("bot-main", dict(text=text, **extra), "once")
         self.wid = self.sent["work_id"]
         return self.app.store.get("turn", self.sent["turn_id"])
 
@@ -114,12 +114,166 @@ class PlannerResumeTests(unittest.TestCase):
         self.assertEqual(self.app.store.count("task"), 1)
         self.assertEqual(len(ep.received), 9)
 
-    def test_no_prose_trigger_or_stale_action_reactivation(self):
+    def test_sixth_round_progress_without_checkpoint_dispatches_once(self):
+        self.app.probe("codex-local")
+        first = self.send()
+        rt = Runtime(self.app, Script(call("catalog"), *[call("read_work", work_id=self.wid)] * 4,
+                                      PLAN, call("submit_task", prompt="A", installation_id="codex-local")))
+        rt.step()
+        self.assertEqual(self.app.store.get("turn", first["id"])["rounds"], 6)
+        self.assertEqual(self.work()["status"], "active")
+        self.assertEqual(len(self.queued()), 1)
+        rt.step()
+        self.assertEqual(self.app.store.count("task"), 1)
+        self.assertEqual(self.work()["status"], "waiting")
+
+    def test_result_progress_without_checkpoint_dispatches_b(self):
+        self.app.probe("codex-local")
+        self.send(text="依次执行 A 和 B")
+        rt = Runtime(self.app, Script(call("submit_task", installation_id="codex-local", prompt="A"),
+            {"role": "assistant", "content": "A 已完成，下一步我会派发 B。"},
+            call("submit_task", installation_id="codex-local", prompt="B"), DONE))
+        for _ in range(300):
+            rt.step()
+            if self.work()["status"] in ("delivered", "blocked", "failed"):
+                break
+            time.sleep(.03)
+        tasks = sorted(self.app.store.find("task"), key=lambda t: t["created"])
+        self.assertEqual([(t["user_prompt"], t["status"]) for t in tasks],
+                         [("A", "succeeded"), ("B", "succeeded")])
+        self.assertEqual(self.work()["status"], "delivered")
+
+    def test_new_evidence_counts_once_even_after_restart(self):
+        first = self.send()
+        read = call("read_evidence", reference=first["message_id"])
+        Runtime(self.app, Script(self.plan(), PLAN)).step()
+        Runtime(self.app, Script(read, PLAN)).step()
+        self.assertEqual(self.work()["status"], "active")
+        self.assertEqual(len(self.queued()), 1)
+        self.app.store.close()
+        self.app = Service(self.cfg, self.data)
+        Runtime(self.app, Script(read, PLAN)).step()
+        self.assertEqual(self.work()["error"], "planner_no_progress")
+        self.assertEqual(len(self.queued()), 0)
+
+    def test_eighth_round_answer_with_catalog_and_summary(self):
+        self.send(text="概括可用设备")
+        Runtime(self.app, Script(call("catalog"), *[call("read_work", work_id=self.wid)] * 5,
+            self.check(summary="设备列表"), DONE)).step()
+        self.assertEqual(self.work()["status"], "delivered")
+        self.assertFalse(self.queued())
+
+    def test_eighth_round_answer_with_pinned_executor(self):
+        self.send(text="列出此执行器支持的功能", installation_id="codex-local")
+        Runtime(self.app, Script(call("catalog"), *[call("read_work", work_id=self.wid)] * 6, DONE)).step()
+        self.assertEqual(self.work()["status"], "delivered")
+        self.assertFalse(self.queued())
+
+    def test_old_blocker_does_not_veto_fresh_plan(self):
         self.send()
+        self.app.checkpoint_work("bot-main", self.wid, {"blocked_on": ["old"]}, "old")
+        Runtime(self.app, Script(self.check(next_actions=["B"]), PLAN)).step()
+        self.assertEqual(len(self.queued()), 1)
+        self.assertFalse(self.work()["checkpoint"]["blocked_on"])
+
+    def test_resolved_dispatch_failure_allows_direct_answer(self):
+        self.send(text="回答问题即可")
+        Runtime(self.app, Script(call("submit_task", prompt="run"), self.check(next_actions=[]), DONE)).step()
+        self.assertEqual(self.work()["status"], "delivered")
+        self.assertFalse(self.queued())
+
+    def test_optional_copy_failure_does_not_block_answer(self):
+        self.send(text="列举三种用法，附件可选")
+        Runtime(self.app, Script(call("transfer_artifact", host_id="missing", artifact_ref="missing"), DONE)).step()
+        self.assertEqual(self.work()["status"], "delivered")
+        self.assertFalse(self.queued())
+
+    def test_blocker_and_dispatch_failure_notify_once(self):
+        for i, event in enumerate((call("submit_task", prompt="run"), None)):
+            sent = self.app.send("bot-main", {"text": "execute"}, str(i))
+            self.wid = sent["work_id"]
+            rt = Runtime(self.app, Script(event or self.check(blocked_on=["missing input"]), PLAN))
+            rt.step()
+            self.assertEqual(self.work()["status"], "blocked")
+            self.app.finish_turn(self.app.store.get("turn", sent["turn_id"]), "duplicate")
+            notes = self.app.store.find("notification", work_id=self.wid)
+            self.assertEqual([note["kind"] for note in notes], ["blocked"])
+
+    def test_quoted_plan_and_stale_actions_do_not_reactivate_work(self):
+        self.send(text="引用这段旧回复")
         self.app.checkpoint_work("bot-main", self.wid, {"next_actions": ["historical"]}, "old")
-        Runtime(self.app, Script(self.check(summary="optional ideas"), PLAN)).step()
+        quote = dict(PLAN, content="原文是「尚未启动，下一步派发。」")
+        Runtime(self.app, Script(self.check(summary="optional ideas"), quote)).step()
         self.assertEqual(self.work()["status"], "delivered")
         self.assertEqual(self.queued(), [])
+
+    def test_own_progress_after_summary_verifies_request_without_reviving_old_actions(self):
+        self.send()
+        self.app.checkpoint_work("bot-main", self.wid, {"next_actions": ["historical"]}, "old")
+        rt = Runtime(self.app, Script(self.check(summary="optional ideas"), PLAN, DONE))
+        rt.step()
+        review, = self.queued()
+        self.assertTrue(review["verify_reply"])
+        self.assertIsNone(self.app._latest_user_utterance(review))
+        rt.step()
+        self.assertEqual(self.work()["status"], "delivered")
+        self.assertFalse(self.app.store.find("task"))
+
+    def test_explicit_progress_and_blocked_without_tools(self):
+        self.send()
+        rt = Runtime(self.app, Script(dict(PLAN, content="[In progress] Checking."),
+                                     dict(PLAN, content="【受阻】缺少许可。")))
+        rt.step()
+        self.assertEqual(len(self.queued()), 1)
+        rt.step()
+        self.assertEqual(self.work()["error"], "planner_blocked")
+        self.assertFalse(self.queued())
+        self.assertEqual(self.app.store.count("notification"), 1)
+
+    def test_clear_before_failure_cannot_mask_it(self):
+        self.send()
+        Runtime(self.app, Script(self.check(next_actions=[]), call("submit_task", prompt="A"), DONE)).step()
+        self.assertEqual(self.work()["error"], "requested_executor_not_registered")
+
+    def test_unconfirmed_transfer_cannot_be_cleared_by_answer(self):
+        from unittest.mock import patch
+        self.send()
+        with patch.object(self.app, "transfer_artifact", return_value={"error": "transfer_unconfirmed"}):
+            Runtime(self.app, Script(call("transfer_artifact", host_id="device", artifact_ref="a"),
+                                      self.check(next_actions=[]), DONE)).step()
+        self.assertEqual(self.work()["error"], "transfer_unconfirmed")
+        self.assertFalse(self.queued())
+
+    def test_same_turn_blocker_survives_new_steps(self):
+        self.send()
+        Runtime(self.app, Script(self.check(blocked_on=["approval"]), self.check(next_actions=["B"]), DONE)).step()
+        self.assertEqual(self.work()["error"], "planner_blocked")
+        self.assertFalse(self.queued())
+
+    def test_own_progress_message_cannot_manufacture_new_evidence(self):
+        self.send()
+        Runtime(self.app, Script(self.plan(), PLAN)).step()
+        resume, = self.queued()
+        Runtime(self.app, Script(call("read_evidence", reference=resume["message_id"]), PLAN)).step()
+        self.assertEqual(self.work()["error"], "planner_no_progress")
+
+    def test_preparation_report_is_not_completion_without_checkpoint(self):
+        self.send(text="把任务串联起来，一次性执行到结束")
+        model = Script(dict(PLAN, content="参考材料已就绪。生成尚未启动。下一步按操作书完成测试。"))
+        Runtime(self.app, model).step()
+        review, = self.queued()
+        self.assertTrue(review["verify_reply"])
+        self.assertEqual(self.app.store.count("task"), 0)
+        self.assertEqual(self.work()["status"], "active")
+
+    def test_bad_copy_receipt_cannot_be_laundered_by_clear(self):
+        from unittest.mock import patch
+        self.send()
+        with patch.object(self.app, "transfer_artifact", return_value={"error": "transfer_digest_mismatch"}):
+            Runtime(self.app, Script(call("transfer_artifact", host_id="device", artifact_ref="a"),
+                                      self.check(next_actions=[]), DONE)).step()
+        self.assertEqual(self.work()["error"], "transfer_digest_mismatch")
+        self.assertFalse(self.queued())
 
     def test_cleared_plan_is_an_answer(self):
         self.send()

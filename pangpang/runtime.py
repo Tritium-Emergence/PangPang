@@ -191,6 +191,7 @@ class Runtime:
         return [*history, {"role": "user", "content": (
             "本轮现在只作答，不再调用工具。依据已取得的证据回答用户；"
             "证据不足时说明具体缺口和下一步，不猜测、不声称尚未完成的动作已完成。"
+            "若受托执行尚未完成，请以【进行中】或【受阻】开头。普通答复、纯建议或已经完成的工作无需标记。"
             "这是系统的收敛提示，不是新的任务或授权。不要提内部轮数或预算。") }]
 
     def accept_reply(self, turn, message):
@@ -409,7 +410,7 @@ class Runtime:
                 return True
         return False
 
-    def _append_tool_result(self, turn_id, call_id, result, *, tool_name=None):
+    def _append_tool_result(self, turn_id, call_id, result, *, call=None):
         current = self.store.get("turn", turn_id)
         changed = False
         if isinstance(result, dict) and result.get("semantic_gate_barrier"):
@@ -419,16 +420,36 @@ class Runtime:
         if not any(m.get("tool_call_id") == call_id for m in current.get("history", [])):
             # Persist these receipt facts alongside the result, including
             # journal replay, so history compaction cannot erase them.
-            if tool_name == "catalog" and self.committed_result(result):
-                current["catalog_seen"] = True
+            tool_name = call["function"]["name"] if call else None
+            if tool_name == "read_evidence" and self.committed_result(result):
+                # Count a source once, not arbitrary offsets, empty pages, or
+                # reading our own new progress message on each continuation.
+                ref = result.get("reference")
+                if ref and (result.get("content") or result.get("digest")) and (
+                        result.get("record_kind") != "message" or
+                        self.store.get("message", ref).get("kind") != "assistant"):
+                    seen = current.setdefault("reviewed_refs", [])
+                    if ref not in seen:
+                        seen.append(ref)
+                        current["planner_progress"] = True
             if tool_name == "transfer_artifact" and result.get("status") == "copied":
                 copies = current.setdefault("copies", [])
                 if result not in copies:
                     copies.append(result)
-                    current["new_copy"] = True
+                    current["planner_progress"] = True
             if tool_name in {"submit_task", "delegate", "transfer_artifact"}:
-                if result.get("error") or result.get("semantic_gate_barrier"):
-                    current["dispatch_error"] = result.get("error") or "planner_blocked"
+                if (result.get("error") in {"transfer_unconfirmed", "invalid_transfer_receipt",
+                                            "transfer_digest_mismatch"} or result.get("semantic_gate_barrier")):
+                    current["dispatch_barrier"] = result.get("error") or "planner_blocked"
+                elif result.get("error"):
+                    key = "copy_error" if tool_name == "transfer_artifact" else "dispatch_error"
+                    current[key] = result["error"]
+            if (tool_name == "checkpoint_work" and self.committed_result(result)
+                    and result.get("id") == current["work_id"]
+                    and json.loads(call["function"]["arguments"]).get("next_actions") == []):
+                # Only an explicit resolution AFTER the failure on this Work.
+                current.pop("dispatch_error", None)
+                current.pop("copy_error", None)
             current["history"].append(
                 {"role": "tool", "tool_call_id": call_id, "content": encode(result)})
             changed = True
@@ -610,7 +631,7 @@ class Runtime:
                 self._log_semantic_gate(
                     current, name, self.semantic_gate.mode,
                     result=replay, final_result="dedup_replayed")
-                return self._append_tool_result(turn["id"], call["id"], replay, tool_name=name)
+                return self._append_tool_result(turn["id"], call["id"], replay, call=call)
 
             # Routing and action authorization are separate control planes.
             # Only a `fallback` route (Jev genuinely unavailable → Work attribution
@@ -674,7 +695,7 @@ class Runtime:
             if name in self.EXTERNAL_IO_TOOLS:
                 result = self.invoke(current, name, body) # no txn open here
                 journaled = self.store.journal_once(scope, call["id"], call, result)
-                return self._append_tool_result(turn["id"], call["id"], journaled)
+                return self._append_tool_result(turn["id"], call["id"], journaled, call=call)
 
             mode = self.semantic_gate.mode
             guarded = self.semantic_gate.is_guarded(name)
@@ -774,7 +795,7 @@ class Runtime:
                 current, call["function"]["name"], mode, snapshot=snapshot,
                 decision=decision, result=result, final_result=final_result)
 
-        return self._append_tool_result(turn["id"], call["id"], result, tool_name=name)
+        return self._append_tool_result(turn["id"], call["id"], result, call=call)
 
     def bot_view(self, viewer_id, target):
         """Only the supervisor or the Bot itself receives private instructions."""

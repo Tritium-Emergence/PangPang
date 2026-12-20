@@ -284,6 +284,12 @@ class UploadDeliveryTests(unittest.TestCase):
         self.assertEqual(len(self.receives), 1)
 
     def test_resume_reuses_three_confirmed_receipts_before_dispatch(self):
+        self._three_copies_then_dispatch(checkpoint=True)
+
+    def test_eighth_round_ready_after_copies_without_catalog_or_checkpoint(self):
+        self._three_copies_then_dispatch(checkpoint=False)
+
+    def _three_copies_then_dispatch(self, *, checkpoint):
         from test_model_protocol import Endpoint
         files = [self.upload] + [self.app.upload_file("bot-main", {
             "host_id": "local", "name": f"notes{i}.txt", "data": b64(bytes([i]))}) for i in (1, 2)]
@@ -292,6 +298,8 @@ class UploadDeliveryTests(unittest.TestCase):
         copies = [call("transfer_artifact", host_id="device", artifact_ref=f["id"]) for f in files]
         plan = [call("read_work", work_id=wid), call("catalog"), call("search_history", query="notes"),
                 *copies, call("checkpoint_work", work_id=wid, next_actions=["produce"], blocked_on=[])]
+        if not checkpoint:
+            plan = [call("read_work", work_id=wid) for _ in range(4)] + copies
         for i, action in enumerate(plan):
             action["tool_calls"][0]["id"] += str(i)
         refs = []
@@ -300,7 +308,7 @@ class UploadDeliveryTests(unittest.TestCase):
             if n <= 7:
                 return plan[n - 1]
             if n == 8:
-                return {"content": "Ready to start."}
+                return {"content": "Ready to start." if checkpoint else "Ready"}
             if n == 9:
                 return call("transfer_artifact", host_id="device", artifact_ref=files[0]["id"])
             return call("submit_task", installation_id="worker-device", host_id="device",
