@@ -1842,7 +1842,8 @@ class Service:
             queued.setdefault("acting_bot_id", actor)
             if trigger.get("wake_intent") in {"user", "delegator_update", "delegator_reply"}:
                 if queued.pop("resume_from", None):
-                    queued.pop("copies", None)
+                    for field in ("copies", "reviewed_refs", "verify_reply"):
+                        queued.pop(field, None)
                 queued["message_id"] = trigger["id"]
                 queued["trigger_root_request_id"] = root_id
                 if trigger.get("stream_id"):
@@ -1873,8 +1874,9 @@ class Service:
                                  trigger_root_request_id=previous["trigger_root_request_id"],
                                  authorization=previous.get("authorization"),
                                  route_quality=previous.get("route_quality", "deterministic"))
-                if previous.get("copies"):
-                    turn_data["copies"] = previous["copies"]
+                for field in ("copies", "reviewed_refs", "verify_reply"):
+                    if previous.get(field):
+                        turn_data[field] = previous[field]
             if trigger.get("stream_id"):
                 turn_data["stream_id"] = trigger["stream_id"]
             if trigger.get("last_seen_event_id"):
@@ -3246,6 +3248,11 @@ class Service:
                 cp["phase"] = text(body["phase"], 200)
             if "summary" in body:
                 cp["summary"] = text(body["summary"], 4000)
+            # A new plan supersedes old planner notes, never a same-turn
+            # blocker or any service-owned permission / acceptance constraint.
+            if (message_id and "next_actions" in body and "blocked_on" not in body
+                    and cp.get("blocked_on") and cp.get("blocked_on_source") != message_id):
+                cp.update(blocked_on=[], blocked_on_source=message_id)
             for field in ("completed", "next_actions", "blocked_on"):
                 if field in body:
                     values = body[field]
@@ -5062,13 +5069,33 @@ class Service:
         return any(cp.get(field + "_source") and cp.get(field)
                    for field in ("next_actions", "blocked_on"))
 
-    def _planner_exit(self, turn, work):
-        """Classify progress from committed fields, never from assistant prose.
+    @staticmethod
+    def _progress_reply(content, turn):
+        """Legacy text can veto finality, never specify or authorize an action.
 
-        A newly seeded handoff, historical checklist, suggestion in a reply or
-        final_round alone is not an execution obligation. A continuation gets
-        one chance to dispatch between real results. Rewording a checkpoint,
-        reading history and repeating copies cannot keep the planner alive.
+        A naked readiness acknowledgement after staging files, or the
+        assistant explicitly reporting its own pending dispatch, warrants a
+        review of the *original* request. Suggestions and quoted plans do not.
+        """
+        text = content.strip()
+        if text.startswith(("[In progress]", "【进行中】")):
+            return True
+        if turn.get("copies") and re.fullmatch(r"(?:ready(?: to start)?|已就绪|准备就绪)[.!。！]?", text, re.I):
+            return True
+        if text.startswith(("{", "[", ">", "`", "“", "「", '"')):
+            return False
+        # Exclude inline quotations, code and examples from the legacy veto.
+        text = re.sub(r'“[^”]*”|「[^」]*」|"[^"]*"|`[^`]*`', "", text)
+        if re.search(r"(?:尚未|还没)启动[。；，,]\s*下一步", text):
+            return True
+        return bool(re.search(
+            r"(?:^|[。！？；，,\n])\s*(?:下一步(?:我会|我将|将)?(?:派发|提交任务|启动执行)|"
+            r"我(?:会|将)(?:继续)?(?:派发|提交任务|启动执行)|"
+            r"(?:next[, ]+)?i(?: will|'ll) (?:dispatch|submit|launch)\b)", text, re.I))
+
+    def _planner_exit(self, turn, work, content):
+        """A committed plan needs resolution. An ambiguous reply gets review
+        under the same root, without making an execution obligation from text.
         """
         if (work.get("kind") not in {"conversation", "delegated"}
                 or project_room.is_room_work(work)
@@ -5078,29 +5105,30 @@ class Service:
             return None
         cp = work.get("checkpoint") or {}
         mid = turn.get("message_id")
-        if mid and cp.get("blocked_on_source") == mid and cp.get("blocked_on"):
+        if turn.get("dispatch_barrier"):
+            return turn["dispatch_barrier"]
+        if ((mid and cp.get("blocked_on_source") == mid and cp.get("blocked_on"))
+                or content.lstrip().startswith(("[Blocked]", "【受阻】"))):
             return "planner_blocked"
         if turn.get("dispatch_error"):
             return turn["dispatch_error"]
         fresh = mid and cp.get("next_actions_source") == mid
         if fresh and not cp.get("next_actions"):
             return None
-        if not turn.get("resume_from") and not fresh:
-            # No recorded disposition before the forced text-only boundary.
-            # Give preparation for dispatch a verification turn. A plain
-            # answer, a lookup alone or a standalone copy is not a dispatch.
-            forced = (turn.get("context_metrics") or {}).get("final_round")
-            prepared = turn.get("catalog_seen") and (
-                turn.get("copies") or work.get("required_installation_id")
-                or (mid and cp.get("updated_from_message_id") == mid))
-            if not (forced and prepared):
-                return None
-        if (cp.get("blocked_on") or self._turn_semantic_barrier(turn)
-                or turn.get("route_quality") == "fallback"):
+        outstanding = fresh or (turn.get("resume_from") and not turn.get("verify_reply"))
+        if not outstanding and not self._progress_reply(content, turn):
+            return None
+        if turn.get("copy_error"):
+            return turn["copy_error"]
+        if self._turn_semantic_barrier(turn) or turn.get("route_quality") == "fallback":
             return "planner_blocked"
         if (not turn.get("accounted_root_request_id") or not turn.get("trigger_root_request_id")
-                or (turn.get("resume_from") and not turn.get("new_copy"))):
+                or (turn.get("resume_from") and not turn.get("planner_progress"))):
             return "planner_no_progress"
+        if outstanding:
+            turn.pop("verify_reply", None)
+        else:
+            turn["verify_reply"] = True
         return "resume"
 
     def finish_turn(self, turn, content):
@@ -5123,7 +5151,7 @@ class Service:
                                  for ref in self.store.get("message", mid).get("artifact_refs", [])))}
             if turn.get("stream_id"):
                 delivery_data["stream_id"] = turn["stream_id"]
-            disposition = self._planner_exit(turn, work)
+            disposition = self._planner_exit(turn, work, content)
             if disposition:
                 delivery_data["interim"] = True
             delivery = self.store.put("message", self._stamp_message(
@@ -5199,9 +5227,9 @@ class Service:
                     return
                 elif disposition:
                     self._block_acceptance_failure(work, error=disposition, summary=disposition)
-                    if disposition == "planner_no_progress" and not work.get("parent_work_id"):
+                    if not work.get("parent_work_id"):
                         self.notification(work["owner_bot_id"], "blocked",
-                                          "工作未完成。再次规划仍未派发，请检查执行条件和下一步。",
+                                          f"工作未完成，请检查执行条件和下一步（{disposition}）。",
                                           work_id=work["id"], refs=[delivery["id"]])
                     return
                 else:
