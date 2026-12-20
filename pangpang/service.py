@@ -1842,7 +1842,7 @@ class Service:
             queued.setdefault("acting_bot_id", actor)
             if trigger.get("wake_intent") in {"user", "delegator_update", "delegator_reply"}:
                 if queued.pop("resume_from", None):
-                    for field in ("copies", "reviewed_refs", "verify_reply"):
+                    for field in ("copies", "evidence_offsets", "verify_reply", "handoff_pending"):
                         queued.pop(field, None)
                 queued["message_id"] = trigger["id"]
                 queued["trigger_root_request_id"] = root_id
@@ -1874,7 +1874,7 @@ class Service:
                                  trigger_root_request_id=previous["trigger_root_request_id"],
                                  authorization=previous.get("authorization"),
                                  route_quality=previous.get("route_quality", "deterministic"))
-                for field in ("copies", "reviewed_refs", "verify_reply"):
+                for field in ("copies", "evidence_offsets", "verify_reply", "handoff_pending"):
                     if previous.get(field):
                         turn_data[field] = previous[field]
             if trigger.get("stream_id"):
@@ -5069,34 +5069,8 @@ class Service:
         return any(cp.get(field + "_source") and cp.get(field)
                    for field in ("next_actions", "blocked_on"))
 
-    @staticmethod
-    def _progress_reply(content, turn):
-        """Legacy text can veto finality, never specify or authorize an action.
-
-        A naked readiness acknowledgement after staging files, or the
-        assistant explicitly reporting its own pending dispatch, warrants a
-        review of the *original* request. Suggestions and quoted plans do not.
-        """
-        text = content.strip()
-        if text.startswith(("[In progress]", "【进行中】")):
-            return True
-        if turn.get("copies") and re.fullmatch(r"(?:ready(?: to start)?|已就绪|准备就绪)[.!。！]?", text, re.I):
-            return True
-        if text.startswith(("{", "[", ">", "`", "“", "「", '"')):
-            return False
-        # Exclude inline quotations, code and examples from the legacy veto.
-        text = re.sub(r'“[^”]*”|「[^」]*」|"[^"]*"|`[^`]*`', "", text)
-        if re.search(r"(?:尚未|还没)启动[。；，,]\s*下一步", text):
-            return True
-        return bool(re.search(
-            r"(?:^|[。！？；，,\n])\s*(?:下一步(?:我会|我将|将)?(?:派发|提交任务|启动执行)|"
-            r"我(?:会|将)(?:继续)?(?:派发|提交任务|启动执行)|"
-            r"(?:next[, ]+)?i(?: will|'ll) (?:dispatch|submit|launch)\b)", text, re.I))
-
-    def _planner_exit(self, turn, work, content):
-        """A committed plan needs resolution. An ambiguous reply gets review
-        under the same root, without making an execution obligation from text.
-        """
+    def _planner_exit(self, turn, work):
+        """Only admitted model decisions and durable facts affect scheduling."""
         if (work.get("kind") not in {"conversation", "delegated"}
                 or project_room.is_room_work(work)
                 or turn.get("reply_exchange_ids") or turn.get("reply_exchange_id")
@@ -5107,23 +5081,25 @@ class Service:
         mid = turn.get("message_id")
         if turn.get("dispatch_barrier"):
             return turn["dispatch_barrier"]
-        if ((mid and cp.get("blocked_on_source") == mid and cp.get("blocked_on"))
-                or content.lstrip().startswith(("[Blocked]", "【受阻】"))):
+        if mid and cp.get("blocked_on_source") == mid and cp.get("blocked_on"):
             return "planner_blocked"
         if turn.get("dispatch_error"):
             return turn["dispatch_error"]
         fresh = mid and cp.get("next_actions_source") == mid
-        if fresh and not cp.get("next_actions"):
+        if fresh and not cp.get("next_actions") and not turn.get("handoff_pending"):
             return None
-        outstanding = fresh or (turn.get("resume_from") and not turn.get("verify_reply"))
-        if not outstanding and not self._progress_reply(content, turn):
+        outcome = turn.get("planner_outcome")
+        if outcome == "blocked":
+            return "planner_blocked"
+        review = turn.get("verify_reply")
+        outstanding = fresh or turn.get("handoff_pending") or (turn.get("resume_from") and not review)
+        if not outstanding and outcome != "continue":
             return None
-        if turn.get("copy_error"):
-            return turn["copy_error"]
         if self._turn_semantic_barrier(turn) or turn.get("route_quality") == "fallback":
             return "planner_blocked"
         if (not turn.get("accounted_root_request_id") or not turn.get("trigger_root_request_id")
-                or (turn.get("resume_from") and not turn.get("planner_progress"))):
+                or (turn.get("resume_from") and not turn.get("planner_progress")
+                    and not (review and fresh))):
             return "planner_no_progress"
         if outstanding:
             turn.pop("verify_reply", None)
@@ -5151,7 +5127,7 @@ class Service:
                                  for ref in self.store.get("message", mid).get("artifact_refs", [])))}
             if turn.get("stream_id"):
                 delivery_data["stream_id"] = turn["stream_id"]
-            disposition = self._planner_exit(turn, work, content)
+            disposition = self._planner_exit(turn, work)
             if disposition:
                 delivery_data["interim"] = True
             delivery = self.store.put("message", self._stamp_message(

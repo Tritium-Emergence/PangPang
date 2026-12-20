@@ -186,7 +186,7 @@ class TurnFinalizationTests(unittest.TestCase):
 
     @staticmethod
     def _dig(payload, n):
-        if payload.get("tools"):
+        if any(t["function"]["name"] == "read_state" for t in payload.get("tools", [])):
             response = call("read_state")
             response["tool_calls"][0]["id"] += str(n)
             return response
@@ -197,7 +197,7 @@ class TurnFinalizationTests(unittest.TestCase):
         self.assertEqual(turn["rounds"], 8)
         self.assertEqual(len(self.received), 8)
         self.assertTrue(all(p.get("tools") for p in self.received[:7]))
-        self.assertFalse(self.received[-1].get("tools"))
+        self.assertEqual([t["function"]["name"] for t in self.received[-1]["tools"]], ["report_outcome"])
         self.assertIn("只作答", self.received[-1]["messages"][-1]["content"])
         self.assertEqual(len([m for m in turn["history"] if m["role"] == "tool"]), 7)
         self.assertEqual(self.app.store.find("task"), [])
@@ -212,11 +212,11 @@ class TurnFinalizationTests(unittest.TestCase):
         self._assert_finalized(self._run(self._dig, real_pi=True, long_history=True))
         self.assertNotIn("msg-copied", str(self.received[0]["messages"]))
 
-    def test_one_round_budget_can_answer_without_tools(self):
+    def test_one_round_budget_can_answer_without_business_tools(self):
         turn = self._run(lambda p, n: {"content": "需要提供正文。"}, budget=1)
         self.assertEqual(turn["status"], "done")
         self.assertEqual(turn["rounds"], 1)
-        self.assertFalse(self.received[0]["tools"])
+        self.assertEqual([t["function"]["name"] for t in self.received[0]["tools"]], ["report_outcome"])
 
     def test_legacy_last_round_cannot_execute_unoffered_write(self):
         turn = self._run(lambda p, n: call("create_bot", name="非法新增", role="r"), budget=1)

@@ -295,7 +295,7 @@ class UploadDeliveryTests(unittest.TestCase):
             "host_id": "local", "name": f"notes{i}.txt", "data": b64(bytes([i]))}) for i in (1, 2)]
         sent = self._work("resume")
         wid = sent["work_id"]
-        copies = [call("transfer_artifact", host_id="device", artifact_ref=f["id"]) for f in files]
+        copies = [call("transfer_artifact", host_id="device", artifact_ref=f["id"], purpose="handoff") for f in files]
         plan = [call("read_work", work_id=wid), call("catalog"), call("search_history", query="notes"),
                 *copies, call("checkpoint_work", work_id=wid, next_actions=["produce"], blocked_on=[])]
         if not checkpoint:
@@ -320,7 +320,7 @@ class UploadDeliveryTests(unittest.TestCase):
         rt = Runtime(self.app)
         rt.step()
         self.assertEqual(len(self.receives), 3)
-        self.assertFalse(ep.received[7].get("tools"))
+        self.assertEqual([t["function"]["name"] for t in ep.received[7]["tools"]], ["report_outcome"])
         turn, = self.app.store.find("turn", status="queued")
         refs.extend(r["artifact_ref"] for r in turn["copies"])
         self.assertEqual(len(refs), 3)
@@ -331,6 +331,18 @@ class UploadDeliveryTests(unittest.TestCase):
         self.assertEqual(self.app.store.get("work", wid)["status"], "waiting")
         for ref in refs:
             self.assertIn(ref, ep.received[8]["messages"][0]["content"])
+
+    def test_handoff_cannot_be_settled_by_second_plain_answer(self):
+        from test_planner_resume import Script, DONE
+        sent = self._work("handoff")
+        transfer = call("transfer_artifact", host_id="device", artifact_ref=self.upload["id"], purpose="handoff")
+        rt = Runtime(self.app, Script(transfer, dict(DONE, content="Ready"), DONE))
+        rt.step()
+        rt.step()
+        work = self.app.store.get("work", sent["work_id"])
+        self.assertEqual(work["error"], "planner_no_progress")
+        self.assertEqual(len(self.receives), 1)
+        self.assertFalse(self.app.store.find("task"))
 
     def test_transfer_size_limit_before_read(self):
         source = self.local_root / "large.bin"

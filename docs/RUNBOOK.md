@@ -545,6 +545,23 @@ correction 必须满足服务端 eligibility；接受后写 append-only `routing
 如果 Pi 同一轮已经输出正文，并且工具全部属于**只读集合或 `checkpoint_work`**，正文应通过 interim delivery 对用户可见。`checkpoint_work` 只是当前 Work 的本地状态记录。若同轮包含 submit/cancel/delegate/link/send 等 consequential tool，正文在 outcome 前**不应**被 durable deliver；这是 RCB 安全边界。
 
 
+### 编排收口与恢复
+
+用户要问答、解释进度还是继续执行，由当前 Bot 结合原委托和回执判断。服务端不读取答复正文来推断意图。复核时检查结构化事实。
+
+| 模型决定或服务端事实 | 可观察的结果 |
+|---|---|
+| 普通文本，包括引用、状态标题和 JSON 示例 | 没有未结义务时正常交付，正文不能派发任务 |
+| 单独调用 `report_outcome(status="continue", message=...)` | 保留中间消息，在原权限下安排一次复核。首次登记计划可以继续，反复重述不能续命 |
+| 单独报告 `blocked` 或登记当轮 `blocked_on` | 无其他接力时顶层阻塞，子工作向父级报告失败 |
+| `checkpoint_work.next_actions` | 非空表示仍有已授权步骤，明确清空表示已处理。审批、未知写入和必交产物约束独立核验 |
+| `transfer_artifact.purpose` | 仅复制用 `delivery`，为后续执行备料用 `handoff`，非必要副本用 `optional`。不传用途按普通复制处理。未确认或无效回执始终拦截 |
+| 真实任务或子工作已受理 | 等待依赖。结果返回后由 Bot 核验，按需继续派发或交付 |
+
+普通与委托工作的最后一轮只允许文本或一个状态报告，不能混入其他调用。状态报告无执行入口，不提供权限或完成证明。Pi worker 与 Python 服务端须使用同版，打包安装需同步重建 worker。只更新服务端可能导致旧 worker 在末轮隐藏状态报告。
+
+排查提前结束时核对 Turn 的 `planner_outcome`、`resume_from`、`handoff_pending`、Work 检查点来源、依赖及任务回执。若模型遗漏结构化决定，也没有已登记的义务，普通文本会结束该轮。保留脱敏轨迹评测模型选择，禁止添加针对回答措辞的调度规则。
+
 ### 耗时
 
 若 execution_result 带 `timing`：

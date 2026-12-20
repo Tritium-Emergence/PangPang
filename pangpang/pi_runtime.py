@@ -313,7 +313,7 @@ class PiModel:
                 if t["rounds"] >= runtime.service.config.get("turn_budget", 8):
                     raise Fault("turn_budget")
                 final_round = runtime.final_round(t)
-                tools = [] if final_round else runtime.tools_for(t)
+                tools = runtime.outcome_tools(t) if final_round else runtime.tools_for(t)
                 sizes = {"messages_bytes": len(encode(t["history"]).encode()),
                          "tools_bytes": len(encode(tools).encode())}
                 serialized = sum(sizes.values())
@@ -370,6 +370,11 @@ class PiModel:
                     raise Fault("invalid_tool_batch")
                 t["rounds"] += 1; t["usage"] = event["usage"]
                 message = runtime.accept_reply(t, message)
+                if calls and t.get("planner_outcome"):
+                    # Persist the normalized terminal answer, never an action
+                    # that could run again during recovery. Pi will ACK it.
+                    state["report"] = calls[0]
+                    calls = []
                 if final_round and calls:
                     state["turn"] = _put_turn(store, t)
                     raise Fault("turn_budget")
@@ -387,10 +392,13 @@ class PiModel:
             if event["type"] == "tool":
                 log.debug("tool call turn=%s name=%s call_id=%s", t.get("id"), event.get("name"), event.get("call_id"))
                 t = store.get("turn", t["id"])
-                call = next((c for m in reversed(t["history"]) for c in m.get("tool_calls", [])
+                report = state.pop("report", None)
+                call = report or next((c for m in reversed(t["history"]) for c in m.get("tool_calls", [])
                              if c["id"] == event["call_id"]), None)
                 if not call or call["function"]["name"] != event["name"] or json.loads(call["function"]["arguments"]) != event["args"]:
                     raise Fault("unjournalled_tool")
+                if report:
+                    return {"yielded": True}
                 result = runtime.durable_tool(t, call)
                 state["turn"] = store.get("turn", t["id"])
                 runtime.settle_batch_prose(state["turn"])
@@ -410,7 +418,7 @@ class PiModel:
                                                      or (sched.hard_timed_out(turn) if sched else False),
                                    on_proc=on_proc,
                                    on_delta=getattr(runtime.service, "record_delta", None), turn_id=tid, attempt=attempt)
-            if result.get("waiting"):
+            if result.get("waiting") and state["answer"] is None:
                 t = state["turn"]; t["status"] = "done"; _put_turn(store, t)
                 runtime.service.reschedule_work(t["work_id"])
             elif state["answer"] is not None:
