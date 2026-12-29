@@ -20,6 +20,18 @@ class LiveDeltaTests(unittest.TestCase):
         self.app.store.close()
         self.tmp.cleanup()
 
+    def test_first_delta_loads_both_stream_coordinates_once(self):
+        from unittest.mock import patch
+        sent = self.app.send("bot-main", {"text": "hello"}, "delta")
+        key = (sent["turn_id"], 1)
+        with patch.object(self.app.store, "get", wraps=self.app.store.get) as read:
+            self.app.record_delta(*key, "a", 1)
+            self.app.record_delta(*key, "ab", 2)
+            read.assert_called_once_with("turn", sent["turn_id"])
+        frame = self.app.snapshot_deltas(work_id=sent["work_id"])[key]
+        self.assertEqual(frame["bot_id"], "bot-main")
+        self.assertEqual(frame["text"], "ab")
+
     def test_rev_monotonic_not_length(self):
         # A post-tool-round assistant message restarts from empty text, so a shorter
         # text with a HIGHER rev must win; a stale lower rev must be ignored.

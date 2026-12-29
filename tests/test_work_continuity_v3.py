@@ -105,6 +105,19 @@ class WorkContinuityV3Tests(unittest.TestCase):
         # cannot be an adjacency-backed correction target without last_seen.
         self.assertEqual(previous["id"], a["message_id"])
 
+    def test_rejected_cursor_is_not_restored_from_the_request_at_commit(self):
+        other = self.app.send("bot-main", {"text": "A", "stream_id": "tab-a"}, "seen-a")
+        for stream in ("tab-b", "x" * 129):
+            body = {"text": "B", "stream_id": stream, "last_seen_event_id": other["message_id"],
+                    "continue_work_id": other["work_id"]}
+            routing = self.app.resolve_continuation("bot-main", body)
+            self.assertIsNone(routing["last_seen_event_id"])
+            sent = self.app.send("bot-main", body, stream, routing=routing)
+            for kind in ("message", "routing_event"):
+                row = self.app.store.get(kind, sent[kind + "_id"])
+                self.assertIsNone(row.get("last_seen_event_id"))
+                self.assertEqual(row.get("stream_id"), routing["stream_id"])
+
     def test_explicit_correction_is_append_only_and_repairs_effective_context(self):
         # Work A exists.
         a = self.app.send("bot-main", {"text": "阿里估值", "stream_id": "tab-old"}, "corr-a")

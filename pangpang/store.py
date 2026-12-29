@@ -12,6 +12,16 @@ EVENT_PAGE_SIZE = 200
 EVENT_RETENTION = 4096
 EVENT_PRUNE_EVERY = 1024
 
+# One sparse index for both halves of the Work scheduler. Keep the exact
+# predicate in the queries too so SQLite can prove the partial index applies.
+_PENDING = (
+    "((kind='message' AND json_extract(data,'$.inbox_eligible') IS 1 "
+    "AND json_extract(data,'$.consumed_by_turn_id') IS NULL) "
+    "OR (kind='turn' AND json_extract(data,'$.status')='queued'))")
+_PENDING_FOR_WORK = (
+    " FROM objects INDEXED BY work_pending WHERE " + _PENDING +
+    " AND kind=? AND json_extract(data,'$.work_id') IS ?")
+
 
 class ChangeSignal:
     """A broadcast hint. Sample before reading state, never hold across I/O."""
@@ -454,15 +464,12 @@ class Store:
         (never a bound parameter) so the planner can actually choose these; the
         leading `kind` + trailing `created` columns match the WHERE/ORDER shape
         (`kind=? AND json_extract(data,'$.field') IN/IS ? ORDER BY created,rowid`).
-        json_extract on well-formed JSON never fails, so creation is safe and
-        idempotent (IF NOT EXISTS). This is a pure read-path optimization — stored
-        data and semantics are unchanged; a rolled-back binary simply ignores them."""
+        Index creation is idempotent. Stored objects and their versions are
+        unchanged, including when a previous binary reopens this database."""
         specs = [
             ("objects_status", "json_extract(data,'$.status'),created"),
             ("objects_work", "json_extract(data,'$.work_id'),created"),
             ("objects_stream", "json_extract(data,'$.stream_id'),created"),
-            ("objects_deadline", "json_extract(data,'$.deadline')"),
-            ("objects_queue_deadline", "json_extract(data,'$.queue_deadline')"),
             # kind is the leading column, so one source_work_id index serves both
             # dependency and exchange lookups. owner_bot_id is the work/artifact
             # owner scan. Same shape as the other hot-query specs; IF NOT EXISTS.
@@ -492,6 +499,35 @@ class Store:
             "CREATE INDEX IF NOT EXISTS task_execution_id ON objects("
             "json_extract(data,'$.execution_id')) "
             "WHERE kind='task' AND json_extract(data,'$.execution_id') IS NOT NULL")
+        self._ensure_scheduler_indexes()
+
+    def _ensure_scheduler_indexes(self):
+        """Upgrade all three indexes together, reusing the old deadline pages.
+
+        find_due and soonest_future compare against a timestamp, so neither
+        needs null entries. Keep the names for older binaries. A generic
+        lookup for NULL can still use the full kind index.
+        """
+        def partial_indexes():
+            return {r["name"] for r in self.db.execute("PRAGMA index_list(objects)") if r["partial"]}
+
+        deadlines = ("deadline", "queue_deadline")
+        names = {"objects_" + field for field in deadlines} | {"work_pending"}
+        if names <= partial_indexes():
+            return
+        # Another startup may have completed the upgrade while we waited.
+        with self.atomic():
+            partial = partial_indexes()
+            for field in deadlines:
+                name = "objects_" + field
+                if name in partial:
+                    continue
+                expr = f"json_extract(data,'$.{field}')"
+                self.db.execute(f"DROP INDEX IF EXISTS {name}")
+                self.db.execute(f"CREATE INDEX {name} ON objects(kind,{expr}) WHERE {expr} IS NOT NULL")
+            self.db.execute(
+                "CREATE INDEX IF NOT EXISTS work_pending ON objects("
+                "kind,json_extract(data,'$.work_id'),created) WHERE " + _PENDING)
 
     def _ensure_history_correction_indexes(self):
         """Bounded routing-correction lookups for history. Partial expression
@@ -684,6 +720,35 @@ class Store:
         with self.lock:
             rows = self.db.execute(sql, params).fetchall()
         return [json.loads(r[0]) for r in rows]
+
+    def work_inbox(self, work_id):
+        """All eligible, unconsumed messages, in the same order as find_page."""
+        rows, cursor = [], ()
+        while True:
+            after = " AND (created,rowid) > (?,?)" if cursor else ""
+            with self.lock:
+                page = self.db.execute(
+                    "SELECT data,created,rowid" + _PENDING_FOR_WORK + after +
+                    " ORDER BY created,rowid LIMIT 1000", ("message", work_id, *cursor)).fetchall()
+            rows.extend(json.loads(r[0]) for r in page)
+            if len(page) < 1000:
+                return rows
+            cursor = page[-1][1:]
+
+    def queued_turn_id(self, work_id, *, exclude_id=None):
+        """Oldest queued turn without reading its history."""
+        with self.lock:
+            row = self.db.execute(
+                "SELECT id" + _PENDING_FOR_WORK + " AND id IS NOT ? ORDER BY created,rowid LIMIT 1",
+                ("turn", work_id, exclude_id)).fetchone()
+        return row[0] if row else None
+
+    def has_live_turn(self, work_id, *, exclude_id=None):
+        with self.lock:
+            running = self.running_turn_id(work_id)
+            if running is not None and running != exclude_id:
+                return True
+            return self.queued_turn_id(work_id, exclude_id=exclude_id) is not None
 
     def running_turn_id(self, work_id):
         """The id of this Work's running Turn, or None (C). Answered by the

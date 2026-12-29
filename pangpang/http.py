@@ -85,6 +85,43 @@ def project_hosts(hosts):
     return [project_host(h) for h in hosts]
 
 
+def _annotate_snapshot_work(work, states, fact_tasks, complete):
+    """Group the full fact union once, including tasks outside the display page."""
+    by_work = {}
+    for task in fact_tasks:
+        if task.get("reachability"):
+            by_work.setdefault(task.get("work_id"), []).append(task)
+    for w in work:
+        w["attention"] = states.get(w["id"], "settled" if complete else "unknown")
+        phase = work_progress_phase(w, by_work.get(w["id"]))
+        if phase:
+            w["progress_phase"] = phase
+
+
+def _send_chat(service, path, bot_id, body, key):
+    # Serialize by the inner send identity across HTTP path aliases. The
+    # journals enforce payload conflicts. Neither the wait nor classification
+    # holds a database transaction, and the lock is released before socket I/O.
+    scope = "http:" + path
+    journal_body = service._idempotent_message(body)
+    with service.chat_send_lock(bot_id, key):
+        committed = service.store.once_lookup(scope, key, journal_body)
+        if committed is not None:
+            return committed
+        # Only explicit continue_work_id is authoritative. Old clients used
+        # work_id for tab focus, so demote it before checking the inner journal.
+        normalized = dict(body)
+        legacy_work = normalized.pop("work_id", None)
+        if legacy_work and not normalized.get("work_hint_id"):
+            normalized["work_hint_id"] = legacy_work
+        inner = service.store.once_lookup(
+            "send:" + bot_id, key, service._idempotent_message(normalized))
+        if inner is not None:
+            return service.store.journal_once(scope, key, journal_body, inner)
+        routing = service.resolve_continuation(bot_id, normalized)
+        return service.store.once(scope, key, journal_body,
+                                  lambda: service.send(bot_id, normalized, key, routing=routing))
+
 
 def serve(service, token, host="127.0.0.1", port=8790, origin=None):
     if len(token) < 24:
@@ -341,11 +378,7 @@ def serve(service, token, host="127.0.0.1", port=8790, origin=None):
                         now=time.time(), complete=complete,
                         notifications_complete=unread_cursor is None,
                         bot_proposals=bot_proposals)
-                    for w in work:
-                        w["attention"] = states.get(w["id"], "settled" if complete else "unknown")
-                        phase = work_progress_phase(w, fact_tasks)
-                        if phase:
-                            w["progress_phase"] = phase
+                    _annotate_snapshot_work(work, states, fact_tasks, complete)
                     from .install_git import install_identity
                     self.respond({"setup": service.onboarding.status(), "bots": service.store.find("bot"),
                                   "work": work,
@@ -523,7 +556,7 @@ def serve(service, token, host="127.0.0.1", port=8790, origin=None):
             with auth_lock:
                 return sessions.get(self.session_id, 0) > time.time()
 
-        def stream_updates(self, signal):
+        def stream_updates(self, signal, *, live_sent=None):
             self.connection.settimeout(5)  # bounded write to a slow or stalled reader
             self.send_response(200)
             self.security_headers()
@@ -533,6 +566,8 @@ def serve(service, token, host="127.0.0.1", port=8790, origin=None):
             self.end_headers()
             self.wfile.write(b"retry: 1000\n\n")
             heartbeat = time.monotonic() + 5
+            previous_version = None
+            coalesce_until = None
             while True:
                 # Capture before reading. A change racing the read makes wait
                 # return immediately. Each tab has its own cursor.
@@ -541,12 +576,22 @@ def serve(service, token, host="127.0.0.1", port=8790, origin=None):
                     return
                 yield
                 now = time.monotonic()
+                # A nonempty initial replay also counts. Charge every live
+                # wake (even another bot's), but never an idle heartbeat.
+                if live_sent is not None:
+                    replay = previous_version is None and live_sent
+                    if replay or (previous_version is not None and previous_version != version):
+                        coalesce_until = now + .12
+                    previous_version = version
                 if now >= heartbeat:
                     self.wfile.write(b": heartbeat\n\n")
                     heartbeat = now + 5
                 self.wfile.flush()
-                if signal.wait(version, heartbeat - now):
-                    # Coalesce bursts, retaining the previous live frame ceiling.
+                changed = signal.wait(version, heartbeat - now)
+                # Only bypass the delay on an idle live stream. Keep the
+                # full batching window for bursts and all durable events.
+                if changed and (live_sent is None or (
+                        coalesce_until is not None and time.monotonic() <= coalesce_until)):
                     stopping.wait(.12)
 
         def events(self, query):
@@ -583,7 +628,7 @@ def serve(service, token, host="127.0.0.1", port=8790, origin=None):
             work = room() if project_id is not None else None
             sent = {}
             deltas = stream_deltas_requested(query)
-            for _ in self.stream_updates(service.live_changes):
+            for _ in self.stream_updates(service.live_changes, live_sent=sent):
                 if project_id is not None:
                     # Recheck after sampling the signal: the first write can race subscription.
                     work = work or room()
@@ -686,10 +731,10 @@ def serve(service, token, host="127.0.0.1", port=8790, origin=None):
                     if parts[2] == "secret":
                         self.respond(service.onboarding.secret(parts[1], body)); return
                 key = self.headers.get("Idempotency-Key")
-                routing = [None] # Work router result, computed outside Store transactions.
-                normalized_chat_body = [None]
+                if len(parts) == 3 and parts[0] == "bots" and parts[2] == "messages":
+                    self.respond(_send_chat(service, path, parts[1], body, key))
+                    return
                 installation_config = [None]
-                journal_body = body
                 def action():
                     if parts == ["settings"]:
                         raise Fault("use_guided_model_and_conversational_setup", 410)
@@ -737,12 +782,6 @@ def serve(service, token, host="127.0.0.1", port=8790, origin=None):
                         return service.rollback_dream_memory(parts[1], key)
                     if len(parts) == 3 and parts[0] == "bots":
                         bot_id, verb = parts[1:]
-                        if verb == "messages":
-                            # Normal Web chat never supplies authoritative work_id.
-                            # The outer journal omits the two cursor fields that change
-                            # between retries. The routing result is not part of it.
-                            send_body = normalized_chat_body[0] or body
-                            return service.send(bot_id, send_body, key, routing=routing[0])
                         if verb == "update": return service.update_bot(bot_id, body)
                         if verb == "archive": return service.archive(bot_id)
                         if verb == "state": return service.state_patch(bot_id, body)
@@ -822,33 +861,7 @@ def serve(service, token, host="127.0.0.1", port=8790, origin=None):
                     if committed is not None:
                         self.respond(committed); return
                     installation_config[0] = service.prepare_installation_config(parts[1], body)
-                # Work routing is a pre-commit semantic proposal and therefore MUST
-                # happen outside Store.once (network I/O never holds the DB lock).
-                # Committed reality wins before any fresh probabilistic judgement.
-                if (len(parts) == 3 and parts[0] == "bots" and parts[2] == "messages"
-                        and isinstance(body, dict)):
-                    journal_body = service._idempotent_message(body)
-                    committed = service.store.once_lookup("http:" + path, key, journal_body)
-                    if committed is not None:
-                        self.respond(committed); return
-                    normalized = dict(body)
-                    # Backward-compatible old browser payloads are demoted from
-                    # authoritative work_id to a hint at the HTTP trust boundary.
-                    # Only the one-shot continue_work_id (explicit UI action) is
-                    # authoritative; resolve_continuation validates it strictly.
-                    legacy_work = normalized.pop("work_id", None)
-                    if legacy_work and not normalized.get("work_hint_id"):
-                        normalized["work_hint_id"] = legacy_work
-                    normalized_chat_body[0] = normalized
-                    # If service.send committed but the outer HTTP journal did not
-                    # (process crash in between), replay it before paying another Jev RTT.
-                    inner = service.store.once_lookup(
-                        "send:" + parts[1], key, service._idempotent_message(normalized))
-                    if inner is not None:
-                        self.respond(service.store.journal_once(
-                            "http:" + path, key, journal_body, inner)); return
-                    routing[0] = service.resolve_continuation(parts[1], normalized)
-                self.respond(action() if external else service.store.once("http:" + path, key, journal_body, action))
+                self.respond(action() if external else service.store.once("http:" + path, key, body, action))
             except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
                 pass
             except Exception as error:

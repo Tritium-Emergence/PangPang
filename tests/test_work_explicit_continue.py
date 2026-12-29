@@ -338,6 +338,77 @@ class ExplicitContinueHttpTests(unittest.TestCase):
         self.assertEqual(json.load(caught.exception)["code"], "idempotency_conflict")
         self.assertEqual(len(calls), 1)
 
+    def test_inflight_replays_route_once_and_unrelated_sends_still_commit(self):
+        from concurrent.futures import ThreadPoolExecutor
+        from unittest.mock import patch
+        path = "bots/bot-main/messages"
+        seed = self.app.send("bot-main", {"text": "seed"}, "seed")
+        body = {"text": "follow-up", "work_hint_id": seed["work_id"], "stream_id": "tab"}
+        started, release, arrived = threading.Event(), threading.Event(), threading.Event()
+        original = self.app.chat_send_lock
+        guard = threading.Lock()
+        attempts = 0
+
+        def observe(bot_id, key):
+            nonlocal attempts
+            lock = original(bot_id, key)
+            if key == "same":
+                with guard:
+                    attempts += 1
+                    if attempts == 5:
+                        arrived.set()
+            return lock
+
+        def route(*_):
+            started.set()
+            if not release.wait(8):
+                raise RuntimeError("unrelated send could not complete during routing")
+            return {"choice": "CONTINUE_CURRENT", "confidence": 1}
+
+        with patch.object(self.app, "chat_send_lock", observe), \
+             patch.object(self.app, "_local_continuation_verdict", side_effect=route) as model, \
+             ThreadPoolExecutor(max_workers=6) as pool:
+            first = pool.submit(self.post, path, body, "same")
+            try:
+                self.assertTrue(started.wait(4))
+                moved = dict(body, work_hint_id="changed", last_seen_event_id="changed")
+                same = pool.submit(self.post, path, body, "same")
+                again = pool.submit(self.post, path, moved, "same")
+                alias = pool.submit(self.post, path + "/", body, "same")
+                conflict = pool.submit(self.post, path, dict(body, text="different"), "same")
+                self.assertTrue(arrived.wait(4))
+                other = pool.submit(self.post, path, {"text": "separate", "new_work": True}, "other")
+                self.assertEqual(other.result(timeout=4)["route_source"], "explicit_new")
+                self.assertEqual(model.call_count, 1)
+            finally:
+                release.set()
+            sent = first.result()
+            self.assertEqual(same.result(), sent)
+            self.assertEqual(again.result(), sent)
+            self.assertEqual(alias.result(), sent)
+            with self.assertRaises(urllib.error.HTTPError) as caught:
+                conflict.result()
+            self.assertEqual(caught.exception.code, 409)
+            with caught.exception as response:
+                self.assertEqual(json.load(response)["code"], "idempotency_conflict")
+            self.assertEqual(model.call_count, 1)
+        self.assertEqual(len(self.app.store.find("message", work_id=seed["work_id"])), 2)
+        self.assertEqual(self.app.store.count("routing_event"), 3)
+
+    def test_uncommitted_route_failure_releases_send_for_retry(self):
+        from unittest.mock import patch
+        path = "bots/bot-main/messages"
+        body = {"text": "retry", "new_work": True}
+        with patch.object(self.app, "resolve_continuation", side_effect=Fault("cancelled", 409)):
+            with self.assertRaises(urllib.error.HTTPError) as caught:
+                self.post(path, body, "failed")
+            caught.exception.close()
+        self.assertEqual(self.app.store.count("routing_event"), 0)
+        lock = self.app.chat_send_lock("bot-main", "failed")
+        self.assertTrue(lock.acquire(blocking=False))
+        lock.release()
+        self.assertEqual(self.post(path, body, "failed")["route_source"], "explicit_new")
+
     def test_side_effect_correction_is_refused_before_commit(self):
         target = self.app.send("bot-main", {"text": "阿里估值", "stream_id": "tab-http"}, "http-a")
         wrong = self.app.send("bot-main", {"text": "冰箱", "stream_id": "tab-http"}, "http-b")

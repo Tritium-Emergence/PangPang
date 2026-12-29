@@ -314,6 +314,7 @@ class PiModel:
                     raise Fault("turn_budget")
                 final_round = runtime.final_round(t)
                 tools = runtime.outcome_tools(t) if final_round else runtime.tools_for(t)
+                state["tool_count"] = len(tools)
                 sizes = {"messages_bytes": len(encode(t["history"]).encode()),
                          "tools_bytes": len(encode(tools).encode())}
                 serialized = sum(sizes.values())
@@ -337,7 +338,7 @@ class PiModel:
                 state["usage_event_id"] = metering.begin_call(runtime.service, t, profile)
                 log.debug("model call turn=%s model=%s max_tokens=%s tools=%s",
                           t.get("id"), profile.get("model"), profile.get("output_tokens", 8192),
-                          len(runtime.tools_for(t)))
+                          state.get("tool_count"))
                 # model pool is independent of executor pool.
                 # Model profiles carry no resource_keys, so no executor lock is
                 # acquired for a model call — a busy executor cannot freeze it.

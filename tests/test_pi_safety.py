@@ -45,7 +45,11 @@ class PiSafetyTests(unittest.TestCase):
         t = self.turn()
         def exchange(profile, history, tools, handler, **kwargs):
             handler({"type": "context"})
-            handler({"type": "model_begin"})
+            # The context already resolved the round's tools. A diagnostic
+            # should not re-read bot and Work state to count them.
+            with patch.object(self.runtime, "tools_for", wraps=self.runtime.tools_for) as lookup:
+                handler({"type": "model_begin"})
+                lookup.assert_not_called()
             handler({"type": "assistant", "stop": "error"})
         with patch.object(PiModel, "exchange", side_effect=exchange), patch("pangpang.pi_runtime.command", return_value=0) as command:
             with self.assertRaises(Fault): self.runtime.model.run(self.runtime, t, next(iter(self.app.profiles.values())))
