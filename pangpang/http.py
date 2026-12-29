@@ -86,6 +86,31 @@ def project_hosts(hosts):
 
 
 
+def _send_chat(service, path, bot_id, body, key):
+    # Serialize by the inner send identity across HTTP path aliases. The
+    # journals enforce payload conflicts. Neither the wait nor classification
+    # holds a database transaction, and the lock is released before socket I/O.
+    scope = "http:" + path
+    journal_body = service._idempotent_message(body)
+    with service.chat_send_lock(bot_id, key):
+        committed = service.store.once_lookup(scope, key, journal_body)
+        if committed is not None:
+            return committed
+        # Only explicit continue_work_id is authoritative. Old clients used
+        # work_id for tab focus, so demote it before checking the inner journal.
+        normalized = dict(body)
+        legacy_work = normalized.pop("work_id", None)
+        if legacy_work and not normalized.get("work_hint_id"):
+            normalized["work_hint_id"] = legacy_work
+        inner = service.store.once_lookup(
+            "send:" + bot_id, key, service._idempotent_message(normalized))
+        if inner is not None:
+            return service.store.journal_once(scope, key, journal_body, inner)
+        routing = service.resolve_continuation(bot_id, normalized)
+        return service.store.once(scope, key, journal_body,
+                                  lambda: service.send(bot_id, normalized, key, routing=routing))
+
+
 def serve(service, token, host="127.0.0.1", port=8790, origin=None):
     if len(token) < 24:
         raise Fault("token_must_be_at_least_24_characters")
@@ -686,10 +711,10 @@ def serve(service, token, host="127.0.0.1", port=8790, origin=None):
                     if parts[2] == "secret":
                         self.respond(service.onboarding.secret(parts[1], body)); return
                 key = self.headers.get("Idempotency-Key")
-                routing = [None] # Work router result, computed outside Store transactions.
-                normalized_chat_body = [None]
+                if len(parts) == 3 and parts[0] == "bots" and parts[2] == "messages":
+                    self.respond(_send_chat(service, path, parts[1], body, key))
+                    return
                 installation_config = [None]
-                journal_body = body
                 def action():
                     if parts == ["settings"]:
                         raise Fault("use_guided_model_and_conversational_setup", 410)
@@ -737,12 +762,6 @@ def serve(service, token, host="127.0.0.1", port=8790, origin=None):
                         return service.rollback_dream_memory(parts[1], key)
                     if len(parts) == 3 and parts[0] == "bots":
                         bot_id, verb = parts[1:]
-                        if verb == "messages":
-                            # Normal Web chat never supplies authoritative work_id.
-                            # The outer journal omits the two cursor fields that change
-                            # between retries. The routing result is not part of it.
-                            send_body = normalized_chat_body[0] or body
-                            return service.send(bot_id, send_body, key, routing=routing[0])
                         if verb == "update": return service.update_bot(bot_id, body)
                         if verb == "archive": return service.archive(bot_id)
                         if verb == "state": return service.state_patch(bot_id, body)
@@ -822,33 +841,7 @@ def serve(service, token, host="127.0.0.1", port=8790, origin=None):
                     if committed is not None:
                         self.respond(committed); return
                     installation_config[0] = service.prepare_installation_config(parts[1], body)
-                # Work routing is a pre-commit semantic proposal and therefore MUST
-                # happen outside Store.once (network I/O never holds the DB lock).
-                # Committed reality wins before any fresh probabilistic judgement.
-                if (len(parts) == 3 and parts[0] == "bots" and parts[2] == "messages"
-                        and isinstance(body, dict)):
-                    journal_body = service._idempotent_message(body)
-                    committed = service.store.once_lookup("http:" + path, key, journal_body)
-                    if committed is not None:
-                        self.respond(committed); return
-                    normalized = dict(body)
-                    # Backward-compatible old browser payloads are demoted from
-                    # authoritative work_id to a hint at the HTTP trust boundary.
-                    # Only the one-shot continue_work_id (explicit UI action) is
-                    # authoritative; resolve_continuation validates it strictly.
-                    legacy_work = normalized.pop("work_id", None)
-                    if legacy_work and not normalized.get("work_hint_id"):
-                        normalized["work_hint_id"] = legacy_work
-                    normalized_chat_body[0] = normalized
-                    # If service.send committed but the outer HTTP journal did not
-                    # (process crash in between), replay it before paying another Jev RTT.
-                    inner = service.store.once_lookup(
-                        "send:" + parts[1], key, service._idempotent_message(normalized))
-                    if inner is not None:
-                        self.respond(service.store.journal_once(
-                            "http:" + path, key, journal_body, inner)); return
-                    routing[0] = service.resolve_continuation(parts[1], normalized)
-                self.respond(action() if external else service.store.once("http:" + path, key, journal_body, action))
+                self.respond(action() if external else service.store.once("http:" + path, key, body, action))
             except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
                 pass
             except Exception as error:

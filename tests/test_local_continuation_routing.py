@@ -69,6 +69,23 @@ class LocalRoutingTests(unittest.TestCase):
         self.assertEqual(measured["unknown_events"], 1)
         self.assertEqual(measured["in_flight"], 0)
 
+    def test_local_and_explicit_routes_validate_cursor_without_reading_stream_history(self):
+        seed = self.app.send("bot-main", {"text": "first", "stream_id": "tab"}, "seed")
+        body = {"text": "next", "stream_id": "tab", "last_seen_event_id": seed["message_id"],
+                "work_hint_id": seed["work_id"]}
+        fake, calls = self._fake_pi('wrapper\n{"choice":"CURRENT"}\n')
+        with fake, patch.object(self.app.store, "find", wraps=self.app.store.find) as find:
+            local = self.app.resolve_continuation("bot-main", body)
+            explicit = self.app.resolve_continuation(
+                "bot-main", dict(body, continue_work_id=seed["work_id"], stream_id="other"))
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(local["work_id"], seed["work_id"])
+        self.assertEqual(local["last_seen_event_id"], seed["message_id"])
+        self.assertEqual(explicit["route_source"], "explicit")
+        self.assertIsNone(explicit["last_seen_event_id"])
+        self.assertFalse(any(c.args[0] == "message" and "stream_id" in c.kwargs
+                             for c in find.call_args_list))
+
     def test_candidate_choice_maps_to_recent_work(self):
         first = self._seed("写周报", "lr-b1")
         second = self._seed("调研供应商", "lr-b2")

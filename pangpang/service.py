@@ -13,6 +13,7 @@ import threading
 import time
 import unicodedata
 import uuid
+import weakref
 from datetime import datetime, timedelta
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -602,6 +603,7 @@ class Service:
         self.data = secure_directory(data)
         self.store = Store(self.data / "bots.db")
         self._calendar_read_lock = threading.RLock()
+        self._chat_locks = weakref.WeakValueDictionary()
         # wake the execution worker after any committed task/dependency
         # mutation (the only kinds that create execution-plane runnable work).
         self.event_changes = ChangeSignal()
@@ -2488,17 +2490,31 @@ class Service:
         """Client Work focus is a hint, never authority. Invalid/foreign hints are
         treated as absent so callers cannot probe or force another Bot's Work."""
         hint = str((body or {}).get("work_hint_id") or "").strip()
-        if not hint:
-            return None
-        try:
-            work = self.store.get("work", hint)
-        except Fault:
-            return None
-        if work.get("owner_bot_id") != bot_id or project_room.is_room_work(work):
-            return None
-        return work
+        # link_work moves the messages, but a tab may still point at the
+        # provisional Work. Only committed links carry identity. Bound cycles
+        # and long chains just as experience.current_work does.
+        for depth in range(8):
+            if not isinstance(hint, str) or not hint:
+                return None
+            try:
+                work = self.store.get("work", hint)
+            except Fault:
+                return None
+            if work.get("owner_bot_id") != bot_id or project_room.is_room_work(work):
+                return None
+            status = work.get("status")
+            if not depth and status != "linked":
+                return work  # Direct hints retain their existing terminal behavior.
+            if (work.get("kind") != "conversation" or work.get("parent_work_id")
+                    or work.get("cancel_requested")
+                    or status not in ("linked", "active", "blocked", "waiting", "delivered")):
+                return None
+            if status != "linked":
+                return work
+            hint = work.get("related_work_id")
+        return None
 
-    def _stream_context(self, bot_id, body):
+    def _stream_context(self, bot_id, body, *, include_previous=True):
         """Resolve the user-visible stream boundary without guessing across tabs."""
         stream_id = str((body or {}).get("stream_id") or "").strip()
         if not stream_id or len(stream_id) > 128:
@@ -2515,6 +2531,8 @@ class Service:
         # Another rendered stream breaks strict adjacency by definition.
         if last is not None and last.get("stream_id") != stream_id:
             last = None
+        if not include_previous:
+            return stream_id, last, None, []
         rows = self.store.find("message", bot_id=bot_id, stream_id=stream_id,
                                newest=True, limit=100)
         if last is not None:
@@ -2667,7 +2685,16 @@ class Service:
         if self._new_work_requested(body):
             return self._fresh_route()
         hint = self._validated_work_hint(bot_id, body)
-        stream_id, last_seen, previous, superseded = self._stream_context(bot_id, body)
+        explicit = self._explicit_continuation(bot_id, body)
+        move = self._user_correction_work(bot_id, body)
+        routing_on = (explicit is None and move is None and bool(content)
+                      and self._continuation_routing_enabled())
+        gate = getattr(self, "semantic_gate", None)
+        use_jev = routing_on and getattr(gate, "continuation_configured", False)
+        # Always validate the cursor. Only a user correction or Jev can use
+        # the previous turn and its tool/dispatch evidence.
+        stream_id, last_seen, previous, superseded = self._stream_context(
+            bot_id, body, include_previous=move is not None or use_jev)
         base = {"work_id": hint["id"] if hint else None,
                 "work_hint_id": hint["id"] if hint else None,
                 "route_source": "fallback", "route_quality": "fallback",
@@ -2684,8 +2711,6 @@ class Service:
             previous_for_gate = {"message_id": previous["id"],
                                  "content": str(previous.get("content", ""))[:1200],
                                  "work_id": self._effective_message_work(previous)}
-        explicit = self._explicit_continuation(bot_id, body)
-        move = self._user_correction_work(bot_id, body)
         if move is not None:
             # The user named the Work. That decision is made before any model
             # call. A different stream, a non-adjacent turn, or a previous turn
@@ -2741,8 +2766,6 @@ class Service:
             "candidates": candidate_snapshot,
         })
 
-        gate = getattr(self, "semantic_gate", None)
-        routing_on = self._continuation_routing_enabled()
         # Continuation routing is its own control plane, independent of the
         # pre-commit tool gate's mode. Switching it off is a deterministic
         # NEW-work mode, not a provider outage, so execution rights on that
@@ -2751,7 +2774,7 @@ class Service:
         # deterministic fresh Work as the open breaker; the weak `fallback`
         # quality remains only for verdicts that contradict the UI hint.
         route_source = "jev"
-        if routing_on and gate is not None and getattr(gate, "continuation_configured", False):
+        if use_jev:
             if getattr(gate, "continuation_breaker_open", False):
                 return dict(base, work_id=None, route_source="degraded_new",
                             route_quality="deterministic")
@@ -2863,7 +2886,6 @@ class Service:
         shares TurnScheduler's model slot and is bounded by a join timeout; on
         timeout the worker is cancelled. A busy slot is not a breaker failure.
         Three consecutive model failures open a 30s cooldown."""
-        import json, re, threading
         from .pi_runtime import PiModel
         if time.monotonic() < getattr(self, "_local_routing_open_until", 0.0):
             return None
@@ -2941,11 +2963,14 @@ class Service:
             return self._local_routing_failed("timeout")
         if "error" in box:
             return self._local_routing_failed("model_error")
-        match = re.search(r"\{.*\}", box.get("text", ""), re.S)
-        if not match:
+        # Preserve providers' optional wrapping around a single JSON object.
+        # Only the structured choice below can select a slot.
+        raw = box.get("text", "")
+        start, end = raw.find("{"), raw.rfind("}")
+        if start < 0 or end <= start:
             return self._local_routing_failed("bad_json")
         try:
-            parsed = json.loads(match.group(0))
+            parsed = json.loads(raw[start:end + 1])
             choice = str(parsed.get("choice", "")).strip().upper()
         except (ValueError, AttributeError):
             return self._local_routing_failed("bad_json")
@@ -2999,6 +3024,15 @@ class Service:
         log.info("local continuation routing degraded (%s)", reason)
         return None
 
+    def chat_send_lock(self, bot_id, key):
+        """Serialize overlapping HTTP attempts at the same send.
+
+        Holders and waiters keep the lock alive. The registry retains neither
+        finished requests nor model decisions. Never wait under the store lock.
+        """
+        with self.store.lock:
+            return self._chat_locks.setdefault((bot_id, key), threading.Lock())
+
     def send(self, bot_id, body, key, *, routing=None):
         fresh = self._new_work_requested(body)
         if fresh:
@@ -3024,8 +3058,20 @@ class Service:
             route_quality = ((routing or {}).get("route_quality")
                              if routing is not None else "deterministic")
             work = None
+            hint = None if fresh else self._validated_work_hint(bot_id, body)
             if target_work_id:
-                candidate = self.store.get("work", target_work_id)
+                candidate = (hint if hint and hint["id"] == target_work_id
+                             else self.store.get("work", target_work_id))
+                if not explicit_work_id and route_source in {"jev", "local_model", "fallback"}:
+                    # link_work may have committed while the classifier ran.
+                    # Resolve the chosen Work again inside once(), even for
+                    # OTHER. Never fork a stale shell with fresh write rights.
+                    if candidate.get("status") == "linked":
+                        candidate = self._validated_work_hint(bot_id, {"work_hint_id": target_work_id})
+                    selected_hint = (target_work_id == routing.get("work_hint_id")
+                                     and bool(body.get("work_hint_id")))
+                    if candidate is None or (selected_hint and (not hint or hint["id"] != candidate["id"])):
+                        raise Fault("state_conflict", 409)
                 if candidate["owner_bot_id"] != bot_id:
                     raise Fault("wrong_work_owner", 403)
                 if (project_room.is_room_work(candidate)
@@ -3091,7 +3137,6 @@ class Service:
                     work["required_" + field] = explicit
             work = self.store.put("work", work)
 
-            hint = None if fresh else self._validated_work_hint(bot_id, body)
             meta = {"stream_id": (routing or {}).get("stream_id") or body.get("stream_id"),
                     "last_seen_event_id": None if fresh else (routing or {}).get("last_seen_event_id") or body.get("last_seen_event_id"),
                     "work_hint_id": hint["id"] if hint else None,
