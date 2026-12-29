@@ -1534,8 +1534,7 @@ class Service:
         and paginated so a long-lived Work with >1000 historical messages can never
         hide a just-arrived unconsumed message behind a truncated first page (that
         would make the system falsely conclude 'no inbox' and strand it)."""
-        rows = [m for m in self._all("message", work_id=work_id,
-                                     inbox_eligible=True, consumed_by_turn_id=None)]
+        rows = self.store.work_inbox(work_id)
         rows.sort(key=lambda m: (m.get("sequence", 0), m.get("created", 0)))
         return rows
 
@@ -1736,10 +1735,8 @@ class Service:
         work = self.store.get("work", work_id)
         if work["status"] in {"delivered", "failed", "cancelled", "linked"}:
             return None
-        # Invariant checks are status-scoped + paginated so a Work with a large turn
-        # history can never hide a running/queued turn behind a truncated page (which
-        # would let a second turn be created for the same Work).
-        if self._all("turn", work_id=work_id, status="running"):
+        # Both live states have dedicated index lookups, independent of history.
+        if self.store.running_turn_id(work_id) is not None:
             return None # terminal hook will reschedule when the running turn exits
         if project_room.is_room_work(work):
             project = self._project_for_work(work)
@@ -1799,7 +1796,8 @@ class Service:
                        next((m for m in reversed(inbox) if m.get("wake_intent") == "nomination"),
                        next((m for m in reversed(inbox)
                              if m.get("wake_intent") in {"delegator_update", "delegator_reply"}), inbox[-1])))
-        queued = next(iter(self._all("turn", work_id=work_id, status="queued")), None)
+        queued_id = self.store.queued_turn_id(work_id)
+        queued = self.store.get("turn", queued_id) if queued_id is not None else None
         # A queued turn that already built its context (history) will resume, not
         # rebuild, so it cannot show the model newly-arrived messages. Leave them
         # unconsumed in the inbox; the terminal reschedule hook creates a fresh
@@ -1939,7 +1937,7 @@ class Service:
                     consumed_by_turn_id=None, limit=1, omit=("content",))):
             return "turn_retry_stale"
         if (work.get("pending_dep_ids")
-                or self.store.find("turn", work_id=work["id"], status={"queued", "running"}, limit=1, omit=("history",))
+                or self.store.has_live_turn(work["id"])
                 or self.store.find("task", work_id=work["id"],
                     status=EXECUTION_ACTIVE | {"queued", "awaiting_approval"}, limit=1, omit=("receipt",))):
             return "turn_retry_busy"
@@ -3193,8 +3191,8 @@ class Service:
             if blocked:
                 raise Fault(blocked)
             # Another running turn on the target would collide with this rebind.
-            if any(t["id"] != turn_id and t["status"] == "running"
-                   for t in self.store.find("turn", work_id=target["id"], limit=1000)):
+            running = self.store.running_turn_id(target["id"])
+            if running is not None and running != turn_id:
                 raise Fault("target_busy", advice=TARGET_BUSY_ADVICE)
             current.update(status="linked", related_work_id=target["id"])
             target["refs"] = list(dict.fromkeys(target.get("refs", []) + current.get("refs", [])))
@@ -3383,10 +3381,9 @@ class Service:
             return result
 
     def _running_turn(self, work_id):
-        for turn in self.store.find("turn", work_id=work_id, limit=20):
-            if turn.get("status") == "running":
-                return turn
-        return None
+        with self.store.lock:
+            turn_id = self.store.running_turn_id(work_id)
+            return self.store.get("turn", turn_id) if turn_id is not None else None
 
     def inject_task_message(self, bot_id, source_work_id, body, *, turn_id, message_uuid):
         """One user sentence into this Work's own running task.
@@ -3944,8 +3941,7 @@ class Service:
                     # when there is no live user turn to synthesize the final answer;
                     # otherwise route the child result to the inbox so the existing
                     # turn sees it and decides how to combine it with the user's edit.
-                    live_turn = bool(self._all("turn", work_id=work["id"], status="queued")
-                                     or self._all("turn", work_id=work["id"], status="running"))
+                    live_turn = self.store.has_live_turn(work["id"])
                     if (not live_turn and not self._has_planned_steps(work)
                             and self._complete_work(work, str(summary or ""), refs)):
                         delivered = self.store.put("message", self._stamp_message({"id": uid("msg"), "bot_id": work["owner_bot_id"], "work_id": work["id"],
@@ -4043,8 +4039,7 @@ class Service:
             return False
         if work.get("cancel_requested"):
             return False
-        if self._all("turn", work_id=work["id"], status="queued") or \
-           self._all("turn", work_id=work["id"], status="running"):
+        if self.store.has_live_turn(work["id"]):
             return False
         inbox = [m for m in self._work_inbox(work["id"])
                  if not dep_id or m.get("dependency_id") != dep_id]
@@ -4977,7 +4972,7 @@ class Service:
         stalled = 0
         for work in self._all("work", status="active") + self._all("work", status="waiting"):
             wid = work["id"]
-            if self.store.running_turn_id(wid) or self._all("turn", work_id=wid, status="queued"):
+            if self.store.has_live_turn(wid):
                 continue
             if work.get("pending_dep_ids"):
                 continue # legitimately waiting on a dependency (a settle will wake it)
@@ -5177,8 +5172,7 @@ class Service:
             # inbox messages that arrived during the run (or another live turn) also
             # hold the work open — otherwise a message racing this finish is stranded.
             pending = bool(work.get("pending_dep_ids"))
-            other_turns = (self.store.find("turn", work_id=work["id"], status="queued", limit=1)
-                           or self.store.running_turn_id(work["id"]))
+            other_turns = self.store.has_live_turn(work["id"])
             inbox = self._work_inbox(work["id"])
             # Only a WAKEABLE inbox (user, or results with an empty join) keeps the
             # work active; an FYI-only inbox must not block delivery (it rides the
@@ -5373,9 +5367,7 @@ class Service:
                 # call can still continue the child — runtime reschedules it).
                 if work.get("pending_dep_ids"):
                     return
-                others = [t for t in self.store.find("turn", work_id=work["id"])
-                          if t["id"] != turn["id"] and t["status"] in {"queued", "running"}]
-                if others:
+                if self.store.has_live_turn(work["id"], exclude_id=turn["id"]):
                     return
                 if self._inbox_wakes(work, self._work_inbox(work["id"])):
                     return
@@ -9482,13 +9474,10 @@ class Service:
         return None
 
     def _work_coalesce_reason(self, work_id):
-        if self.store.running_turn_id(work_id):
+        if self.store.has_live_turn(work_id):
             return "supervisor_open"
-        for status in ("queued", "running", "starting"):
-            # Status is part of the filter, so one hit is the whole existence
-            # answer. It is not a truncated page of mixed rows.
-            if self.store.find("turn", work_id=work_id, status=status, limit=1):
-                return "supervisor_open"
+        if self.store.find("turn", work_id=work_id, status="starting", limit=1):
+            return "supervisor_open"
         for status in ("awaiting_approval", "unknown"):
             if self.store.find("task", work_id=work_id, status=status, limit=1):
                 return status
