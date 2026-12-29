@@ -3137,8 +3137,11 @@ class Service:
                     work["required_" + field] = explicit
             work = self.store.put("work", work)
 
-            meta = {"stream_id": (routing or {}).get("stream_id") or body.get("stream_id"),
-                    "last_seen_event_id": None if fresh else (routing or {}).get("last_seen_event_id") or body.get("last_seen_event_id"),
+            # A validated None rejects the cursor. Fall back to the original
+            # field only for callers without a routing decision for that field.
+            meta = {"stream_id": (routing or {}).get("stream_id", body.get("stream_id")),
+                    "last_seen_event_id": None if fresh else (routing or {}).get(
+                        "last_seen_event_id", body.get("last_seen_event_id")),
                     "work_hint_id": hint["id"] if hint else None,
                     "route_source": route_source, "route_quality": route_quality}
             result = self.new_turn(bot_id, work, content, artifact_refs=refs,
