@@ -85,6 +85,18 @@ def project_hosts(hosts):
     return [project_host(h) for h in hosts]
 
 
+def _annotate_snapshot_work(work, states, fact_tasks, complete):
+    """Group the full fact union once, including tasks outside the display page."""
+    by_work = {}
+    for task in fact_tasks:
+        if task.get("reachability"):
+            by_work.setdefault(task.get("work_id"), []).append(task)
+    for w in work:
+        w["attention"] = states.get(w["id"], "settled" if complete else "unknown")
+        phase = work_progress_phase(w, by_work.get(w["id"]))
+        if phase:
+            w["progress_phase"] = phase
+
 
 def _send_chat(service, path, bot_id, body, key):
     # Serialize by the inner send identity across HTTP path aliases. The
@@ -366,11 +378,7 @@ def serve(service, token, host="127.0.0.1", port=8790, origin=None):
                         now=time.time(), complete=complete,
                         notifications_complete=unread_cursor is None,
                         bot_proposals=bot_proposals)
-                    for w in work:
-                        w["attention"] = states.get(w["id"], "settled" if complete else "unknown")
-                        phase = work_progress_phase(w, fact_tasks)
-                        if phase:
-                            w["progress_phase"] = phase
+                    _annotate_snapshot_work(work, states, fact_tasks, complete)
                     from .install_git import install_identity
                     self.respond({"setup": service.onboarding.status(), "bots": service.store.find("bot"),
                                   "work": work,
@@ -548,7 +556,7 @@ def serve(service, token, host="127.0.0.1", port=8790, origin=None):
             with auth_lock:
                 return sessions.get(self.session_id, 0) > time.time()
 
-        def stream_updates(self, signal):
+        def stream_updates(self, signal, *, live_sent=None):
             self.connection.settimeout(5)  # bounded write to a slow or stalled reader
             self.send_response(200)
             self.security_headers()
@@ -558,6 +566,8 @@ def serve(service, token, host="127.0.0.1", port=8790, origin=None):
             self.end_headers()
             self.wfile.write(b"retry: 1000\n\n")
             heartbeat = time.monotonic() + 5
+            previous_version = None
+            coalesce_until = None
             while True:
                 # Capture before reading. A change racing the read makes wait
                 # return immediately. Each tab has its own cursor.
@@ -566,12 +576,22 @@ def serve(service, token, host="127.0.0.1", port=8790, origin=None):
                     return
                 yield
                 now = time.monotonic()
+                # A nonempty initial replay also counts. Charge every live
+                # wake (even another bot's), but never an idle heartbeat.
+                if live_sent is not None:
+                    replay = previous_version is None and live_sent
+                    if replay or (previous_version is not None and previous_version != version):
+                        coalesce_until = now + .12
+                    previous_version = version
                 if now >= heartbeat:
                     self.wfile.write(b": heartbeat\n\n")
                     heartbeat = now + 5
                 self.wfile.flush()
-                if signal.wait(version, heartbeat - now):
-                    # Coalesce bursts, retaining the previous live frame ceiling.
+                changed = signal.wait(version, heartbeat - now)
+                # Only bypass the delay on an idle live stream. Keep the
+                # full batching window for bursts and all durable events.
+                if changed and (live_sent is None or (
+                        coalesce_until is not None and time.monotonic() <= coalesce_until)):
                     stopping.wait(.12)
 
         def events(self, query):
@@ -608,7 +628,7 @@ def serve(service, token, host="127.0.0.1", port=8790, origin=None):
             work = room() if project_id is not None else None
             sent = {}
             deltas = stream_deltas_requested(query)
-            for _ in self.stream_updates(service.live_changes):
+            for _ in self.stream_updates(service.live_changes, live_sent=sent):
                 if project_id is not None:
                     # Recheck after sampling the signal: the first write can race subscription.
                     work = work or room()

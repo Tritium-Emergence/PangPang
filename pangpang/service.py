@@ -4231,24 +4231,15 @@ class Service:
             if cur and (cur.get("done") or rev <= cur.get("rev", -1)):
                 return
             bot_id = cur.get("bot_id") if cur else None
-            if bot_id is None:
-                try:
-                    bot_id = self.store.get("turn", turn_id).get("bot_id")
-                except Fault:
-                    bot_id = None
             work_id = cur.get("work_id") if cur else None
-            if work_id is None and bot_id is not None:
-                try:
-                    work_id = self.store.get("turn", turn_id).get("work_id")
-                except Fault:
-                    work_id = None
-            elif work_id is None:
+            if bot_id is None or work_id is None:
+                # Read both stream coordinates from one revision on first delta.
                 try:
                     row = self.store.get("turn", turn_id)
-                    bot_id = bot_id or row.get("bot_id")
+                    bot_id = row.get("bot_id")
                     work_id = row.get("work_id")
                 except Fault:
-                    work_id = None
+                    pass
             self.live_deltas[key] = {"text": text, "rev": rev, "bot_id": bot_id,
                                      "work_id": work_id,
                                      "done": False, "ts": time.time()}
